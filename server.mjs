@@ -24,92 +24,99 @@ const log = (...a) => {
 };
 
 // ───────────────────────── DB
-const db = new DatabaseSync(path.join(DATA, 'hindi.db'));
-db.exec(`
-  PRAGMA journal_mode = WAL;
-  PRAGMA foreign_keys = ON;
-  CREATE TABLE IF NOT EXISTS sentences (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    date       TEXT NOT NULL,
-    pos        INTEGER NOT NULL,
-    ko         TEXT NOT NULL DEFAULT '',
-    hi         TEXT NOT NULL DEFAULT '',
-    note       TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-    updated_at TEXT
-  );
-  CREATE INDEX IF NOT EXISTS idx_sent_date ON sentences(date, pos);
-  CREATE TABLE IF NOT EXISTS words (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    sentence_id INTEGER NOT NULL REFERENCES sentences(id) ON DELETE CASCADE,
-    idx         INTEGER NOT NULL,
-    surface     TEXT NOT NULL,
-    gender      TEXT CHECK (gender IN ('m','f')),
-    gloss       TEXT NOT NULL DEFAULT '',
-    note        TEXT NOT NULL DEFAULT '',
-    updated_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-    UNIQUE (sentence_id, idx)
-  );
-  CREATE INDEX IF NOT EXISTS idx_words_surface ON words(surface);
-`);
-// 마이그레이션: 원형(lemma) 칸 추가
-if (!db.prepare(`PRAGMA table_info(words)`).all().some((c) => c.name === 'lemma')) {
-  db.exec(`ALTER TABLE words ADD COLUMN lemma TEXT NOT NULL DEFAULT ''`);
+const DB_PATH = path.join(DATA, 'hindi.db');
+let db, Q;
+
+/** DB 열기 + 표 만들기/고치기 + 자주 쓰는 쿼리 준비. 불러오기(복원) 뒤에도 다시 부름 */
+function openDb() {
+  db = new DatabaseSync(DB_PATH);
+  db.exec(`
+    PRAGMA journal_mode = DELETE; -- 파일 하나(hindi.db)에 전부. 복사만으로 백업 가능
+    PRAGMA foreign_keys = ON;
+    CREATE TABLE IF NOT EXISTS sentences (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      date       TEXT NOT NULL,
+      pos        INTEGER NOT NULL,
+      ko         TEXT NOT NULL DEFAULT '',
+      hi         TEXT NOT NULL DEFAULT '',
+      note       TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+      updated_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_sent_date ON sentences(date, pos);
+    CREATE TABLE IF NOT EXISTS words (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      sentence_id INTEGER NOT NULL REFERENCES sentences(id) ON DELETE CASCADE,
+      idx         INTEGER NOT NULL,
+      surface     TEXT NOT NULL,
+      gender      TEXT CHECK (gender IN ('m','f')),
+      gloss       TEXT NOT NULL DEFAULT '',
+      note        TEXT NOT NULL DEFAULT '',
+      updated_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+      UNIQUE (sentence_id, idx)
+    );
+    CREATE INDEX IF NOT EXISTS idx_words_surface ON words(surface);
+  `);
+  // 마이그레이션: 원형(lemma) 칸 추가
+  if (!db.prepare(`PRAGMA table_info(words)`).all().some((c) => c.name === 'lemma')) {
+    db.exec(`ALTER TABLE words ADD COLUMN lemma TEXT NOT NULL DEFAULT ''`);
+  }
+  // 원형 칸은 화면에서 뺐음 → 남아 있던 원형은 메모로 옮김 (한 번만 일어남)
+  db.exec(`UPDATE words SET note = CASE WHEN note = '' THEN '원형: ' || lemma ELSE note || char(10) || '원형: ' || lemma END, lemma = '' WHERE lemma <> ''`);
+
+  // 발음(로마자) 수정값: 단어 표기형 하나당 하나, 모든 문장에 공통 적용
+  db.exec(`CREATE TABLE IF NOT EXISTS pron (surface TEXT PRIMARY KEY, rom TEXT NOT NULL)`);
+
+  // 연결 화살표: 같은 문장 안의 단어(들) → 단어(들). a·b는 단어 idx 목록 "3" 또는 "3,4"
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS links (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      sentence_id INTEGER NOT NULL REFERENCES sentences(id) ON DELETE CASCADE,
+      a           TEXT NOT NULL,
+      b           TEXT NOT NULL,
+      dir         TEXT NOT NULL DEFAULT 'fwd' CHECK (dir IN ('fwd','back','both','none')),
+      label       TEXT NOT NULL DEFAULT '',
+      created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_links_sent ON links(sentence_id);
+  `);
+
+  Q = {
+    pronAll: db.prepare(`SELECT surface, rom FROM pron`),
+    pronSet: db.prepare(`INSERT INTO pron (surface, rom) VALUES (?, ?) ON CONFLICT (surface) DO UPDATE SET rom = excluded.rom`),
+    pronDel: db.prepare(`DELETE FROM pron WHERE surface = ?`),
+    // ontime = 그 날짜가 지나기 전에(그날 또는 미리) 넣은 문장 수. 다음 날 이후에 채운 건 연속 기록에 안 들어감
+    days: db.prepare(`SELECT date, COUNT(*) AS n, SUM(substr(created_at, 1, 10) <= date) AS ontime FROM sentences GROUP BY date ORDER BY date DESC`),
+    sents: db.prepare(`SELECT id, date, pos, ko, hi, note FROM sentences WHERE date = ? ORDER BY pos, id`),
+    words: db.prepare(`SELECT idx, surface, lemma, gender, gloss, note FROM words WHERE sentence_id = ? ORDER BY idx`),
+    before: db.prepare(`SELECT COUNT(*) AS c FROM sentences WHERE date < ?`),
+    daysBefore: db.prepare(`SELECT COUNT(DISTINCT date) AS c FROM sentences WHERE date < ?`),
+    maxPos: db.prepare(`SELECT COALESCE(MAX(pos), 0) AS m FROM sentences WHERE date = ?`),
+    insert: db.prepare(`INSERT INTO sentences (date, pos, ko, hi) VALUES (?, ?, ?, ?)`),
+    get: db.prepare(`SELECT * FROM sentences WHERE id = ?`),
+    del: db.prepare(`DELETE FROM sentences WHERE id = ?`),
+    ids: db.prepare(`SELECT id FROM sentences WHERE date = ? ORDER BY pos, id`),
+    setPos: db.prepare(`UPDATE sentences SET pos = ? WHERE id = ?`),
+    wordGet: db.prepare(`SELECT id FROM words WHERE sentence_id = ? AND idx = ?`),
+    wordDel: db.prepare(`DELETE FROM words WHERE sentence_id = ? AND idx = ?`),
+    wordUpsert: db.prepare(`
+      INSERT INTO words (sentence_id, idx, surface, lemma, gender, gloss, note) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (sentence_id, idx) DO UPDATE SET
+        surface = excluded.surface, lemma = excluded.lemma, gender = excluded.gender, gloss = excluded.gloss,
+        note = excluded.note, updated_at = datetime('now','localtime')`),
+    lookup: db.prepare(`
+      SELECT w.lemma, w.gender, w.gloss, w.note, s.date FROM words w JOIN sentences s ON s.id = w.sentence_id
+      WHERE w.surface = ? AND NOT (w.sentence_id = ? AND w.idx = ?) AND (w.gender IS NOT NULL OR w.gloss <> '' OR w.lemma <> '')
+      ORDER BY s.date DESC, w.updated_at DESC LIMIT 6`),
+    links: db.prepare(`SELECT id, a, b, dir, label FROM links WHERE sentence_id = ? ORDER BY id`),
+    linkGet: db.prepare(`SELECT * FROM links WHERE id = ?`),
+    linkAdd: db.prepare(`INSERT INTO links (sentence_id, a, b) VALUES (?, ?, ?)`),
+    linkDel: db.prepare(`DELETE FROM links WHERE id = ?`),
+    total: db.prepare(`SELECT COUNT(*) AS c FROM sentences`),
+    totalWords: db.prepare(`SELECT COUNT(DISTINCT CASE WHEN lemma <> '' THEN lemma ELSE surface END) AS c FROM words`),
+  };
 }
-// 원형 칸은 화면에서 뺐음 → 남아 있던 원형은 메모로 옮김 (한 번만 일어남)
-db.exec(`UPDATE words SET note = CASE WHEN note = '' THEN '원형: ' || lemma ELSE note || char(10) || '원형: ' || lemma END, lemma = '' WHERE lemma <> ''`);
-
-// 발음(로마자) 수정값: 단어 표기형 하나당 하나, 모든 문장에 공통 적용
-db.exec(`CREATE TABLE IF NOT EXISTS pron (surface TEXT PRIMARY KEY, rom TEXT NOT NULL)`);
-
-// 연결 화살표: 같은 문장 안의 단어(들) → 단어(들). a·b는 단어 idx 목록 "3" 또는 "3,4"
-db.exec(`
-  CREATE TABLE IF NOT EXISTS links (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    sentence_id INTEGER NOT NULL REFERENCES sentences(id) ON DELETE CASCADE,
-    a           TEXT NOT NULL,
-    b           TEXT NOT NULL,
-    dir         TEXT NOT NULL DEFAULT 'fwd' CHECK (dir IN ('fwd','back','both','none')),
-    label       TEXT NOT NULL DEFAULT '',
-    created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime'))
-  );
-  CREATE INDEX IF NOT EXISTS idx_links_sent ON links(sentence_id);
-`);
-
-const Q = {
-  pronAll: db.prepare(`SELECT surface, rom FROM pron`),
-  pronSet: db.prepare(`INSERT INTO pron (surface, rom) VALUES (?, ?) ON CONFLICT (surface) DO UPDATE SET rom = excluded.rom`),
-  pronDel: db.prepare(`DELETE FROM pron WHERE surface = ?`),
-  // ontime = 그 날짜가 지나기 전에(그날 또는 미리) 넣은 문장 수. 다음 날 이후에 채운 건 연속 기록에 안 들어감
-  days: db.prepare(`SELECT date, COUNT(*) AS n, SUM(substr(created_at, 1, 10) <= date) AS ontime FROM sentences GROUP BY date ORDER BY date DESC`),
-  sents: db.prepare(`SELECT id, date, pos, ko, hi, note FROM sentences WHERE date = ? ORDER BY pos, id`),
-  words: db.prepare(`SELECT idx, surface, lemma, gender, gloss, note FROM words WHERE sentence_id = ? ORDER BY idx`),
-  before: db.prepare(`SELECT COUNT(*) AS c FROM sentences WHERE date < ?`),
-  daysBefore: db.prepare(`SELECT COUNT(DISTINCT date) AS c FROM sentences WHERE date < ?`),
-  maxPos: db.prepare(`SELECT COALESCE(MAX(pos), 0) AS m FROM sentences WHERE date = ?`),
-  insert: db.prepare(`INSERT INTO sentences (date, pos, ko, hi) VALUES (?, ?, ?, ?)`),
-  get: db.prepare(`SELECT * FROM sentences WHERE id = ?`),
-  del: db.prepare(`DELETE FROM sentences WHERE id = ?`),
-  ids: db.prepare(`SELECT id FROM sentences WHERE date = ? ORDER BY pos, id`),
-  setPos: db.prepare(`UPDATE sentences SET pos = ? WHERE id = ?`),
-  wordGet: db.prepare(`SELECT id FROM words WHERE sentence_id = ? AND idx = ?`),
-  wordDel: db.prepare(`DELETE FROM words WHERE sentence_id = ? AND idx = ?`),
-  wordUpsert: db.prepare(`
-    INSERT INTO words (sentence_id, idx, surface, lemma, gender, gloss, note) VALUES (?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT (sentence_id, idx) DO UPDATE SET
-      surface = excluded.surface, lemma = excluded.lemma, gender = excluded.gender, gloss = excluded.gloss,
-      note = excluded.note, updated_at = datetime('now','localtime')`),
-  lookup: db.prepare(`
-    SELECT w.lemma, w.gender, w.gloss, w.note, s.date FROM words w JOIN sentences s ON s.id = w.sentence_id
-    WHERE w.surface = ? AND NOT (w.sentence_id = ? AND w.idx = ?) AND (w.gender IS NOT NULL OR w.gloss <> '' OR w.lemma <> '')
-    ORDER BY s.date DESC, w.updated_at DESC LIMIT 6`),
-  links: db.prepare(`SELECT id, a, b, dir, label FROM links WHERE sentence_id = ? ORDER BY id`),
-  linkGet: db.prepare(`SELECT * FROM links WHERE id = ?`),
-  linkAdd: db.prepare(`INSERT INTO links (sentence_id, a, b) VALUES (?, ?, ?)`),
-  linkDel: db.prepare(`DELETE FROM links WHERE id = ?`),
-  total: db.prepare(`SELECT COUNT(*) AS c FROM sentences`),
-  totalWords: db.prepare(`SELECT COUNT(DISTINCT CASE WHEN lemma <> '' THEN lemma ELSE surface END) AS c FROM words`),
-};
+openDb();
 
 const tx = (fn) => { db.exec('BEGIN'); try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } };
 
@@ -323,8 +330,8 @@ const openPath = (p) => spawn('explorer.exe', [p], { detached: true, stdio: 'ign
 const httpErr = (status, message) => Object.assign(new Error(message), { status });
 const isDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d);
 const routes = [];
-const route = (method, pattern, handler) =>
-  routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), handler });
+const route = (method, pattern, handler, opts = {}) =>
+  routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), handler, ...opts });
 
 route('GET', '/api/ping', () => ({ ok: true }));
 route('GET', '/api/days', () => ({ days: Q.days.all().map((r) => ({ ...r })), stats: stats() }));
@@ -494,6 +501,70 @@ route('GET', '/api/export', () => {
   return { exported_at: new Date().toISOString(), sentences: all };
 });
 
+// ───────────────────────── 백업 · 불러오기
+// 백업: 지금 DB를 파일 하나(.db)로 내려받음. 불러오기: 그 파일로 통째로 교체 (교체 전 지금 데이터는 data/backups에 보관)
+const BACKUP_DIR = path.join(DATA, 'backups');
+const MAX_BODY = 200 * 1024 * 1024;
+const sqlStr = (s) => `'${String(s).replace(/'/g, "''")}'`;
+const stamp = () => { const n = new Date(); return `${todayStr(n)}_${String(n.getHours()).padStart(2, '0')}${String(n.getMinutes()).padStart(2, '0')}${String(n.getSeconds()).padStart(2, '0')}`; };
+
+/** DB 내용 요약 (불러오기 확인 창에 보여줄 것) */
+function summarize(d) {
+  const has = (n) => !!d.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).get(n);
+  if (!has('sentences')) return null;
+  const s = d.prepare(`SELECT COUNT(*) AS n, COUNT(DISTINCT date) AS days, MIN(date) AS first, MAX(date) AS last FROM sentences`).get();
+  return {
+    sentences: s.n, days: s.days, first: s.first, last: s.last,
+    words: has('words') ? d.prepare(`SELECT COUNT(*) AS c FROM words`).get().c : 0,
+    links: has('links') ? d.prepare(`SELECT COUNT(*) AS c FROM links`).get().c : 0,
+  };
+}
+
+/** 지금 DB를 file로 복사 (쓰는 중이어도 일관된 사본) */
+const snapshot = (file) => { fs.rmSync(file, { force: true }); db.exec(`VACUUM INTO ${sqlStr(file)}`); };
+
+route('GET', '/api/backup', () => {
+  const tmp = path.join(DATA, `.backup-${process.pid}.db`);
+  try {
+    snapshot(tmp);
+    return { $download: { buf: fs.readFileSync(tmp), name: `DailyHindi-${todayStr()}.db`, type: 'application/vnd.sqlite3' } };
+  } finally { fs.rmSync(tmp, { force: true }); }
+});
+
+// ?apply=0 → 파일 검사하고 요약만 / ?apply=1 → 실제로 교체
+route('POST', '/api/restore', (_, buf, url) => {
+  const bad = () => httpErr(400, 'DailyHindi 백업 파일이 아니거나 손상된 파일이에요.');
+  if (!Buffer.isBuffer(buf) || buf.length < 512 || buf.subarray(0, 16).toString('latin1') !== 'SQLite format 3\0') throw bad();
+  const tmp = path.join(DATA, `.restore-${process.pid}.db`);
+  fs.writeFileSync(tmp, buf);
+  try {
+    let incoming;
+    const t = new DatabaseSync(tmp);
+    try {
+      const qc = t.prepare('PRAGMA quick_check').get();
+      incoming = Object.values(qc)[0] === 'ok' ? summarize(t) : null;
+    } catch { incoming = null; } finally { t.close(); }
+    for (const ext of ['-wal', '-shm', '-journal']) fs.rmSync(tmp + ext, { force: true });
+    if (!incoming) throw bad();
+    if (url.searchParams.get('apply') !== '1') return { incoming, current: summarize(db) };
+
+    // 지금 데이터 보관 → 닫고 → 파일 교체 → 다시 열기 (실패하면 보관본으로 되돌림)
+    fs.mkdirSync(BACKUP_DIR, { recursive: true });
+    const kept = path.join(BACKUP_DIR, `before-restore_${stamp()}.db`);
+    snapshot(kept);
+    db.close();
+    const put = (src) => {
+      for (const ext of ['-wal', '-shm', '-journal']) fs.rmSync(DB_PATH + ext, { force: true });
+      fs.copyFileSync(src, DB_PATH);
+      openDb();
+    };
+    try { put(tmp); }
+    catch (e) { log('restore failed, rolling back', e.stack || e); try { db?.close(); } catch {} put(kept); throw httpErr(500, '불러오지 못했어요. 원래 데이터는 그대로예요.'); }
+    log(`restored backup (${incoming.sentences} sentences), previous data kept at ${path.relative(ROOT, kept)}`);
+    return { ok: true, kept: path.relative(ROOT, kept), now: summarize(db) };
+  } finally { fs.rmSync(tmp, { force: true }); }
+}, { raw: true });
+
 // ───────────────────────── static
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json' };
@@ -540,12 +611,24 @@ const server = http.createServer(async (req, res) => {
     let body = {};
     if (req.method !== 'GET') {
       const chunks = [];
-      for await (const c of req) chunks.push(c);
-      const raw = Buffer.concat(chunks).toString('utf8');
-      body = raw ? JSON.parse(raw) : {};
+      let size = 0;
+      for await (const c of req) {
+        size += c.length;
+        if (size > MAX_BODY) throw httpErr(413, '파일이 너무 커요.');
+        chunks.push(c);
+      }
+      const buf = Buffer.concat(chunks);
+      if (r.raw) body = buf; // 파일 업로드(불러오기)
+      else { const raw = buf.toString('utf8'); body = raw ? JSON.parse(raw) : {}; }
     }
     const params = url.pathname.match(r.re).groups || {};
     const result = await r.handler(params, body, url);
+    if (result?.$download) { // 파일 내려받기(백업)
+      const { buf, name, type } = result.$download;
+      res.writeHead(200, { 'content-type': type, 'content-length': buf.length, 'content-disposition': `attachment; filename="${name}"`, 'cache-control': 'no-store' });
+      res.end(buf);
+      return;
+    }
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify(result));
   } catch (e) {
@@ -565,3 +648,6 @@ server.listen(PORT, '127.0.0.1', () => log(`DailyHindi → http://localhost:${PO
 setInterval(() => {
   if (Date.now() - lastSeen > IDLE_MS) { log('idle — 종료'); process.exit(0); }
 }, 60 * 1000).unref?.();
+
+process.on('exit', () => { try { db.close(); } catch {} });
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => process.exit(0));

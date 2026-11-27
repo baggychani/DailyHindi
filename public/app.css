@@ -483,6 +483,18 @@ textarea.pop-note { min-height: 120px; resize: none; overflow-y: auto; }
   width: min(1180px, 100%); height: min(900px, 100%); background: var(--card); border-radius: 12px; box-shadow: var(--shadow);
   display: grid; grid-template-columns: 300px 1fr; overflow: hidden;
 }
+/* 백업 불러오기 확인 창 */
+.modal.rs { display: block; width: min(420px, 100%); height: auto; padding: 22px 22px 18px; }
+.rs h2 { font-size: 18px; margin: 0 0 2px; }
+.rs .sub { font-size: 12.5px; color: var(--faint); margin: 0 0 14px; overflow-wrap: anywhere; }
+.rs-row { display: grid; grid-template-columns: 84px 1fr; gap: 10px; padding: 11px 0; border-top: 1px solid var(--line); font-size: 14px; }
+.rs-k { color: var(--muted); }
+.rs-v b { font-weight: 650; }
+.rs-v em { font-style: normal; color: var(--muted); margin-left: 4px; font-size: 13px; }
+.rs-v small { color: var(--faint); font-size: 12px; }
+.rs-note { margin: 4px 0 16px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--muted); }
+.rs-note code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; background: var(--hover); padding: 1px 5px; border-radius: 4px; }
+.rs .row { display: flex; gap: 6px; }
 .mopts { padding: 22px 20px; overflow: auto; border-right: 1px solid var(--line); display: flex; flex-direction: column; }
 .mopts h2 { font-size: 18px; margin: 0 0 2px; }
 .mopts .sub { font-size: 13px; color: var(--muted); margin: 0 0 8px; }

@@ -13,11 +13,12 @@ const state = { days: [], stats: null, day: null, route: {} };
 // ───────────────────────── api
 async function api(method, url, body) {
   let r;
+  const file = body instanceof Blob || body instanceof ArrayBuffer; // 파일 그대로 보내기 (불러오기)
   try {
     r = await fetch(url, {
       method,
-      headers: body ? { 'content-type': 'application/json' } : {},
-      body: body ? JSON.stringify(body) : undefined,
+      headers: body ? { 'content-type': file ? 'application/octet-stream' : 'application/json' } : {},
+      body: body ? (file ? body : JSON.stringify(body)) : undefined,
     });
   } catch (e) {
     $('#offline').hidden = false;
@@ -127,7 +128,7 @@ function renderSide() {
   const s = state.stats;
   if (s) {
     $('#foot').innerHTML = streakHTML(s) + `
-      <div class="links"><a data-act="folder">PDF 폴더</a><a data-act="export">백업(JSON)</a></div>
+      <div class="links"><a data-act="folder">PDF 폴더</a><a data-act="backup" title="파일 하나(.db)로 내려받기">백업</a><a data-act="restore" title="백업 파일로 바꾸기">불러오기</a></div>
       <div class="by">© 2026 Bae Gichan</div>`;
     if (state.ignite) { state.ignite = false; $('#foot .streak')?.classList.add('ignite'); }
   }
@@ -175,14 +176,58 @@ $('#foot').addEventListener('click', async (e) => {
   const a = e.target.closest('[data-act]');
   if (!a) return;
   if (a.dataset.act === 'folder') api('POST', '/api/open-folder');
-  if (a.dataset.act === 'export') {
-    const data = await api('GET', '/api/export');
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    const link = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `dailyhindi-backup-${todayStr()}.json` });
-    link.click();
-    URL.revokeObjectURL(link.href);
+  // 백업: 파일 하나(DailyHindi-날짜.db)로 내려받기 → 다른 컴퓨터에서 "불러오기"
+  if (a.dataset.act === 'backup') {
+    Object.assign(document.createElement('a'), { href: '/api/backup', download: `DailyHindi-${todayStr()}.db` }).click();
+    toast('백업 파일을 내려받았어요');
   }
+  if (a.dataset.act === 'restore') pickRestore();
 });
+
+// 불러오기: 파일 고르기 → 서버가 검사해서 요약 → 확인 창 → 교체 → 새로고침
+function pickRestore() {
+  const inp = Object.assign(document.createElement('input'), { type: 'file', accept: '.db' });
+  inp.addEventListener('change', async () => {
+    const f = inp.files?.[0];
+    if (!f) return;
+    const buf = await f.arrayBuffer();
+    const r = await api('POST', '/api/restore?apply=0', buf);
+    openRestoreModal(f.name, buf, r.incoming, r.current);
+  });
+  inp.click();
+}
+
+function openRestoreModal(name, buf, inc, cur) {
+  closePop();
+  const span = (x) => (x?.sentences ? `${fmtDate(x.first, 'short')} – ${fmtDate(x.last, 'short')}` : '');
+  const row = (label, x) => `
+    <div class="rs-row"><span class="rs-k">${label}</span>
+      <span class="rs-v"><b>${x?.sentences ?? 0}</b>문장 · ${x?.days ?? 0}일${x?.sentences ? ` <em>${span(x)}</em>` : ''}<br>
+      <small>단어 표시 ${x?.words ?? 0} · 화살표 ${x?.links ?? 0}</small></span></div>`;
+  const wrap = document.createElement('div');
+  wrap.className = 'overlay';
+  wrap.innerHTML = `
+    <div class="modal rs">
+      <h2>백업 불러오기</h2>
+      <p class="sub">${esc(name)}</p>
+      ${row('불러올 파일', inc)}
+      ${row('지금 데이터', cur)}
+      <p class="rs-note">지금 데이터는 지워지지 않고 <code>data/backups</code>에 보관한 뒤 바꿔요.</p>
+      <div class="row"><button class="btn primary" data-act="go">불러오기</button><button class="btn ghost" data-act="close">취소</button></div>
+    </div>`;
+  document.body.appendChild(wrap);
+  wrap.addEventListener('click', async (e) => {
+    if (e.target === wrap || e.target.closest('[data-act="close"]')) return wrap.remove();
+    const go = e.target.closest('[data-act="go"]');
+    if (!go) return;
+    go.disabled = true;
+    go.textContent = '불러오는 중…';
+    try {
+      await api('POST', '/api/restore?apply=1', buf);
+      location.reload();
+    } catch { go.disabled = false; go.textContent = '불러오기'; }
+  });
+}
 const doSearch = debounce((q) => {
   location.hash = q.trim() ? `/search?q=${encodeURIComponent(q.trim())}` : `/day/${todayStr()}`;
 }, 350);
@@ -833,7 +878,8 @@ function renderHelp() {
       ${sec('그 밖에', [
         ['PDF 만들기', '날짜 페이지 오른쪽 위. 구성·배치·줄 수·줄 모양을 고르면 오른쪽에 미리보기'],
         ['단어장', '표시한 단어 모음. 펼치면 예문, 예문 클릭하면 그 단어로 이동'],
-        ['백업', '<code>data/hindi.db</code> 파일 하나만 복사. 사이드바 아래 "백업(JSON)"도 가능'],
+        ['백업', '사이드바 아래 "백업" → 다운로드 폴더에 <code>DailyHindi-날짜.db</code> 파일 하나'],
+        ['다른 컴퓨터로 옮기기', '거기서 "불러오기" → 그 파일 선택. 원래 있던 데이터는 <code>data/backups</code>에 보관됨'],
       ])}
       <div class="credit"><span class="cn">Daily<i>Hindi</i></span><span>made by Bae Gichan · 2026</span></div>
     </div>`;

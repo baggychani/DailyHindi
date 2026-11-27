@@ -1,0 +1,492 @@
+// DailyHindi 로컬 서버 — 의존성 없음 (Node 22.13+ 내장 sqlite 사용)
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
+import { wordsOf, parsePaste, todayStr, CHIP_RE, chipMarkup } from './public/shared.js';
+
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
+const PUB = path.join(ROOT, 'public');
+const DATA = path.join(ROOT, 'data');
+const PDF_DIR = path.join(ROOT, 'pdf');
+const PORT = Number(process.env.PORT || 5178);
+const IDLE_MS = 45 * 60 * 1000; // 앱 창이 닫히고 45분 지나면 서버 자동 종료
+
+fs.mkdirSync(DATA, { recursive: true });
+fs.mkdirSync(PDF_DIR, { recursive: true });
+
+const log = (...a) => {
+  const line = `[${new Date().toISOString()}] ${a.join(' ')}\n`;
+  try { fs.appendFileSync(path.join(DATA, 'server.log'), line); } catch {}
+  process.stdout.write(line);
+};
+
+// ───────────────────────── DB
+const db = new DatabaseSync(path.join(DATA, 'hindi.db'));
+db.exec(`
+  PRAGMA journal_mode = WAL;
+  PRAGMA foreign_keys = ON;
+  CREATE TABLE IF NOT EXISTS sentences (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    date       TEXT NOT NULL,
+    pos        INTEGER NOT NULL,
+    ko         TEXT NOT NULL DEFAULT '',
+    hi         TEXT NOT NULL DEFAULT '',
+    note       TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    updated_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_sent_date ON sentences(date, pos);
+  CREATE TABLE IF NOT EXISTS words (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    sentence_id INTEGER NOT NULL REFERENCES sentences(id) ON DELETE CASCADE,
+    idx         INTEGER NOT NULL,
+    surface     TEXT NOT NULL,
+    gender      TEXT CHECK (gender IN ('m','f')),
+    gloss       TEXT NOT NULL DEFAULT '',
+    note        TEXT NOT NULL DEFAULT '',
+    updated_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    UNIQUE (sentence_id, idx)
+  );
+  CREATE INDEX IF NOT EXISTS idx_words_surface ON words(surface);
+`);
+// 마이그레이션: 원형(lemma) 칸 추가
+if (!db.prepare(`PRAGMA table_info(words)`).all().some((c) => c.name === 'lemma')) {
+  db.exec(`ALTER TABLE words ADD COLUMN lemma TEXT NOT NULL DEFAULT ''`);
+}
+// 원형 칸은 화면에서 뺐음 → 남아 있던 원형은 메모로 옮김 (한 번만 일어남)
+db.exec(`UPDATE words SET note = CASE WHEN note = '' THEN '원형: ' || lemma ELSE note || char(10) || '원형: ' || lemma END, lemma = '' WHERE lemma <> ''`);
+
+// 발음(로마자) 수정값: 단어 표기형 하나당 하나, 모든 문장에 공통 적용
+db.exec(`CREATE TABLE IF NOT EXISTS pron (surface TEXT PRIMARY KEY, rom TEXT NOT NULL)`);
+
+const Q = {
+  pronAll: db.prepare(`SELECT surface, rom FROM pron`),
+  pronSet: db.prepare(`INSERT INTO pron (surface, rom) VALUES (?, ?) ON CONFLICT (surface) DO UPDATE SET rom = excluded.rom`),
+  pronDel: db.prepare(`DELETE FROM pron WHERE surface = ?`),
+  // ontime = 그 날짜가 지나기 전에(그날 또는 미리) 넣은 문장 수. 다음 날 이후에 채운 건 연속 기록에 안 들어감
+  days: db.prepare(`SELECT date, COUNT(*) AS n, SUM(substr(created_at, 1, 10) <= date) AS ontime FROM sentences GROUP BY date ORDER BY date DESC`),
+  sents: db.prepare(`SELECT id, date, pos, ko, hi, note FROM sentences WHERE date = ? ORDER BY pos, id`),
+  words: db.prepare(`SELECT idx, surface, lemma, gender, gloss, note FROM words WHERE sentence_id = ? ORDER BY idx`),
+  before: db.prepare(`SELECT COUNT(*) AS c FROM sentences WHERE date < ?`),
+  daysBefore: db.prepare(`SELECT COUNT(DISTINCT date) AS c FROM sentences WHERE date < ?`),
+  maxPos: db.prepare(`SELECT COALESCE(MAX(pos), 0) AS m FROM sentences WHERE date = ?`),
+  insert: db.prepare(`INSERT INTO sentences (date, pos, ko, hi) VALUES (?, ?, ?, ?)`),
+  get: db.prepare(`SELECT * FROM sentences WHERE id = ?`),
+  del: db.prepare(`DELETE FROM sentences WHERE id = ?`),
+  ids: db.prepare(`SELECT id FROM sentences WHERE date = ? ORDER BY pos, id`),
+  setPos: db.prepare(`UPDATE sentences SET pos = ? WHERE id = ?`),
+  wordGet: db.prepare(`SELECT id FROM words WHERE sentence_id = ? AND idx = ?`),
+  wordDel: db.prepare(`DELETE FROM words WHERE sentence_id = ? AND idx = ?`),
+  wordUpsert: db.prepare(`
+    INSERT INTO words (sentence_id, idx, surface, lemma, gender, gloss, note) VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT (sentence_id, idx) DO UPDATE SET
+      surface = excluded.surface, lemma = excluded.lemma, gender = excluded.gender, gloss = excluded.gloss,
+      note = excluded.note, updated_at = datetime('now','localtime')`),
+  lookup: db.prepare(`
+    SELECT w.lemma, w.gender, w.gloss, w.note, s.date FROM words w JOIN sentences s ON s.id = w.sentence_id
+    WHERE w.surface = ? AND NOT (w.sentence_id = ? AND w.idx = ?) AND (w.gender IS NOT NULL OR w.gloss <> '' OR w.lemma <> '')
+    ORDER BY s.date DESC, w.updated_at DESC LIMIT 6`),
+  total: db.prepare(`SELECT COUNT(*) AS c FROM sentences`),
+  totalWords: db.prepare(`SELECT COUNT(DISTINCT CASE WHEN lemma <> '' THEN lemma ELSE surface END) AS c FROM words`),
+};
+
+const tx = (fn) => { db.exec('BEGIN'); try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } };
+
+const pronMap = () => Object.fromEntries(Q.pronAll.all().map((r) => [r.surface, r.rom]));
+
+function renumber(date) {
+  Q.ids.all(date).forEach((r, i) => Q.setPos.run(i + 1, r.id));
+}
+
+function getDay(date) {
+  const sentences = Q.sents.all(date).map((s) => ({ ...s, words: Q.words.all(s.id).map((w) => ({ ...w })) }));
+  return {
+    date,
+    pron: pronMap(),
+    dayNo: Q.daysBefore.get(date).c + 1,
+    offset: Q.before.get(date).c,
+    sentences,
+  };
+}
+
+/** 힌디어 문장이 수정되면 단어 표시를 새 위치로 옮긴다 (같은 단어 중 가장 가까운 위치) */
+function remapWords(id, newHi) {
+  const toks = wordsOf(newHi);
+  const anns = db.prepare(`SELECT id, idx, surface FROM words WHERE sentence_id = ?`).all(id);
+  const used = new Set();
+  const moves = [];
+  for (const a of anns) {
+    let best = -1, bd = Infinity;
+    for (const t of toks) {
+      if (t.text !== a.surface || used.has(t.idx)) continue;
+      const d = Math.abs(t.idx - a.idx);
+      if (d < bd) { bd = d; best = t.idx; }
+    }
+    if (best < 0) db.prepare(`DELETE FROM words WHERE id = ?`).run(a.id);
+    else { used.add(best); moves.push([a.id, best]); }
+  }
+  const up = db.prepare(`UPDATE words SET idx = ? WHERE id = ?`);
+  for (const [wid] of moves) up.run(-wid, wid); // UNIQUE 충돌 방지용 임시값
+  for (const [wid, idx] of moves) up.run(idx, wid);
+}
+
+/** 문장이 수정/삭제되면 그 문장을 가리키는 메모 칩을 새 위치로 옮기거나(없으면) 일반 글자로 바꾼다 */
+function fixChips(sid, oldHi, newHi) {
+  const oldW = wordsOf(oldHi);
+  const toks = newHi == null ? [] : wordsOf(newHi);
+  const up = db.prepare(`UPDATE sentences SET note = ? WHERE id = ?`);
+  for (const r of db.prepare(`SELECT id, note FROM sentences WHERE note LIKE ?`).all(`%|${sid}:%`)) {
+    const next = r.note.replace(CHIP_RE, (m, w, s, list) => {
+      if (Number(s) !== sid) return m;
+      const used = new Set(), out = [];
+      for (const i of list.split(',').map(Number)) {
+        const surf = oldW[i]?.text;
+        let best = -1, bd = Infinity;
+        for (const t of toks) if (t.text === surf && !used.has(t.idx) && Math.abs(t.idx - i) < bd) { bd = Math.abs(t.idx - i); best = t.idx; }
+        if (best < 0) return w; // 단어가 없어졌으면 일반 글자로
+        used.add(best);
+        out.push(best);
+      }
+      return chipMarkup(w, sid, out.sort((a, b) => a - b).join(','));
+    });
+    if (next !== r.note) up.run(next, r.id);
+  }
+}
+
+const GOAL = 5; // 하루 완료 = 그 날짜에 문장 5개 이상, 그 날짜 안에(자정 전) 채워야 연속으로 인정
+const dayDiff = (a, b) => Math.round((Date.parse(`${b}T00:00:00`) - Date.parse(`${a}T00:00:00`)) / 86400000);
+
+function stats() {
+  const rows = Q.days.all();
+  const count = new Map(rows.map((r) => [r.date, r.n]));
+  const onTime = new Map(rows.map((r) => [r.date, r.ontime]));
+  const full = (ds) => (onTime.get(ds) || 0) >= GOAL;
+  const today = todayStr();
+
+  // 연속: 오늘 완료했으면 오늘부터, 아직이면 어제부터 거꾸로 (오늘 안 했다고 바로 끊기진 않음)
+  let streak = 0;
+  const d = new Date();
+  if (!full(today)) d.setDate(d.getDate() - 1);
+  while (full(todayStr(d))) { streak++; d.setDate(d.getDate() - 1); }
+
+  // 최고 기록 (제때 채운 날만)
+  let best = 0, run = 0, prev = null;
+  for (const ds of rows.filter((r) => r.ontime >= GOAL).map((r) => r.date).sort()) {
+    run = prev && dayDiff(prev, ds) === 1 ? run + 1 : 1;
+    best = Math.max(best, run);
+    prev = ds;
+  }
+
+  // 이번 주 (월~일)
+  const mon = new Date();
+  mon.setDate(mon.getDate() - ((mon.getDay() + 6) % 7));
+  const week = Array.from({ length: 7 }, (_, i) => {
+    const x = new Date(mon);
+    x.setDate(mon.getDate() + i);
+    const ds = todayStr(x);
+    return { date: ds, n: count.get(ds) || 0, ontime: onTime.get(ds) || 0 };
+  });
+
+  return {
+    goal: GOAL, streak, best, today: count.get(today) || 0, week,
+    sentences: Q.total.get().c, days: rows.length, words: Q.totalWords.get().c,
+  };
+}
+
+// ───────────────────────── PDF (Edge/Chrome headless)
+function findBrowser() {
+  const c = [
+    path.join(process.env['ProgramFiles(x86)'] || '', 'Microsoft/Edge/Application/msedge.exe'),
+    path.join(process.env.ProgramFiles || '', 'Microsoft/Edge/Application/msedge.exe'),
+    path.join(process.env.ProgramFiles || '', 'Google/Chrome/Application/chrome.exe'),
+    path.join(process.env.LOCALAPPDATA || '', 'Google/Chrome/Application/chrome.exe'),
+  ];
+  return c.find((p) => fs.existsSync(p));
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** 헤드리스 브라우저를 DevTools 프로토콜로 조종해서, 인쇄 페이지가 다 그려진 뒤 PDF로 저장 */
+async function makePdf(date, opts) {
+  const browser = findBrowser();
+  if (!browser) throw httpErr(500, 'Edge 또는 Chrome을 찾을 수 없어요.');
+  let out = path.join(PDF_DIR, `${date}.pdf`);
+  try { if (fs.existsSync(out)) fs.unlinkSync(out); }
+  catch { out = path.join(PDF_DIR, `${date}_${Date.now().toString(36)}.pdf`); } // 열려 있어서 못 지우면 새 이름
+  const url = `http://127.0.0.1:${PORT}/print.html?${new URLSearchParams({ ...opts, date })}`;
+
+  const prof = path.join(DATA, '.pdf-profile');
+  const portFile = path.join(prof, 'DevToolsActivePort');
+  try { fs.rmSync(portFile, { force: true }); } catch {}
+  const proc = spawn(browser, [
+    '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+    '--remote-debugging-port=0', `--user-data-dir=${prof}`, 'about:blank',
+  ], { windowsHide: true, stdio: 'ignore' });
+
+  let ws;
+  try {
+    let port;
+    for (let i = 0; i < 150 && !port; i++) {
+      try { port = fs.readFileSync(portFile, 'utf8').split(/\r?\n/)[0].trim(); } catch {}
+      if (!port) await sleep(100);
+    }
+    if (!port) throw new Error('브라우저 시작 시간 초과');
+    const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+    const page = targets.find((t) => t.type === 'page');
+    ws = new WebSocket(page.webSocketDebuggerUrl);
+    await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error('DevTools 연결 실패')); });
+    let seq = 0;
+    const pending = new Map();
+    ws.onmessage = (e) => {
+      const m = JSON.parse(e.data);
+      const p = m.id && pending.get(m.id);
+      if (!p) return;
+      pending.delete(m.id);
+      m.error ? p.rej(new Error(m.error.message)) : p.res(m.result);
+    };
+    const cdp = (method, params = {}) => new Promise((res, rej) => {
+      const id = ++seq;
+      pending.set(id, { res, rej });
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+
+    await cdp('Page.enable');
+    await cdp('Page.navigate', { url });
+    let ready = false;
+    for (let i = 0; i < 200 && !ready; i++) { // 최대 20초
+      await sleep(100);
+      const r = await cdp('Runtime.evaluate', { expression: "document.body?.dataset.ready === '1'", returnByValue: true });
+      ready = r.result?.value === true;
+    }
+    if (!ready) log('PDF: ready 신호 없이 인쇄 진행', date);
+    const { data } = await cdp('Page.printToPDF', { preferCSSPageSize: true, printBackground: true, marginTop: 0, marginBottom: 0, marginLeft: 0, marginRight: 0 });
+    fs.writeFileSync(out, Buffer.from(data, 'base64'));
+    return out;
+  } catch (e) {
+    throw httpErr(500, `PDF 생성 실패: ${e.message}`);
+  } finally {
+    try { ws?.close(); } catch {}
+    proc.kill();
+  }
+}
+
+const openPath = (p) => spawn('explorer.exe', [p], { detached: true, stdio: 'ignore' }).unref();
+
+// ───────────────────────── HTTP
+const httpErr = (status, message) => Object.assign(new Error(message), { status });
+const isDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d);
+const routes = [];
+const route = (method, pattern, handler) =>
+  routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), handler });
+
+route('GET', '/api/ping', () => ({ ok: true }));
+route('GET', '/api/days', () => ({ days: Q.days.all().map((r) => ({ ...r })), stats: stats() }));
+
+route('GET', '/api/day/:date', ({ date }) => {
+  if (!isDate(date)) throw httpErr(400, 'bad date');
+  return getDay(date);
+});
+
+route('POST', '/api/day/:date/import', ({ date }, body) => {
+  if (!isDate(date)) throw httpErr(400, 'bad date');
+  const rows = parsePaste(body.text).filter((r) => r.ko || r.hi);
+  if (!rows.length) throw httpErr(400, '붙여넣은 문장이 없어요.');
+  tx(() => {
+    let pos = Q.maxPos.get(date).m;
+    for (const r of rows) Q.insert.run(date, ++pos, r.ko, r.hi);
+  });
+  return getDay(date);
+});
+
+route('PATCH', '/api/sentences/:id', ({ id }, body) => {
+  const s = Q.get.get(id);
+  if (!s) throw httpErr(404, 'not found');
+  tx(() => {
+    const next = { ko: s.ko, hi: s.hi, note: s.note };
+    for (const k of ['ko', 'hi', 'note']) if (typeof body[k] === 'string') next[k] = body[k];
+    db.prepare(`UPDATE sentences SET ko = ?, hi = ?, note = ?, updated_at = datetime('now','localtime') WHERE id = ?`)
+      .run(next.ko, next.hi, next.note, id);
+    if (next.hi !== s.hi) { remapWords(Number(id), next.hi); fixChips(Number(id), s.hi, next.hi); }
+  });
+  const fresh = Q.get.get(id);
+  return { ...fresh, words: Q.words.all(id).map((w) => ({ ...w })) };
+});
+
+route('DELETE', '/api/sentences/:id', ({ id }) => {
+  const s = Q.get.get(id);
+  if (!s) throw httpErr(404, 'not found');
+  tx(() => { Q.del.run(id); fixChips(Number(id), s.hi, null); renumber(s.date); });
+  return getDay(s.date);
+});
+
+route('POST', '/api/sentences/:id/move', ({ id }, body) => {
+  const s = Q.get.get(id);
+  if (!s) throw httpErr(404, 'not found');
+  tx(() => {
+    const ids = Q.ids.all(s.date).map((r) => r.id);
+    const i = ids.indexOf(s.id), j = i + (body.dir < 0 ? -1 : 1);
+    if (j >= 0 && j < ids.length) [ids[i], ids[j]] = [ids[j], ids[i]];
+    ids.forEach((sid, k) => Q.setPos.run(k + 1, sid));
+  });
+  return getDay(s.date);
+});
+
+route('PUT', '/api/sentences/:id/words/:idx', ({ id, idx }, body) => {
+  const s = Q.get.get(id);
+  if (!s) throw httpErr(404, 'not found');
+  const tok = wordsOf(s.hi).find((t) => t.idx === Number(idx));
+  if (!tok) throw httpErr(400, '단어 위치가 맞지 않아요.');
+  const gender = body.gender === 'm' || body.gender === 'f' ? body.gender : null;
+  const gloss = String(body.gloss || '').trim();
+  const note = String(body.note || '').trim();
+  const lemma = String(body.lemma || '').trim();
+  if (!gender && !gloss && !note && !lemma) Q.wordDel.run(id, idx);
+  else Q.wordUpsert.run(id, idx, tok.text, lemma === tok.text ? '' : lemma, gender, gloss, note);
+  return { words: Q.words.all(id).map((w) => ({ ...w })) };
+});
+
+/** 단어장: 표시한 단어를 원형(없으면 표기형) 기준으로 묶는다 */
+route('GET', '/api/vocab', () => {
+  const rows = db.prepare(`
+    SELECT w.sentence_id AS sid, w.idx, w.surface, w.lemma, w.gender, w.gloss, w.note, w.updated_at, s.date
+    FROM words w JOIN sentences s ON s.id = w.sentence_id
+    ORDER BY s.date, s.pos, w.idx`).all();
+  const groups = new Map();
+  const sids = new Set();
+  for (const r of rows) {
+    const key = r.lemma || r.surface;
+    let g = groups.get(key);
+    if (!g) groups.set(key, (g = { key, forms: [], genders: [], glosses: [], notes: [], occ: [], first: r.date, last: r.date, updated: r.updated_at }));
+    const add = (arr, v) => { if (v && !arr.includes(v)) arr.push(v); };
+    add(g.forms, r.surface); add(g.genders, r.gender); add(g.glosses, r.gloss); add(g.notes, r.note);
+    g.last = r.date;
+    if (r.updated_at > g.updated) g.updated = r.updated_at;
+    g.occ.push({ sid: r.sid, idx: r.idx });
+    sids.add(r.sid);
+  }
+  // 표시 여부와 상관없이 전체 문장에서 몇 번 나왔는지
+  const freq = new Map();
+  for (const s of db.prepare(`SELECT hi FROM sentences`).all())
+    for (const t of wordsOf(s.hi)) freq.set(t.text, (freq.get(t.text) || 0) + 1);
+  const sentences = {};
+  for (const sid of sids) {
+    const s = Q.get.get(sid);
+    sentences[sid] = { id: s.id, date: s.date, pos: s.pos, hi: s.hi, ko: s.ko, words: Q.words.all(sid).map((w) => ({ ...w })) };
+  }
+  const items = [...groups.values()].map((g) => ({ ...g, seen: g.forms.reduce((a, f) => a + (freq.get(f) || 0), 0) }));
+  return { items, sentences };
+});
+
+route('PUT', '/api/pron', (_, body) => {
+  const surface = String(body.surface || '').trim();
+  const rom = String(body.rom || '').trim();
+  if (!surface) throw httpErr(400, 'surface 없음');
+  rom ? Q.pronSet.run(surface, rom) : Q.pronDel.run(surface); // 빈 값 = 자동 변환으로 되돌림
+  return { pron: pronMap() };
+});
+
+route('GET', '/api/lookup', (_, __, url) => ({
+  items: Q.lookup.all(url.searchParams.get('w') || '', Number(url.searchParams.get('sid') || 0), Number(url.searchParams.get('idx') ?? -1)).map((r) => ({ ...r })),
+}));
+
+route('GET', '/api/search', (_, __, url) => {
+  const q = (url.searchParams.get('q') || '').trim();
+  if (!q) return { items: [] };
+  const like = `%${q}%`;
+  const rows = db.prepare(`
+    SELECT id, date, pos, ko, hi, note FROM sentences
+    WHERE hi LIKE ? OR ko LIKE ? OR note LIKE ?
+       OR id IN (SELECT sentence_id FROM words WHERE gloss LIKE ? OR note LIKE ? OR lemma LIKE ?)
+    ORDER BY date DESC, pos LIMIT 300`).all(like, like, like, like, like, like);
+  return { items: rows.map((s) => ({ ...s, words: Q.words.all(s.id).map((w) => ({ ...w })) })) };
+});
+
+route('POST', '/api/pdf/:date', async ({ date }, body) => {
+  if (!isDate(date)) throw httpErr(400, 'bad date');
+  const out = await makePdf(date, body.opts || {});
+  if (body.open !== false) openPath(out);
+  return { file: path.relative(ROOT, out) };
+});
+
+route('POST', '/api/open-folder', () => { openPath(PDF_DIR); return { ok: true }; });
+
+route('GET', '/api/export', () => {
+  const all = db.prepare(`SELECT * FROM sentences ORDER BY date, pos`).all()
+    .map((s) => ({ ...s, words: Q.words.all(s.id).map((w) => ({ ...w })) }));
+  return { exported_at: new Date().toISOString(), sentences: all };
+});
+
+// ───────────────────────── static
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json' };
+
+function serveStatic(pathname, res) {
+  let rel;
+  try { rel = pathname === '/' ? 'index.html' : decodeURIComponent(pathname).replace(/^\/+/, ''); }
+  catch { res.writeHead(400); res.end('bad path'); return; }
+  const file = path.normalize(path.join(PUB, rel));
+  if (!file.startsWith(PUB + path.sep) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+    res.writeHead(404); res.end('not found'); return;
+  }
+  res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-cache' });
+  fs.createReadStream(file).pipe(res);
+}
+
+let lastSeen = Date.now();
+
+// 보안: 이 컴퓨터의 이 앱 화면에서 온 요청만 받음
+// - Host 검사: 외부 사이트가 DNS 리바인딩으로 이 서버에 붙는 것 차단
+// - Origin / Sec-Fetch-Site 검사: 다른 웹사이트가 몰래 문장을 넣거나 지우는 요청(CSRF) 차단
+const HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
+const ORIGINS = new Set([...HOSTS].map((h) => `http://${h}`));
+function allowed(req) {
+  if (!HOSTS.has(req.headers.host)) return false;
+  if (req.method === 'GET' || req.method === 'HEAD') return true;
+  const origin = req.headers.origin, site = req.headers['sec-fetch-site'];
+  if (origin && !ORIGINS.has(origin)) return false;
+  if (site && site !== 'same-origin' && site !== 'none') return false;
+  return true;
+}
+
+const server = http.createServer(async (req, res) => {
+  res.setHeader('x-content-type-options', 'nosniff');
+  res.setHeader('referrer-policy', 'no-referrer');
+  res.setHeader('x-frame-options', 'SAMEORIGIN'); // PDF 미리보기 iframe은 같은 출처라 허용
+  if (!allowed(req)) { res.writeHead(403, { 'content-type': 'text/plain' }); res.end('forbidden'); return; }
+  const url = new URL(req.url, `http://${req.headers.host}`);
+  if (!url.pathname.startsWith('/api/')) return serveStatic(url.pathname, res);
+  lastSeen = Date.now();
+  const r = routes.find((x) => x.method === req.method && x.re.test(url.pathname));
+  try {
+    if (!r) throw httpErr(404, 'no route');
+    let body = {};
+    if (req.method !== 'GET') {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const raw = Buffer.concat(chunks).toString('utf8');
+      body = raw ? JSON.parse(raw) : {};
+    }
+    const params = url.pathname.match(r.re).groups || {};
+    const result = await r.handler(params, body, url);
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify(result));
+  } catch (e) {
+    if (!e.status) log('ERROR', req.method, url.pathname, e.stack || e);
+    res.writeHead(e.status || 500, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end(e.message || 'error');
+  }
+});
+
+server.on('error', (e) => {
+  if (e.code === 'EADDRINUSE') { log(`port ${PORT} already in use — 이미 실행 중`); process.exit(0); }
+  throw e;
+});
+
+server.listen(PORT, '127.0.0.1', () => log(`DailyHindi → http://localhost:${PORT}`));
+
+setInterval(() => {
+  if (Date.now() - lastSeen > IDLE_MS) { log('idle — 종료'); process.exit(0); }
+}, 60 * 1000).unref?.();

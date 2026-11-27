@@ -1,0 +1,899 @@
+import { wordsOf, parsePaste, renderHindi, esc, fmtDate, weekday, todayStr, noteToHTML, noteToPlain } from './shared.js';
+import { renderRoman, romanizeWord } from './roman.js';
+import { initMemo, serializeNote, refreshEmpty, reapplySelection, clearSelection } from './memo.js';
+
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const main = $('#main');
+const pop = $('#pop');
+
+const state = { days: [], stats: null, day: null, route: {} };
+
+// ───────────────────────── api
+async function api(method, url, body) {
+  let r;
+  try {
+    r = await fetch(url, {
+      method,
+      headers: body ? { 'content-type': 'application/json' } : {},
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch (e) {
+    $('#offline').hidden = false;
+    throw e;
+  }
+  $('#offline').hidden = true;
+  if (!r.ok) {
+    const msg = await r.text();
+    toast(msg || '오류가 났어요');
+    throw new Error(msg);
+  }
+  return r.json();
+}
+
+let toastTimer;
+function toast(html, ms = 2600) {
+  const t = $('#toast');
+  t.innerHTML = html;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), ms);
+}
+
+const debounce = (fn, ms) => {
+  let t;
+  const d = (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
+  d.flush = (...a) => { clearTimeout(t); fn(...a); };
+  return d;
+};
+
+function autosize(el) {
+  el.style.height = 'auto';
+  el.style.height = el.scrollHeight + 'px';
+}
+
+// ───────────────────────── routing
+function parseRoute() {
+  const h = location.hash.slice(1);
+  if (h.startsWith('/search')) return { name: 'search', q: new URLSearchParams(h.split('?')[1] || '').get('q') || '' };
+  if (h.startsWith('/vocab')) return { name: 'vocab' };
+  if (h.startsWith('/help')) return { name: 'help' };
+  const m = h.match(/^\/day\/(\d{4}-\d{2}-\d{2})(?:\?focus=(\d+)-(\d+))?/);
+  return { name: 'day', date: m ? m[1] : todayStr(), focus: m?.[2] ? { sid: Number(m[2]), idx: Number(m[3]) } : null };
+}
+
+async function go() {
+  closePop();
+  clearSelection();
+  state.route = parseRoute();
+  if (state.route.name === 'help') {
+    renderHelp();
+  } else if (state.route.name === 'search') {
+    $('#q').value = state.route.q;
+    await renderSearch(state.route.q);
+  } else if (state.route.name === 'vocab') {
+    await renderVocab();
+  } else {
+    await openDay(state.route.date);
+    if (state.route.focus) focusWord(state.route.focus);
+  }
+  renderSide();
+}
+
+/** 단어장에서 넘어왔을 때: 해당 단어로 스크롤하고 팝업 열기 */
+function focusWord({ sid, idx }) {
+  const el = $(`.sent[data-id="${sid}"] .w[data-i="${idx}"]`, main);
+  if (!el) return;
+  el.scrollIntoView({ block: 'center' });
+  setTimeout(() => openPop(sid, idx, el), 180);
+}
+window.addEventListener('hashchange', go);
+
+// ───────────────────────── sidebar
+async function loadDays() {
+  const r = await api('GET', '/api/days');
+  state.days = r.days;
+  // 오늘 5문장을 채운 바로 그 순간에만 점화 애니메이션
+  const before = state.stats?.today;
+  if (before !== undefined && before < r.stats.goal && r.stats.today >= r.stats.goal) state.ignite = true;
+  state.stats = r.stats;
+  renderSide();
+}
+
+function renderSide() {
+  const cur = state.route.name === 'day' ? state.route.date : null;
+  const today = todayStr();
+  $('#todayLabel').textContent = fmtDate(today, 'short');
+  $('#goToday').classList.toggle('on', cur === today);
+  $('#goVocab').classList.toggle('on', state.route.name === 'vocab');
+  $('#goHelp').classList.toggle('on', state.route.name === 'help');
+  $('#vocabLabel').textContent = state.stats?.words || '';
+
+  let html = '', month = '';
+  for (const d of state.days) {
+    const m = d.date.slice(0, 7);
+    if (m !== month) {
+      month = m;
+      html += `<div class="month">${m.slice(0, 4)}년 ${Number(m.slice(5))}월</div>`;
+    }
+    html += `<button class="nav day ${d.date === cur ? 'on' : ''}" data-date="${d.date}">
+      <span>${fmtDate(d.date, 'short')}</span><span class="day-wd">${weekday(d.date)}</span>
+      ${d.ontime >= 5 ? '<span class="full" title="5문장 완료"></span>' : d.n >= 5 ? '<span class="full late" title="5문장 · 늦게 채움"></span>' : ''}
+      <span class="n">${d.n}</span></button>`;
+  }
+  $('#days').innerHTML = html || `<div class="month">아직 기록이 없어요</div>`;
+
+  const s = state.stats;
+  if (s) {
+    $('#foot').innerHTML = streakHTML(s) + `
+      <div class="links"><a data-act="folder">PDF 폴더</a><a data-act="export">백업(JSON)</a></div>
+      <div class="by">© 2026 Bae Gichan</div>`;
+    if (state.ignite) { state.ignite = false; $('#foot .streak')?.classList.add('ignite'); }
+  }
+}
+
+// ───────────────────────── 연속 기록 카드
+// 하루 완료 = 문장 5개. 오늘 완료 전에는 회색 불꽃 + "오늘 n/5", 완료하면 불이 켜짐.
+// 이정표: 7일 → 속불, 30일 → 빛번짐, 100일 → 더 큰 불꽃
+const FLAME = `<svg class="flame" viewBox="0 0 24 24" aria-hidden="true">
+  <path class="outer" d="M12.3 2c.5 3-1.1 4.7-2.7 6.4C8 10.1 6.3 12 6.3 15.1c0 3.6 2.6 6.4 5.9 6.4s5.9-2.8 5.9-6.4c0-2.5-1.1-4.4-2.5-5.9-.2 1.4-.9 2.4-2 3 .5-3.9-.7-7.6-1.3-10.2z"/>
+  <path class="core" d="M12.2 12.6c-1.4 1.3-2.4 2.4-2.4 4 0 1.5 1.1 2.7 2.4 2.7s2.4-1.2 2.4-2.7c0-1.5-1-2.7-2.4-4z"/>
+</svg>`;
+const WK = ['월', '화', '수', '목', '금', '토', '일'];
+
+function streakHTML(s) {
+  const done = s.today >= s.goal;
+  const tier = s.streak >= 100 ? 3 : s.streak >= 30 ? 2 : s.streak >= 7 ? 1 : 0;
+  const today = todayStr();
+  const dots = s.week.map((w, i) => {
+    const st = w.ontime >= s.goal ? 'full' : w.n >= s.goal ? 'late' : w.n > 0 ? 'part' : w.date > today ? 'future' : 'none';
+    const tip = `${fmtDate(w.date, 'short')} · ${w.n}문장${st === 'late' ? ' · 늦게 채움' : ''}`;
+    return `<span class="wd ${st}${w.date === today ? ' today' : ''}" title="${tip}"><i></i><em>${WK[i]}</em></span>`;
+  }).join('');
+  return `
+    <div class="streak ${done ? 'lit' : ''} tier-${tier}">
+      <div class="st-top">
+        ${FLAME}
+        <div class="st-num"><b>${s.streak}</b><span>일 연속</span></div>
+        <div class="st-today">${done ? '오늘 완료' : `오늘 <b>${s.today}</b>/${s.goal}`}</div>
+      </div>
+      <div class="st-week">${dots}</div>
+      <div class="st-meta">최고 ${s.best}일 · 문장 ${s.sentences} · 단어 ${s.words}</div>
+    </div>`;
+}
+
+$('#days').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-date]');
+  if (b) location.hash = `/day/${b.dataset.date}`;
+});
+$('#goToday').addEventListener('click', () => (location.hash = `/day/${todayStr()}`));
+$('#goVocab').addEventListener('click', () => (location.hash = '/vocab'));
+$('#goHelp').addEventListener('click', () => (location.hash = '/help'));
+$('#datePick').addEventListener('change', (e) => { if (e.target.value) location.hash = `/day/${e.target.value}`; });
+$('#foot').addEventListener('click', async (e) => {
+  const a = e.target.closest('[data-act]');
+  if (!a) return;
+  if (a.dataset.act === 'folder') api('POST', '/api/open-folder');
+  if (a.dataset.act === 'export') {
+    const data = await api('GET', '/api/export');
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const link = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `dailyhindi-backup-${todayStr()}.json` });
+    link.click();
+    URL.revokeObjectURL(link.href);
+  }
+});
+const doSearch = debounce((q) => {
+  location.hash = q.trim() ? `/search?q=${encodeURIComponent(q.trim())}` : `/day/${todayStr()}`;
+}, 350);
+$('#q').addEventListener('input', (e) => doSearch(e.target.value));
+
+// ───────────────────────── day page
+async function openDay(date) {
+  state.day = await api('GET', `/api/day/${date}`);
+  renderDay();
+}
+
+const findSent = (id) => state.day?.sentences.find((s) => s.id === Number(id));
+
+function renderDay() {
+  const d = state.day;
+  const n = d.sentences.length;
+  const range = n ? ` · 문장 #${d.offset + 1}–${d.offset + n}` : '';
+  main.innerHTML = `
+    <div class="page">
+      <div class="crumb">Day ${d.dayNo}${range}</div>
+      <h1 class="title">${fmtDate(d.date, 'long')}</h1>
+      <div class="meta">
+        <span>${d.date.replaceAll('-', '. ')}</span><span class="dot"></span><span>${n}문장</span>
+        <span class="dayarrows">
+          <button class="ibtn" data-act="prev" title="이전 날">‹</button>
+          <button class="ibtn" data-act="next" title="다음 날">›</button>
+        </span>
+        <span class="saving" id="saving"></span>
+        ${n ? `<button class="metabtn ${romOn() ? 'on' : ''}" data-act="rom" title="로마자 발음 보이기 / 숨기기">로마자</button>` : ''}
+        <span class="sp"></span>
+        <button class="btn primary" data-act="pdf" ${n ? '' : 'disabled'}>
+          <svg viewBox="0 0 16 16" width="14" height="14"><path d="M4 1.8h5.2L12.4 5v9.2H4z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M9 1.8V5.3h3.4" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
+          PDF 만들기</button>
+      </div>
+      <div id="sents">${d.sentences.map(sentHTML).join('')}</div>
+      <div id="pastebox">${n ? ADD_ROW : pasteHTML(true)}</div>
+    </div>`;
+  $$('.note', main).forEach((n) => { refreshEmpty(n); markXref(n); });
+  bindPaste();
+}
+
+function sentHTML(s, i) {
+  return `
+  <section class="sent" data-id="${s.id}">
+    <div class="gut">
+      <div class="num">${i + 1}</div>
+      <button class="more" data-act="menu" title="문장 메뉴">⋯</button>
+    </div>
+    <div class="body">${sentBodyHTML(s)}</div>
+  </section>`;
+}
+
+// 문장 메뉴: 번호 아래 ⋯ (문장에 마우스를 올렸을 때만 흐리게 보임) → 클릭하면 작은 메뉴
+function toggleSentMenu(sentEl) {
+  const open = $('.smenu', sentEl);
+  closeSentMenu();
+  if (open) return;
+  const m = document.createElement('div');
+  m.className = 'smenu';
+  m.innerHTML = `
+    <button data-act="up">위로 이동</button>
+    <button data-act="down">아래로 이동</button>
+    <button data-act="edit">문장 수정</button>
+    <button data-act="del" class="danger">삭제</button>`;
+  $('.gut', sentEl).appendChild(m);
+  sentEl.classList.add('menu-open');
+}
+function closeSentMenu() {
+  $$('.smenu', main).forEach((m) => { m.closest('.sent')?.classList.remove('menu-open'); m.remove(); });
+}
+document.addEventListener('mousedown', (e) => { if (!e.target.closest('.smenu, .more')) closeSentMenu(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSentMenu(); });
+
+function sentBodyHTML(s) {
+  return `
+    <p class="hi" lang="hi">${renderHindi(s.hi, s.words)}</p>
+    <p class="rom">${renderRoman(s.hi, state.day?.pron)}</p>
+    <p class="ko">${esc(s.ko)}</p>
+    <div class="note-wrap"><div class="note" contenteditable="true" spellcheck="false" data-ph="메모">${noteToHTML(s.note)}</div></div>`;
+}
+
+function rerenderHi(sid) {
+  const s = findSent(sid);
+  const el = $(`.sent[data-id="${sid}"] .hi`, main);
+  if (!s || !el) return;
+  el.innerHTML = renderHindi(s.hi, s.words);
+  if (popState && popState.sid === s.id) $(`.w[data-i="${popState.idx}"]`, el)?.classList.add('active');
+  reapplySelection();
+}
+
+/** 메모 속 칩 중 다른 문장에서 온 것에 출처 표시 (같은 날이면 문장 번호, 다른 날이면 날짜) */
+function markXref(noteEl) {
+  const own = Number(noteEl.closest('.sent')?.dataset.id);
+  for (const c of $$('.mchip', noteEl)) {
+    const sid = Number(c.dataset.ref.split(':')[0]);
+    const i = state.day?.sentences.findIndex((s) => s.id === sid) ?? -1;
+    const cross = sid !== own;
+    c.classList.toggle('xref', cross);
+    if (cross) {
+      c.dataset.n = i >= 0 ? String(i + 1) : '다른 날';
+      c.title = i >= 0 ? `${i + 1}번 문장에서` : '다른 날 문장에서';
+    } else { delete c.dataset.n; c.removeAttribute('title'); }
+  }
+}
+
+/** 발음 수정값이 바뀌면 그 단어가 있는 모든 문장의 로마자 줄을 다시 그림 */
+function rerenderRoms() {
+  for (const s of state.day?.sentences || []) {
+    const el = $(`.sent[data-id="${s.id}"] .rom`, main);
+    if (el) el.innerHTML = renderRoman(s.hi, state.day.pron);
+  }
+}
+
+// 로마자 보이기/숨기기 (기기별 설정)
+const romOn = () => { try { return localStorage.getItem('show-rom') !== '0'; } catch { return true; } };
+document.body.classList.toggle('no-rom', !romOn());
+
+// 힌디어 단어 ↔ 로마자 단어: 어느 쪽에 마우스를 올려도 짝을 강조
+main.addEventListener('mouseover', (e) => {
+  $$('.rom .rw.on, .hi .w.rhl', main).forEach((x) => x.classList.remove('on', 'rhl'));
+  const w = e.target.closest('.sent .hi .w');
+  const r = e.target.closest('.sent .rom .rw');
+  if (w) $(`.rom .rw[data-i="${w.dataset.i}"]`, w.closest('.sent'))?.classList.add('on');
+  if (r) { r.classList.add('on'); $(`.hi .w[data-i="${r.dataset.i}"]`, r.closest('.sent'))?.classList.add('rhl'); }
+});
+
+// 문장 목록 끝의 조용한 추가 행 (노션의 '+ 새로 만들기'처럼)
+const ADD_ROW = `<button class="addrow" data-act="paste">＋ 문장 추가</button>`;
+
+function pasteHTML(first) {
+  return `
+    <div class="paste${first ? '' : ' closable'}">
+      ${first ? '' : '<button class="ibtn paste-x" data-act="pastecancel" title="닫기 (Esc)">✕</button>'}
+      <h3>${first ? '오늘의 문장 붙여넣기' : '문장 추가'}</h3>
+      <p class="sub">한 줄에 한 문장, <code>한국어 ⇥ 힌디어</code> (탭 구분). 엑셀 두 칸을 그대로 복사해도 되고, 한국어 줄·힌디어 줄을 번갈아 붙여넣어도 돼요.</p>
+      <textarea id="pasteText"></textarea>
+      <div class="prev" id="pastePrev"></div>
+      <div class="row">
+        <button class="btn primary" id="pasteGo" disabled>추가하기</button>
+        ${first ? '' : '<button class="btn" data-act="pastecancel">취소</button><span class="paste-hint">Esc로 닫기</span>'}
+      </div>
+    </div>`;
+}
+
+function bindPaste() {
+  const ta = $('#pasteText');
+  if (!ta) return;
+  const prev = $('#pastePrev');
+  const go = $('#pasteGo');
+  const update = () => {
+    const rows = parsePaste(ta.value);
+    go.disabled = !rows.length;
+    go.textContent = rows.length ? `${rows.length}문장 추가하기` : '추가하기';
+    const total = (state.day?.sentences.length || 0) + rows.length;
+    prev.innerHTML = rows.length
+      ? rows.map((r, i) => `
+          <div class="pi"><span class="n">${i + 1}</span>
+            <span class="h">${r.hi ? esc(r.hi) : '<span class="miss">힌디어 없음</span>'}</span>
+            <span class="k">${r.ko ? esc(r.ko) : '<span class="miss">한국어 없음</span>'}</span></div>`).join('') +
+        `<div class="cnt">추가하면 이 날짜에 총 ${total}문장${total > 5 ? ' (목표 5문장 초과)' : ''}</div>`
+      : '';
+  };
+  ta.addEventListener('input', update);
+  // 추가용으로 연 칸(문장이 이미 있는 날)은 Esc, 또는 비어 있는 채로 바깥을 누르면 닫힘
+  const box = ta.closest('.paste');
+  if (box.classList.contains('closable')) {
+    const close = () => { if ($('#pastebox')) $('#pastebox').innerHTML = ADD_ROW; };
+    ta.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } });
+    ta.addEventListener('blur', () => setTimeout(() => {
+      if (box.isConnected && !ta.value.trim() && !box.contains(document.activeElement)) close();
+    }, 150));
+  }
+  go.addEventListener('click', async () => {
+    state.day = await api('POST', `/api/day/${state.day.date}/import`, { text: ta.value });
+    renderDay();
+    loadDays();
+    toast('저장했어요');
+  });
+  ta.focus();
+}
+
+const noteSavers = new Map(); // 문장별 debounce (여러 메모를 빠르게 오가도 안 섞이게)
+function saveNote(sid, el) {
+  if (!noteSavers.has(sid)) {
+    noteSavers.set(sid, debounce(async (node) => {
+      const s = findSent(sid);
+      const text = serializeNote(node);
+      if (!s || s.note === text) return;
+      s.note = text;
+      await api('PATCH', `/api/sentences/${sid}`, { note: text });
+      const sv = $('#saving');
+      if (sv) { sv.textContent = '저장됨'; setTimeout(() => (sv.textContent = ''), 1200); }
+    }, 500));
+  }
+  noteSavers.get(sid)(el);
+}
+
+initMemo({ root: main, scroller: main, onDragStart: () => closePop() });
+
+main.addEventListener('input', (e) => {
+  const note = e.target.closest?.('.note');
+  if (note) {
+    refreshEmpty(note);
+    markXref(note);
+    saveNote(note.closest('.sent').dataset.id, note);
+  }
+  if (e.target.classList.contains('ed')) autosize(e.target);
+});
+
+// 단어 더블클릭 → 성별·뜻·발음·메모 팝업 (한 번 클릭은 선택)
+main.addEventListener('dblclick', (e) => {
+  const w = e.target.closest('.sent .hi .w');
+  if (!w) return;
+  openPop(Number(w.closest('.sent').dataset.id), Number(w.dataset.i), w);
+});
+
+main.addEventListener('click', async (e) => {
+  const sentEl = e.target.closest('.sent');
+  const res = e.target.closest('.res');
+  if (res) { location.hash = `/day/${res.dataset.date}`; return; }
+
+  const b = e.target.closest('[data-act]');
+  if (!b) return;
+  const act = b.dataset.act;
+  const sid = sentEl?.dataset.id;
+  const d = state.day;
+
+  if (act === 'pdf') return openPdfModal();
+  if (act === 'rom') {
+    const on = !romOn();
+    try { localStorage.setItem('show-rom', on ? '1' : '0'); } catch {}
+    document.body.classList.toggle('no-rom', !on);
+    b.classList.toggle('on', on);
+    return;
+  }
+  if (act === 'hidehint') { localStorage.setItem('hint-word', '1'); b.closest('.hint').remove(); return; }
+  if (act === 'prev' || act === 'next') {
+    const t = new Date(d.date + 'T00:00:00');
+    t.setDate(t.getDate() + (act === 'prev' ? -1 : 1));
+    location.hash = `/day/${todayStr(t)}`;
+    return;
+  }
+  if (act === 'paste') { $('#pastebox').innerHTML = pasteHTML(false); bindPaste(); $('#pastebox').scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
+  if (act === 'pastecancel') { $('#pastebox').innerHTML = ADD_ROW; return; }
+  if (act === 'menu') { toggleSentMenu(sentEl); return; }
+  if (['up', 'down', 'edit', 'del'].includes(act)) closeSentMenu();
+  if (act === 'up' || act === 'down') {
+    state.day = await api('POST', `/api/sentences/${sid}/move`, { dir: act === 'up' ? -1 : 1 });
+    renderDay();
+    return;
+  }
+  if (act === 'del') {
+    const s = findSent(sid);
+    if (!confirm(`이 문장을 삭제할까요?\n\n${s.hi}\n\n(단어 표시와 메모도 함께 지워져요)`)) return;
+    state.day = await api('DELETE', `/api/sentences/${sid}`);
+    renderDay();
+    loadDays();
+    return;
+  }
+  if (act === 'edit') {
+    const s = findSent(sid);
+    const body = $('.body', sentEl);
+    body.innerHTML = `
+      <textarea class="ed ed-hi" lang="hi">${esc(s.hi)}</textarea>
+      <textarea class="ed ed-ko">${esc(s.ko)}</textarea>
+      <div class="row"><button class="btn primary" data-act="editsave">저장</button><button class="btn ghost" data-act="editcancel">취소</button>
+      <span class="saving">단어 표시는 같은 단어를 찾아 자동으로 옮겨져요</span></div>`;
+    $$('.ed', body).forEach(autosize);
+    $('.ed-hi', body).focus();
+    return;
+  }
+  if (act === 'editcancel') { $('.body', sentEl).innerHTML = sentBodyHTML(findSent(sid)); $$('.note', sentEl).forEach((n) => { refreshEmpty(n); markXref(n); }); return; }
+  if (act === 'editsave') {
+    const fresh = await api('PATCH', `/api/sentences/${sid}`, { hi: $('.ed-hi', sentEl).value.trim(), ko: $('.ed-ko', sentEl).value.trim() });
+    Object.assign(findSent(sid), fresh);
+    $('.body', sentEl).innerHTML = sentBodyHTML(findSent(sid));
+    $$('.note', sentEl).forEach((n) => { refreshEmpty(n); markXref(n); });
+  }
+});
+
+// ───────────────────────── word popover
+let popState = null;
+
+async function openPop(sid, idx, el) {
+  closePop();
+  const s = findSent(sid);
+  const tok = wordsOf(s.hi).find((t) => t.idx === idx);
+  if (!tok) return;
+  const a = s.words.find((w) => w.idx === idx) || { idx, gender: null, gloss: '', note: '', lemma: '' };
+  const romAuto = romanizeWord(tok.text);
+  const romNow = state.day.pron?.[tok.text] || romAuto;
+  popState = { sid, idx, surface: tok.text, gender: a.gender, gloss: a.gloss || '', note: a.note || '', lemma: a.lemma || '', rom: romNow, romStart: romNow, romAuto };
+  el.classList.add('active');
+
+  pop.innerHTML = `
+    <div class="pop-h"><span class="pop-w" lang="hi">${esc(tok.text)}</span></div>
+    <div class="lbl"><span>성별</span></div>
+    <div class="seg">
+      <button data-g="" title="단축키 0">없음</button>
+      <button data-g="m" title="단축키 M"><span class="g g-m">m</span>남성</button>
+      <button data-g="f" title="단축키 F"><span class="g g-f">f</span>여성</button>
+    </div>
+    <div class="lbl"><span>뜻</span></div>
+    <input class="in" id="popGloss" value="${esc(popState.gloss)}" />
+    <div class="lbl"><span>발음</span><kbd id="romState">${romNow === romAuto ? '자동' : '수정됨'}</kbd></div>
+    <input class="in" id="popRom" value="${esc(romNow)}" spellcheck="false" />
+    <div class="lbl"><span>메모</span></div>
+    <textarea class="in pop-note" id="popNote">${esc(popState.note)}</textarea>
+    <div class="sugg" id="popSugg"></div>
+    <div class="pop-f"><span>Esc 닫기 · Enter 저장</span><span class="sp"></span><button id="popClear">표시 지우기</button></div>`;
+  pop.hidden = false;
+  syncSeg();
+  placePop(el);
+
+  $('#popGloss').addEventListener('input', (e) => { popState.gloss = e.target.value; saveWordSoon(); });
+  const note = $('#popNote');
+  const grow = () => { note.style.height = 'auto'; note.style.height = Math.min(note.scrollHeight + 2, 260) + 'px'; };
+  grow();
+  note.addEventListener('input', (e) => { popState.note = e.target.value; grow(); saveWordSoon(); });
+  $('#popRom').addEventListener('input', (e) => { popState.rom = e.target.value; saveRomSoon(); });
+  for (const id of ['#popGloss', '#popRom'])
+    $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); closePop(); } });
+  $('#popClear').addEventListener('click', () => {
+    Object.assign(popState, { gender: null, gloss: '', note: '' });
+    saveWordSoon.flush();
+    closePop();
+  });
+  $$('.seg button', pop).forEach((b) => b.addEventListener('click', () => setGender(b.dataset.g || null)));
+
+  const { items } = await api('GET', `/api/lookup?w=${encodeURIComponent(tok.text)}&sid=${sid}&idx=${idx}`);
+  if (!popState || popState.sid !== sid || popState.idx !== idx || !items.length) return;
+  const seen = new Set();
+  $('#popSugg').innerHTML =
+    `<div class="lbl" style="margin:0"><span>이전에 표시한 기록</span></div>` +
+    items.map((it, i) => ({ it, i }))
+      .filter(({ it }) => { const k = `${it.gender}|${it.gloss}`; if (seen.has(k)) return false; seen.add(k); return true; })
+      .map(({ it, i }) => `<button data-i="${i}">${it.gender ? `<span class="g g-${it.gender}">${it.gender}</span>` : ''}${esc(it.gloss || '(뜻 없음)')}<span class="when">${fmtDate(it.date, 'short')} · 적용</span></button>`)
+      .join('');
+  $$('#popSugg button').forEach((b) => b.addEventListener('click', () => {
+    const it = items[Number(b.dataset.i)];
+    popState.gender = it.gender;
+    popState.gloss = it.gloss || popState.gloss;
+    $('#popGloss').value = popState.gloss;
+    syncSeg();
+    saveWordSoon.flush();
+  }));
+  placePop(el);
+}
+
+function placePop(el) {
+  const r = el.getBoundingClientRect();
+  const pw = pop.offsetWidth, ph = pop.offsetHeight;
+  let left = Math.min(Math.max(12, r.left + r.width / 2 - pw / 2), innerWidth - pw - 12);
+  let top = r.bottom + 8;
+  if (top + ph > innerHeight - 12) top = Math.max(12, r.top - ph - 8);
+  pop.style.left = left + 'px';
+  pop.style.top = top + 'px';
+}
+
+function syncSeg() {
+  $$('.seg button', pop).forEach((b) => b.classList.toggle('on', (b.dataset.g || null) === (popState.gender || null)));
+}
+
+function setGender(g) {
+  popState.gender = g;
+  syncSeg();
+  saveWordSoon.flush();
+}
+
+const saveWordSoon = debounce(async () => {
+  if (!popState) return;
+  const p = { ...popState };
+  const r = await api('PUT', `/api/sentences/${p.sid}/words/${p.idx}`, { gender: p.gender, gloss: p.gloss, note: p.note });
+  const s = findSent(p.sid);
+  if (s) { s.words = r.words; rerenderHi(p.sid); }
+  loadDays();
+}, 450);
+
+// 발음은 단어 표기형 단위로 저장 → 같은 단어가 나오는 모든 문장에 적용. 자동 변환과 같으면 수정값 삭제
+const saveRomSoon = debounce(async () => {
+  if (!popState || popState.rom.trim() === popState.romStart) return;
+  const { surface, romAuto } = popState;
+  const v = popState.rom.trim() || romAuto;
+  popState.romStart = v;
+  const r = await api('PUT', '/api/pron', { surface, rom: v === romAuto ? '' : v });
+  state.day.pron = r.pron;
+  const st = $('#romState');
+  if (st) st.textContent = v === romAuto ? '자동' : '수정됨';
+  rerenderRoms();
+}, 450);
+
+function closePop() {
+  if (!popState) return;
+  saveWordSoon.flush();
+  saveRomSoon.flush();
+  popState = null;
+  pop.hidden = true;
+  $$('.w.active').forEach((w) => w.classList.remove('active'));
+}
+
+document.addEventListener('mousedown', (e) => {
+  if (!pop.hidden && !pop.contains(e.target) && !e.target.closest('.w')) closePop();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { closePop(); closeModal(); return; }
+  if (!popState) return;
+  const typing = /INPUT|TEXTAREA/.test(document.activeElement?.tagName) || document.activeElement?.isContentEditable;
+  if (typing) return;
+  const k = e.key.toLowerCase();
+  if (k === 'm' || k === 'f') { e.preventDefault(); setGender(k); }
+  if (k === '0' || k === 'backspace') { e.preventDefault(); setGender(null); }
+  if (k === 'enter') { e.preventDefault(); closePop(); }
+});
+window.addEventListener('resize', closePop);
+main.addEventListener('scroll', closePop);
+
+// ───────────────────────── search
+async function renderSearch(q) {
+  const { items } = await api('GET', `/api/search?q=${encodeURIComponent(q)}`);
+  const hl = (t) => {
+    const e = esc(t);
+    if (!q) return e;
+    const qq = esc(q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return e.replace(new RegExp(qq, 'gi'), (m) => `<mark>${m}</mark>`);
+  };
+  main.innerHTML = `
+    <div class="page">
+      <div class="crumb">검색</div>
+      <h1 class="title">“${esc(q)}”</h1>
+      <div class="meta"><span>${items.length}개 문장</span></div>
+      ${items.length ? items.map((s) => `
+        <div class="res" data-date="${s.date}">
+          <div class="d">${fmtDate(s.date, 'full')} · ${s.pos}번</div>
+          <p class="hi" lang="hi">${hl(s.hi)}</p>
+          <p class="ko">${hl(s.ko)}</p>
+          ${s.note ? `<p class="ko" style="font-size:13.5px">📝 ${hl(noteToPlain(s.note))}</p>` : ''}
+        </div>`).join('') : '<div class="empty">일치하는 문장이 없어요</div>'}
+    </div>`;
+}
+
+// ───────────────────────── 사용법
+function renderHelp() {
+  const k = (s) => s.split('+').map((x) => `<kbd>${x}</kbd>`).join('+');
+  const sec = (title, rows) => `
+    <h2>${title}</h2>
+    <div class="hrows">${rows.map(([a, b]) => `<div class="hrow"><div class="hk">${a}</div><div>${b}</div></div>`).join('')}</div>`;
+  main.innerHTML = `
+    <div class="page help">
+      <div class="crumb">사용법</div>
+      <h1 class="title">사용법</h1>
+      ${sec('문장', [
+        ['붙여넣기', '한 줄에 한 문장, <code>한국어 ⇥ 힌디어</code>. 엑셀 두 칸 복사도 됨. 한국어 줄·힌디어 줄을 번갈아 넣어도 됨'],
+        ['문장 수정', '문장 번호 옆 ⋯ 버튼 → 위로 / 아래로 이동 · 문장 수정 · 삭제'],
+        ['날짜 이동', '사이드바 날짜, 제목 옆 ‹ ›, "다른 날짜 열기"'],
+      ])}
+      ${sec('단어 선택', [
+        ['클릭', '단어 하나 선택'],
+        [k('Ctrl+클릭'), '선택에 추가 / 빼기 (떨어진 단어도 가능)'],
+        [k('Shift+클릭'), '마지막으로 고른 단어부터 여기까지 범위 선택'],
+        [k('Esc') + ' · 빈 곳 클릭', '선택 해제'],
+      ])}
+      ${sec('성별 · 뜻 · 메모', [
+        ['더블클릭', '단어 팝업 열기'],
+        [`${k('M')} ${k('F')} ${k('0')}`, '팝업에서 남성 / 여성 / 없음'],
+        [k('Enter') + ' · ' + k('Esc'), '팝업 닫기 (입력 내용은 자동 저장)'],
+        ['메모', '원형·변화형·용법 등 자유롭게. 단어장 검색에도 걸림'],
+        ['발음', '로마자는 자동 변환. 틀리면 팝업의 발음 칸에서 고치면 그 단어가 나오는 모든 문장에 적용. 지우면 자동으로 돌아감'],
+        ['로마자 버튼', '날짜 제목 아래 "로마자"로 보이기 / 숨기기'],
+      ])}
+      ${sec('메모에 단어 넣기', [
+        ['끌어서 놓기', '단어(또는 선택한 단어 전체)를 메모로 끌면 삽입 막대가 단어 사이에 붙음. 마지막 줄 아래에 놓으면 새 줄'],
+        [k('Shift') + ' 누른 채 끌기', '글자 단위로 위치 잡기 (조사 바로 앞 등)'],
+        ['"메모에 넣기"', '단어를 선택하면 그 문장 메모 칸 오른쪽 위에 나타남. 그 메모에 커서가 있으면 커서 자리, 없으면 메모 끝'],
+        ['여러 단어', '이어진 단어는 한 칩으로, 떨어진 단어는 <span lang="hi" style="font-family:var(--hi)">अगर … तो</span> 처럼 … 로 이어짐'],
+        [k('Esc'), '끌던 중 취소'],
+      ])}
+      ${sec('메모 속 칩', [
+        ['클릭', '칩 앞(왼쪽 절반) 또는 뒤(오른쪽 절반)에 커서'],
+        ['끌기', '메모 안에서 위치 이동, 다른 문장 메모로도 이동'],
+        [k('Backspace'), '칩 통째로 삭제'],
+        ['더블클릭', '칩 글자 수정. ' + k('Enter') + ' · 바깥 클릭이면 저장(칩 유지), ' + k('Esc') + '면 취소, 글자를 다 지우면 칩 삭제'],
+        ['마우스 올리기', '원문 단어 강조'],
+        [k('Ctrl+Z'), '넣기 · 옮기기 · 풀기 되돌리기'],
+      ])}
+      ${sec('그 밖에', [
+        ['PDF 만들기', '날짜 페이지 오른쪽 위. 구성·배치·줄 수·줄 모양을 고르면 오른쪽에 미리보기'],
+        ['단어장', '표시한 단어 모음. 펼치면 예문, 예문 클릭하면 그 단어로 이동'],
+        ['백업', '<code>data/hindi.db</code> 파일 하나만 복사. 사이드바 아래 "백업(JSON)"도 가능'],
+      ])}
+      <div class="credit"><span class="cn">Daily<i>Hindi</i></span><span>made by Bae Gichan · 2026</span></div>
+    </div>`;
+}
+
+// ───────────────────────── vocab
+const vocabUI = { q: '', g: 'all', sort: 'recent', open: new Set() };
+try { Object.assign(vocabUI, JSON.parse(localStorage.getItem('vocab-ui') || '{}'), { open: new Set() }); } catch {}
+
+const badge = (g) => `<span class="g g-${g}">${g}</span>`;
+
+async function renderVocab() {
+  const data = await api('GET', '/api/vocab');
+  const items = data.items;
+  const nm = items.filter((i) => i.genders.includes('m')).length;
+  const nf = items.filter((i) => i.genders.includes('f')).length;
+  const chip = (v, label) => `<button class="chip ${vocabUI.g === v ? 'on' : ''}" data-vg="${v}">${label}</button>`;
+  main.innerHTML = `
+    <div class="page wide">
+      <div class="crumb">단어장</div>
+      <h1 class="title">단어장</h1>
+      <div class="meta">
+        <span>${items.length}개 단어</span><span class="dot"></span>
+        <span class="mstat">${badge('m')} ${nm}</span><span class="mstat">${badge('f')} ${nf}</span>
+      </div>
+      ${items.length ? `
+      <div class="vbar">
+        <label class="search vsearch">
+          <svg viewBox="0 0 16 16" width="14" height="14"><circle cx="7" cy="7" r="4.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.4 10.4 14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          <input id="vq" type="search" placeholder="검색" value="${esc(vocabUI.q)}" autocomplete="off" />
+        </label>
+        <div class="chips">${chip('all', '전체')}${chip('m', `${badge('m')} 남성`)}${chip('f', `${badge('f')} 여성`)}${chip('none', '성별 없음')}</div>
+        <span class="sp"></span>
+        <select id="vsort" class="sel">
+          <option value="recent">최근 표시순</option>
+          <option value="alpha">अ → ह 순</option>
+          <option value="freq">많이 나온 순</option>
+          <option value="first">처음 나온 순</option>
+        </select>
+      </div>
+      <div class="vtable">
+        <div class="vhead"><span>단어</span><span>뜻</span><span title="표시 여부와 상관없이 전체 문장에서 나온 횟수">등장</span><span>마지막</span></div>
+        <div id="vlist"></div>
+      </div>` : `<div class="empty">아직 표시한 단어가 없어요.<br>문장에서 힌디어 단어를 더블클릭해 성별·뜻·메모를 적으면 여기에 모여요.</div>`}
+    </div>`;
+  if (!items.length) return;
+
+  $('#vsort').value = vocabUI.sort;
+  const save = () => { try { localStorage.setItem('vocab-ui', JSON.stringify({ q: vocabUI.q, g: vocabUI.g, sort: vocabUI.sort })); } catch {} };
+
+  const draw = () => {
+    const q = vocabUI.q.trim().toLowerCase();
+    let list = items.filter((it) => {
+      if (vocabUI.g === 'm' && !it.genders.includes('m')) return false;
+      if (vocabUI.g === 'f' && !it.genders.includes('f')) return false;
+      if (vocabUI.g === 'none' && it.genders.length) return false;
+      if (!q) return true;
+      return [it.key, ...it.forms, ...it.glosses, ...it.notes].some((s) => s.toLowerCase().includes(q));
+    });
+    const cmp = {
+      recent: (a, b) => b.updated.localeCompare(a.updated),
+      alpha: (a, b) => a.key.localeCompare(b.key, 'hi'),
+      freq: (a, b) => b.seen - a.seen || b.updated.localeCompare(a.updated),
+      first: (a, b) => a.first.localeCompare(b.first) || a.key.localeCompare(b.key, 'hi'),
+    }[vocabUI.sort];
+    list = list.sort(cmp);
+    $('#vlist').innerHTML = list.length
+      ? list.map((it) => vrowHTML(it, data.sentences)).join('')
+      : `<div class="empty">조건에 맞는 단어가 없어요</div>`;
+  };
+
+  $('#vq').addEventListener('input', (e) => { vocabUI.q = e.target.value; save(); draw(); });
+  $('#vsort').addEventListener('change', (e) => { vocabUI.sort = e.target.value; save(); draw(); });
+  $('.vbar .chips').addEventListener('click', (e) => {
+    const c = e.target.closest('[data-vg]');
+    if (!c) return;
+    vocabUI.g = c.dataset.vg;
+    $$('.vbar .chip').forEach((x) => x.classList.toggle('on', x === c));
+    save(); draw();
+  });
+  $('#vlist').addEventListener('click', (e) => {
+    const occ = e.target.closest('.vocc');
+    if (occ) { location.hash = `/day/${occ.dataset.date}?focus=${occ.dataset.sid}-${occ.dataset.idx}`; return; }
+    const row = e.target.closest('.vrow');
+    if (!row) return;
+    const k = row.dataset.key;
+    vocabUI.open.has(k) ? vocabUI.open.delete(k) : vocabUI.open.add(k);
+    row.classList.toggle('open');
+    row.nextElementSibling.hidden = !vocabUI.open.has(k);
+  });
+  draw();
+}
+
+function vrowHTML(it, sentences) {
+  const open = vocabUI.open.has(it.key);
+  const others = it.forms.filter((f) => f !== it.key);
+  const occHTML = it.occ.map(({ sid, idx }) => {
+    const s = sentences[sid];
+    const tmp = document.createElement('p');
+    tmp.innerHTML = renderHindi(s.hi, s.words);
+    $(`.w[data-i="${idx}"]`, tmp)?.classList.add('hl');
+    return `<div class="vocc" data-date="${s.date}" data-sid="${sid}" data-idx="${idx}" title="이 문장으로 이동">
+      <div class="d">${fmtDate(s.date, 'short')} · ${s.pos}번 <span class="go">문장으로 →</span></div>
+      <p class="hi" lang="hi">${tmp.innerHTML}</p>
+      <p class="ko">${esc(s.ko)}</p></div>`;
+  }).join('');
+  return `
+    <div class="vrow ${open ? 'open' : ''}" data-key="${esc(it.key)}">
+      <div class="vword">
+        <span class="caret">›</span>
+        ${it.genders.map(badge).join('')}
+        <b lang="hi">${esc(it.key)}</b>
+        ${others.length ? `<span class="vforms" lang="hi">${others.map(esc).join(' · ')}</span>` : ''}
+      </div>
+      <div class="vgl">${it.glosses.length ? esc(it.glosses.join(', ')) : '<span class="faint">—</span>'}</div>
+      <div class="vcnt">${it.seen}회</div>
+      <div class="vdate">${fmtDate(it.last, 'short')}</div>
+    </div>
+    <div class="vdetail" ${open ? '' : 'hidden'}>
+      ${it.notes.length ? `<div class="vnotes">${it.notes.map((n) => `<div>📝 ${esc(n)}</div>`).join('')}</div>` : ''}
+      ${occHTML}
+    </div>`;
+}
+
+// ───────────────────────── PDF modal
+const DEFAULT_OPTS = { mode: 'both', ann: '1', rom: '1', notes: '1', layout: 'flow', lines: '6', rule: 'line', gap: '9', size: '16' };
+const loadOpts = () => { try { return { ...DEFAULT_OPTS, ...JSON.parse(localStorage.getItem('pdf-opts') || '{}') }; } catch { return { ...DEFAULT_OPTS }; } };
+const saveOpts = (o) => { try { localStorage.setItem('pdf-opts', JSON.stringify(o)); } catch {} };
+
+function openPdfModal() {
+  closePop();
+  const o = loadOpts();
+  const chips = (key, list) => `<div class="chips">${list.map(([v, l]) => `<button class="chip ${o[key] === v ? 'on' : ''}" data-k="${key}" data-v="${v}">${l}</button>`).join('')}</div>`;
+  const wrap = document.createElement('div');
+  wrap.className = 'overlay';
+  wrap.innerHTML = `
+    <div class="modal">
+      <div class="mopts">
+        <h2>PDF 만들기</h2>
+        <p class="sub">${fmtDate(state.day.date, 'full')} · ${state.day.sentences.length}문장</p>
+        <div class="opt"><div class="lbl">구성</div>
+          ${chips('mode', [['both', '힌디어 + 한국어'], ['hi', '힌디어만 (해석 연습)'], ['ko', '한국어만 (작문 연습)']])}
+          <div class="sub" style="margin-top:6px;font-size:12px">연습 모드에서는 숨긴 쪽이 마지막 장에 정답으로 들어가요.</div>
+        </div>
+        <div class="opt"><div class="lbl">배치</div>
+          ${chips('layout', [['flow', '이어서'], ['half', '한 장에 2문장'], ['full', '한 장에 1문장']])}</div>
+        <div class="opt" id="linesOpt"><div class="lbl">문장마다 필기 줄</div>
+          <div class="range"><input type="range" min="2" max="16" data-k="lines" value="${o.lines}"><b>${o.lines}줄</b></div></div>
+        <div class="opt"><div class="lbl">줄 간격</div>
+          <div class="range"><input type="range" min="6" max="13" step="0.5" data-k="gap" value="${o.gap}"><b>${o.gap}mm</b></div></div>
+        <div class="opt"><div class="lbl">힌디어 글자 크기</div>
+          <div class="range"><input type="range" min="12" max="22" data-k="size" value="${o.size}"><b>${o.size}pt</b></div></div>
+        <div class="opt"><div class="lbl">필기 공간</div>
+          ${chips('rule', [['line', '줄'], ['dot', '점선'], ['grid', '모눈'], ['blank', '빈칸']])}</div>
+        <div class="opt">
+          <label class="chk"><input type="checkbox" data-k="ann" ${o.ann === '1' ? 'checked' : ''}> 단어 표시 (성별·뜻) 넣기</label>
+          <label class="chk"><input type="checkbox" data-k="rom" ${o.rom === '1' ? 'checked' : ''}> 로마자 발음 넣기</label>
+          <label class="chk"><input type="checkbox" data-k="notes" ${o.notes === '1' ? 'checked' : ''}> 앱에 적은 메모 넣기</label>
+        </div>
+        <div class="mfoot">
+          <button class="btn primary" data-act="save">PDF 저장하고 열기</button>
+          <div class="row"><button class="btn" data-act="print">바로 인쇄…</button><button class="btn" data-act="folder">폴더 열기</button></div>
+        </div>
+      </div>
+      <div class="mprev">
+        <iframe id="prevFrame" title="미리보기"></iframe>
+        <button class="ibtn mclose" data-act="close" title="닫기 (Esc)">✕</button>
+      </div>
+    </div>`;
+  document.body.appendChild(wrap);
+
+  const frame = $('#prevFrame', wrap);
+  const refresh = () => {
+    const qs = new URLSearchParams({ ...o, date: state.day.date, preview: '1' });
+    frame.src = `/print.html?${qs}`;
+    $('#linesOpt', wrap).style.display = o.layout === 'flow' ? '' : 'none';
+    saveOpts(o);
+  };
+  const refreshSoon = debounce(refresh, 250);
+
+  wrap.addEventListener('click', async (e) => {
+    if (e.target === wrap) return closeModal();
+    const chip = e.target.closest('.chip');
+    if (chip) {
+      o[chip.dataset.k] = chip.dataset.v;
+      $$(`.chip[data-k="${chip.dataset.k}"]`, wrap).forEach((c) => c.classList.toggle('on', c === chip));
+      refresh();
+      return;
+    }
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    if (b.dataset.act === 'close') closeModal();
+    if (b.dataset.act === 'print') frame.contentWindow.print();
+    if (b.dataset.act === 'folder') api('POST', '/api/open-folder');
+    if (b.dataset.act === 'save') {
+      b.disabled = true;
+      b.textContent = '만드는 중…';
+      try {
+        const r = await api('POST', `/api/pdf/${state.day.date}`, { opts: o });
+        toast(`저장했어요 · <span style="opacity:.7">${esc(r.file)}</span>`, 4000);
+      } finally {
+        b.disabled = false;
+        b.textContent = 'PDF 저장하고 열기';
+      }
+    }
+  });
+  wrap.addEventListener('input', (e) => {
+    const k = e.target.dataset.k;
+    if (!k) return;
+    if (e.target.type === 'checkbox') o[k] = e.target.checked ? '1' : '0';
+    else {
+      o[k] = e.target.value;
+      e.target.nextElementSibling.textContent = k === 'lines' ? `${o[k]}줄` : k === 'gap' ? `${o[k]}mm` : `${o[k]}pt`;
+    }
+    refreshSoon();
+  });
+  refresh();
+}
+
+function closeModal() {
+  $('.overlay')?.remove();
+}
+
+// ───────────────────────── boot
+setInterval(() => fetch('/api/ping').then(() => ($('#offline').hidden = true)).catch(() => ($('#offline').hidden = false)), 60 * 1000);
+loadDays();
+go();

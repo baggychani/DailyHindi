@@ -1,0 +1,15 @@
+{
+  "name": "dailyhindi",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "DailyHindi - 하루 다섯 문장씩",
+  "author": "Bae Gichan",
+  "license": "UNLICENSED",
+  "scripts": {
+    "start": "node --no-warnings server.mjs"
+  },
+  "engines": {
+    "node": ">=22.13"
+  }
+}

@@ -1,0 +1,21 @@
+# 개인 데이터 — 절대 올리지 않음
+data/
+pdf/
+*.db
+*.db-*
+*.sqlite
+*.log
+*.pdf
+dailyhindi-*.json
+
+# 이 컴퓨터 전용 파일
+*.lnk
+.claude/
+node_modules/
+.env
+.env.*
+
+# OS
+Thumbs.db
+desktop.ini
+.DS_Store

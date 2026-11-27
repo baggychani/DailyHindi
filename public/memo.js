@@ -1,0 +1,531 @@
+// 단어 선택 · 메모 칸(칩 편집기) · 끌어다 넣기
+import { chipHTML, chipMarkup } from './shared.js';
+
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+
+// ───────────────────────── 직렬화
+export function serializeNote(el) {
+  let out = '';
+  const walk = (node) => {
+    for (const c of node.childNodes) {
+      if (c.nodeType === 3) out += c.nodeValue;
+      else if (c.nodeName === 'BR') out += '\n';
+      else if (c.classList?.contains('mchip')) {
+        const [sid, idx] = c.dataset.ref.split(':');
+        out += chipMarkup(c.dataset.w, sid, idx);
+      } else {
+        if (/^(DIV|P)$/.test(c.nodeName) && out && !out.endsWith('\n')) out += '\n';
+        walk(c);
+      }
+    }
+  };
+  walk(el);
+  return out.replace(/ /g, ' ').replace(/\s+$/, '');
+}
+
+const isEmpty = (ed) => !ed.textContent.trim() && !ed.querySelector('.mchip');
+export const refreshEmpty = (ed) => ed.classList.toggle('is-empty', isEmpty(ed));
+
+// ───────────────────────── 위치 계산
+function endRange(ed) {
+  const r = document.createRange();
+  r.selectNodeContents(ed);
+  r.collapse(false);
+  return r;
+}
+
+/** 텍스트 한가운데 떨어지면 가까운 단어 경계(공백)로 붙인다 */
+function snapToWord(r) {
+  const n = r.startContainer;
+  if (n.nodeType !== 3) return;
+  const t = n.nodeValue, o = r.startOffset, sp = /\s/;
+  if (o === 0 || o === t.length || sp.test(t[o - 1]) || sp.test(t[o])) return;
+  let L = o; while (L > 0 && !sp.test(t[L - 1])) L--;
+  let R = o; while (R < t.length && !sp.test(t[R])) R++;
+  r.setStart(n, o - L <= R - o ? L : R);
+  r.collapse(true);
+}
+
+function contentBottom(ed) {
+  const all = document.createRange();
+  all.selectNodeContents(ed);
+  const rects = [...all.getClientRects()].filter((r) => r.height > 0);
+  return rects.length ? Math.max(...rects.map((r) => r.bottom)) : ed.getBoundingClientRect().top;
+}
+
+/** 포인터 위치 → 삽입 위치. mode: inline | newline(마지막 줄 아래) | end(빈 메모) */
+function dropAt(ed, x, y, precise) {
+  if (isEmpty(ed)) return { range: endRange(ed), mode: 'end' };
+  if (y > contentBottom(ed) + 3) return { range: endRange(ed), mode: 'newline' };
+  let r = document.caretRangeFromPoint(x, y);
+  if (!r || !ed.contains(r.startContainer)) return { range: endRange(ed), mode: 'inline' };
+  const chip = r.startContainer.parentElement?.closest('.mchip') || (r.startContainer.classList?.contains('mchip') && r.startContainer);
+  if (chip) {
+    const cr = chip.getBoundingClientRect();
+    r = document.createRange();
+    x < cr.left + cr.width / 2 ? r.setStartBefore(chip) : r.setStartAfter(chip);
+    r.collapse(true);
+  } else if (!precise) snapToWord(r);
+  return { range: r, mode: 'inline' };
+}
+
+function edgeRect(node, side) {
+  if (!node) return null;
+  if (node.nodeType === 1 && node.nodeName !== 'BR') {
+    const b = node.getBoundingClientRect();
+    return { x: side === 'end' ? b.right : b.left, top: b.top, h: b.height };
+  }
+  if (node.nodeType === 3 && node.length) {
+    const rr = document.createRange();
+    side === 'end' ? (rr.setStart(node, node.length - 1), rr.setEnd(node, node.length)) : (rr.setStart(node, 0), rr.setEnd(node, 1));
+    const rs = rr.getClientRects();
+    const b = side === 'end' ? rs[rs.length - 1] : rs[0];
+    if (b) return { x: side === 'end' ? b.right : b.left, top: b.top, h: b.height };
+  }
+  return null;
+}
+
+/** 삽입 위치의 화면 좌표 (드롭 막대·날아가는 애니메이션 목표) */
+function caretRect(ed, { range, mode }) {
+  const cs = getComputedStyle(ed);
+  const eb = ed.getBoundingClientRect();
+  const lh = parseFloat(cs.lineHeight) || 24;
+  const startX = eb.left + parseFloat(cs.paddingLeft);
+  if (mode === 'end' && isEmpty(ed)) return { x: startX, top: eb.top + parseFloat(cs.paddingTop), h: lh };
+  if (mode === 'newline') return { x: startX, top: contentBottom(ed) + 2, h: lh };
+  const n = range.startContainer, o = range.startOffset;
+  let b = null;
+  if (n.nodeType === 3) {
+    const rr = document.createRange();
+    if (o > 0) { rr.setStart(n, o - 1); rr.setEnd(n, o); const rs = rr.getClientRects(); const r = rs[rs.length - 1]; if (r) b = { x: r.right, top: r.top, h: r.height }; }
+    if (!b && o < n.length) { rr.setStart(n, o); rr.setEnd(n, o + 1); const r = rr.getClientRects()[0]; if (r) b = { x: r.left, top: r.top, h: r.height }; }
+  } else {
+    b = edgeRect(n.childNodes[o - 1], 'end') || edgeRect(n.childNodes[o], 'start');
+  }
+  return b || { x: startX, top: eb.top + parseFloat(cs.paddingTop), h: lh };
+}
+
+function adjChar(r, dir) {
+  const n = r.startContainer, o = r.startOffset;
+  const edge = (c) => {
+    if (!c) return '';
+    if (c.nodeName === 'BR') return '\n';
+    if (c.classList?.contains('mchip')) return 'x';
+    const t = c.textContent;
+    return t ? (dir < 0 ? t[t.length - 1] : t[0]) : edge(dir < 0 ? c.previousSibling : c.nextSibling);
+  };
+  if (n.nodeType === 3) {
+    if (dir < 0 && o > 0) return n.nodeValue[o - 1];
+    if (dir > 0 && o < n.length) return n.nodeValue[o];
+    return edge(dir < 0 ? n.previousSibling : n.nextSibling);
+  }
+  return edge(dir < 0 ? n.childNodes[o - 1] : n.childNodes[o]);
+}
+
+/** 칩 삽입 (execCommand라서 Ctrl+Z로 되돌릴 수 있음). 앞뒤 띄어쓰기는 자동 */
+function insertChip(ed, { range, mode }, frag) {
+  ed.focus({ preventScroll: true });
+  const sel = getSelection();
+  sel.removeAllRanges();
+  sel.addRange(range);
+  const before = adjChar(range, -1), after = adjChar(range, 1);
+  let pre = '', post = '';
+  if (mode === 'newline') pre = '<br>';
+  else if (before && !/\s/.test(before)) pre = ' ';
+  if (!after || !/[\s.,!?।)\]]/.test(after)) post = ' ';
+  document.execCommand('insertHTML', false, pre + chipHTML(frag.text, frag.sid, frag.idxs.join(','), ' data-new="1"') + post);
+  refreshEmpty(ed);
+}
+
+// ───────────────────────── 단어 선택
+// sel: { sid, idxs:Set, anchor } — 한 문장 안에서만
+let sel = null;
+let root;
+
+const wordText = (w) => w.querySelector('.wt').firstChild.textContent;
+const sentOf = (sid) => $(`.sent[data-id="${sid}"]`, root);
+
+/** 선택한 단어들 → 칩 글자. 이어진 단어는 공백, 떨어진 단어는 " … " */
+function fragmentOf(sid, idxs) {
+  const s = sentOf(sid);
+  const list = [...idxs].sort((a, b) => a - b);
+  let text = '';
+  list.forEach((i, k) => {
+    const w = $(`.hi .w[data-i="${i}"]`, s);
+    if (!w) return;
+    if (k) text += list[k - 1] === i - 1 ? ' ' : ' … ';
+    text += wordText(w);
+  });
+  return { sid, idxs: list, text };
+}
+
+/** 선택 표시 + 그 문장 메모 칸 오른쪽 위에 작은 "메모에 넣기" 버튼 */
+export function reapplySelection() {
+  $$('.sent .hi .w.picked', root).forEach((w) => w.classList.remove('picked'));
+  $$('.memo-ins', root).forEach((b) => { b.parentElement.classList.remove('has-ins'); b.remove(); });
+  if (!sel) return;
+  const s = sentOf(sel.sid);
+  if (!s || !$('.hi', s)) { sel = null; return; }
+  for (const i of sel.idxs) $(`.hi .w[data-i="${i}"]`, s)?.classList.add('picked');
+  const wrap = $('.note-wrap', s);
+  if (!wrap) return;
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'memo-ins';
+  b.textContent = sel.idxs.size > 1 ? `${sel.idxs.size}개 메모에 넣기` : '메모에 넣기';
+  wrap.append(b);
+  wrap.classList.add('has-ins');
+}
+
+export function clearSelection() {
+  sel = null;
+  reapplySelection();
+}
+
+function selectWord(w, mode) {
+  const sid = Number(w.closest('.sent').dataset.id);
+  const i = Number(w.dataset.i);
+  if (!sel || sel.sid !== sid || mode === 'single') sel = { sid, idxs: new Set([i]), anchor: i };
+  else if (mode === 'toggle') {
+    sel.idxs.has(i) ? sel.idxs.delete(i) : sel.idxs.add(i);
+    sel.anchor = i;
+    if (!sel.idxs.size) sel = null;
+  } else if (mode === 'range') {
+    const [a, b] = [Math.min(sel.anchor, i), Math.max(sel.anchor, i)];
+    for (let k = a; k <= b; k++) sel.idxs.add(k);
+  }
+  reapplySelection();
+}
+
+// ───────────────────────── 끌기
+let drag = null;
+let suppressClick = false;
+let caretEl, scrollVel = 0, scrollRAF = 0;
+
+function ghostFor(text, rect, fontSize) {
+  const g = document.createElement('div');
+  if (fontSize) g.style.fontSize = fontSize; // 원래 글자 크기 그대로
+  g.className = 'ghost';
+  g.lang = 'hi';
+  g.textContent = text;
+  document.body.appendChild(g);
+  g.style.transform = `translate(${rect.left}px, ${rect.top}px)`;
+  return g;
+}
+
+function flyTo(g, x, y, done, landing = true) {
+  g.classList.add(landing ? 'landing' : 'returning');
+  requestAnimationFrame(() => {
+    g.style.transform = `translate(${x}px, ${y}px) scale(${landing ? 0.8 : 1})`;
+  });
+  let finished = false;
+  const fin = () => { if (finished) return; finished = true; g.remove(); done?.(); };
+  g.addEventListener('transitionend', fin, { once: true });
+  setTimeout(fin, landing ? 260 : 420);
+}
+
+function showCaret(ed, drop) {
+  const c = caretRect(ed, drop);
+  caretEl.style.transform = `translate(${c.x - 1}px, ${c.top}px)`;
+  caretEl.style.height = `${c.h}px`;
+  caretEl.classList.toggle('nl', drop.mode === 'newline');
+  caretEl.hidden = false;
+}
+
+function setTarget(ed) {
+  if (drag.target && drag.target !== ed) drag.target.classList.remove('drop-on');
+  drag.target = ed;
+  if (ed) ed.classList.add('drop-on');
+  else caretEl.hidden = true;
+}
+
+function autoScroll(scroller) {
+  cancelAnimationFrame(scrollRAF);
+  const step = () => {
+    if (!drag || !scrollVel) return;
+    scroller.scrollBy(0, scrollVel);
+    scrollRAF = requestAnimationFrame(step);
+  };
+  if (scrollVel) scrollRAF = requestAnimationFrame(step);
+}
+
+function endDrag() {
+  window.removeEventListener('pointermove', drag.onMove);
+  window.removeEventListener('pointerup', drag.onUp);
+  window.removeEventListener('pointercancel', drag.onCancel);
+  drag.target?.classList.remove('drop-on');
+  drag.srcEls.forEach((el) => el.classList.remove('drag-src'));
+  document.body.classList.remove('is-dragging');
+  caretEl.hidden = true;
+  scrollVel = 0;
+  drag = null;
+}
+
+function cancelDrag() {
+  if (!drag) return;
+  const d = drag;
+  if (d.ghost) {
+    const r = d.srcEls[0].getBoundingClientRect();
+    flyTo(d.ghost, r.left, r.top, null, false);
+  }
+  endDrag();
+}
+
+/** 그 문장 메모에 커서가 있으면 커서 자리, 아니면 메모 끝 */
+function caretTarget(sid) {
+  const ed = $('.note', sentOf(sid));
+  if (!ed) return null;
+  const s = getSelection();
+  if (document.activeElement === ed && s.rangeCount && ed.contains(s.anchorNode)) {
+    const r = s.getRangeAt(0).cloneRange();
+    r.collapse(false);
+    return { ed, drop: { range: r, mode: 'inline' } };
+  }
+  return { ed, drop: { range: endRange(ed), mode: isEmpty(ed) ? 'end' : 'inline' } };
+}
+
+function insertSelection() {
+  if (!sel) return;
+  const frag = fragmentOf(sel.sid, sel.idxs);
+  const t = caretTarget(sel.sid);
+  if (!t) return;
+  const firstW = $(`.hi .w[data-i="${frag.idxs[0]}"] .wt`, sentOf(sel.sid));
+  const c = caretRect(t.ed, t.drop);
+  const g = ghostFor(frag.text, firstW.getBoundingClientRect(), getComputedStyle(firstW).fontSize);
+  g.classList.add('lift');
+  clearSelection();
+  flyTo(g, c.x, c.top, () => insertChip(t.ed, t.drop, frag));
+}
+
+export function initMemo({ root: r, scroller, onDragStart }) {
+  root = r;
+  caretEl = document.createElement('div');
+  caretEl.className = 'drop-caret';
+  caretEl.hidden = true;
+  document.body.appendChild(caretEl);
+
+  // 드래그 직후의 click은 무시 / "메모에 넣기" 버튼
+  root.addEventListener('click', (e) => {
+    if (suppressClick) { e.stopImmediatePropagation(); e.preventDefault(); return; }
+    if (e.target.closest('.memo-ins')) insertSelection();
+  }, true);
+
+  // 단어·칩·버튼을 눌러도 메모의 포커스와 커서가 그대로 남게
+  root.addEventListener('mousedown', (e) => {
+    if (e.target.closest('.sent .hi .w, .note .mchip, .memo-ins')) e.preventDefault();
+    else if (sel && !e.target.closest('.note, #pop')) clearSelection(); // 빈 곳 클릭 → 선택 해제
+  });
+
+  root.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || drag) return;
+    const w = e.target.closest('.sent .hi .w');
+    const chip = e.target.closest('.note .mchip');
+    if (!w && !chip) return;
+
+    const sx = e.clientX, sy = e.clientY;
+    const mods = { ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey };
+    drag = { started: false, target: null, drop: null, srcEls: [] };
+
+    drag.onMove = (ev) => {
+      if (!drag.started) {
+        if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < 5) return;
+        drag.started = true;
+        onDragStart?.();
+        if (w) {
+          const sid = Number(w.closest('.sent').dataset.id), i = Number(w.dataset.i);
+          // 선택된 단어를 잡으면 선택 전체, 아니면 그 단어만
+          if (!(sel && sel.sid === sid && sel.idxs.has(i))) { sel = { sid, idxs: new Set([i]), anchor: i }; reapplySelection(); }
+          drag.frag = fragmentOf(sid, sel.idxs);
+          drag.kind = 'word';
+          drag.srcEls = $$('.hi .w.picked', sentOf(sid));
+        } else {
+          const [sid, list] = chip.dataset.ref.split(':');
+          drag.frag = { sid, idxs: list.split(',').map(Number), text: chip.dataset.w };
+          drag.kind = 'chip';
+          drag.srcEls = [chip];
+        }
+        const r = (w ? w.querySelector('.wt') : chip).getBoundingClientRect();
+        drag.off = { x: sx - r.left, y: sy - r.top };
+        drag.ghost = ghostFor(drag.frag.text, r, getComputedStyle(w ? w.querySelector('.wt') : chip).fontSize);
+        requestAnimationFrame(() => drag?.ghost?.classList.add('lift'));
+        drag.srcEls.forEach((el) => el.classList.add('drag-src'));
+        document.body.classList.add('is-dragging');
+      }
+      ev.preventDefault();
+      drag.ghost.style.transform = `translate(${ev.clientX - drag.off.x}px, ${ev.clientY - drag.off.y}px)`;
+      const under = document.elementFromPoint(ev.clientX, ev.clientY);
+      const ed = under?.closest('.note');
+      setTarget(ed || null);
+      if (ed) {
+        drag.drop = dropAt(ed, ev.clientX, ev.clientY, ev.shiftKey);
+        showCaret(ed, drag.drop);
+      } else drag.drop = null;
+      const edge = 70;
+      const v = ev.clientY < edge ? -(edge - ev.clientY) / 3 : ev.clientY > innerHeight - edge ? (ev.clientY - (innerHeight - edge)) / 3 : 0;
+      const wasZero = !scrollVel;
+      scrollVel = Math.round(v);
+      if (wasZero && scrollVel) autoScroll(scroller);
+    };
+
+    drag.onUp = () => {
+      if (!drag.started) {
+        endDrag();
+        // 그냥 클릭: 단어는 선택 (Ctrl = 추가/해제, Shift = 범위), 칩은 클릭한 쪽(앞/뒤)에 커서
+        if (w) selectWord(w, mods.ctrl ? 'toggle' : mods.shift ? 'range' : 'single');
+        else caretBeside(chip, sx);
+        return;
+      }
+      suppressClick = true;
+      setTimeout(() => (suppressClick = false), 0);
+      const d = drag;
+      if (!d.target || !d.drop) { cancelDrag(); return; }
+      const ed = d.target, drop = d.drop;
+      const c = caretRect(ed, drop);
+      const g = d.ghost;
+      endDrag();
+      if (d.kind === 'word') clearSelection();
+      flyTo(g, c.x, c.top, () => {
+        insertChip(ed, drop, d.frag);
+        if (d.kind === 'chip' && d.srcEls[0].isConnected) removeChip(d.srcEls[0]);
+      });
+    };
+    drag.onCancel = () => cancelDrag();
+
+    window.addEventListener('pointermove', drag.onMove);
+    window.addEventListener('pointerup', drag.onUp);
+    window.addEventListener('pointercancel', drag.onCancel);
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (drag?.started) cancelDrag();
+    else if (sel) clearSelection();
+  });
+
+  // 메모 안: Enter는 줄바꿈, 붙여넣기는 일반 텍스트로
+  root.addEventListener('keydown', (e) => {
+    if (!e.target.classList?.contains('note')) return;
+    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); document.execCommand('insertLineBreak'); }
+  });
+  root.addEventListener('paste', (e) => {
+    if (!e.target.closest?.('.note')) return;
+    e.preventDefault();
+    document.execCommand('insertText', false, e.clipboardData.getData('text/plain'));
+  });
+
+  // 칩 더블클릭 → 칩 위에 같은 모양의 입력칸을 띄워 수정
+  root.addEventListener('dblclick', (e) => {
+    const chip = e.target.closest('.note .mchip');
+    if (chip) editChip(chip, scroller);
+  });
+
+  // 칩에 마우스 올리면 원문 단어 강조 (칩이 지워져도 강조가 남지 않게 매번 다시 계산)
+  let hoverChip = null;
+  const syncHover = (chip) => {
+    if (chip === hoverChip) return;
+    hoverChip = chip;
+    $$('.w.xhl', root).forEach((w) => w.classList.remove('xhl'));
+    if (!chip) return;
+    const [sid, list] = chip.dataset.ref.split(':');
+    const s = sentOf(sid);
+    if (s) list.split(',').forEach((i) => $(`.hi .w[data-i="${i}"]`, s)?.classList.add('xhl'));
+  };
+  root.addEventListener('mouseover', (e) => syncHover(e.target.closest('.note .mchip')));
+  root.addEventListener('input', () => { if (hoverChip && !hoverChip.isConnected) syncHover(null); });
+}
+
+/** 칩 클릭: 클릭한 위치가 칩 왼쪽 절반이면 칩 앞, 오른쪽이면 칩 뒤에 커서 */
+function caretBeside(chip, x) {
+  const ed = chip.closest('.note');
+  ed.focus({ preventScroll: true });
+  const cr = chip.getBoundingClientRect();
+  const r = document.createRange();
+  x < cr.left + cr.width / 2 ? r.setStartBefore(chip) : r.setStartAfter(chip);
+  r.collapse(true);
+  const s = getSelection();
+  s.removeAllRanges();
+  s.addRange(r);
+}
+
+/**
+ * 칩 글자 수정. 칩 DOM 안을 직접 편집하면 커서·한글 조합·Enter 처리가 메모 칸과 뒤엉키므로,
+ * 칩과 똑같은 크기·글꼴의 <input>을 칩 위에 겹쳐 띄우고 끝나면 칩을 통째로 바꿔 넣는다.
+ * - Enter / 바깥 클릭 / 스크롤: 저장 → 칩 유지 (글자 다 지우면 칩 삭제)
+ * - Esc: 취소
+ * - 교체는 execCommand라서 Ctrl+Z 한 번으로 되돌릴 수 있음
+ */
+function editChip(chip, scroller) {
+  if (chip.classList.contains('is-editing')) return;
+  const ed = chip.closest('.note');
+  const cr = chip.getBoundingClientRect();
+  const inp = document.createElement('input');
+  inp.className = 'chip-edit';
+  inp.lang = 'hi';
+  inp.spellcheck = false;
+  inp.value = chip.dataset.w;
+  Object.assign(inp.style, {
+    left: `${cr.left}px`, top: `${cr.top}px`, height: `${cr.height}px`,
+    fontSize: getComputedStyle(chip).fontSize, width: `${cr.width}px`,
+  });
+  document.body.appendChild(inp);
+  const fit = () => { inp.style.width = '0px'; inp.style.width = `${Math.max(cr.width, inp.scrollWidth + 4)}px`; };
+  fit();
+  inp.addEventListener('input', fit);
+  chip.classList.add('is-editing');
+  inp.focus();
+  inp.select();
+
+  let done = false;
+  const finish = (save) => {
+    if (done) return;
+    done = true;
+    scroller.removeEventListener('scroll', onScroll);
+    const text = inp.value.replace(/\s+/g, ' ').trim();
+    inp.remove();
+    chip.classList.remove('is-editing');
+    if (!chip.isConnected) return;
+    ed.focus({ preventScroll: true });
+    const s = getSelection();
+    const r = document.createRange();
+    if (save && text !== chip.dataset.w) {
+      r.selectNode(chip);
+      s.removeAllRanges();
+      s.addRange(r);
+      if (!text) document.execCommand('delete');
+      else {
+        const [sid, list] = chip.dataset.ref.split(':');
+        document.execCommand('insertHTML', false, chipHTML(text, sid, list)); // 커서는 새 칩 바로 뒤
+      }
+      refreshEmpty(ed);
+    } else {
+      r.setStartAfter(chip);
+      r.collapse(true);
+      s.removeAllRanges();
+      s.addRange(r);
+    }
+  };
+  const onScroll = () => finish(true);
+  scroller.addEventListener('scroll', onScroll);
+  inp.addEventListener('keydown', (e) => {
+    e.stopPropagation(); // 메모 칸·앱 단축키로 새지 않게
+    if (e.isComposing) return;
+    if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+    else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+  });
+  inp.addEventListener('blur', () => finish(true));
+}
+
+function removeChip(chip) {
+  const ed = chip.closest('.note');
+  ed.focus({ preventScroll: true });
+  const r = document.createRange();
+  r.selectNode(chip);
+  // 칩 뒤 공백 하나도 같이 지워서 띄어쓰기가 두 번 남지 않게
+  const nx = chip.nextSibling;
+  if (nx?.nodeType === 3 && /^[  ]/.test(nx.nodeValue)) r.setEnd(nx, 1);
+  const s = getSelection();
+  s.removeAllRanges();
+  s.addRange(r);
+  document.execCommand('delete');
+}

@@ -47,7 +47,17 @@ html, body { margin: 0; background: #fff; color: var(--ink); font-family: var(--
 .bn { font-size: 9pt; font-weight: 600; color: var(--faint); padding-top: 2.6mm; font-variant-numeric: tabular-nums; }
 .bn span { display: inline-grid; place-items: center; width: 5.6mm; height: 5.6mm; border-radius: 50%; border: 1px solid var(--rule); color: var(--muted); }
 
-.hi { font-family: var(--hi); font-size: var(--hisize); line-height: 2.35; margin: 0; word-break: keep-all; }
+.hi { font-family: var(--hi); font-size: var(--hisize); line-height: 2.35; margin: 0; word-break: keep-all; position: relative; isolation: isolate; }
+
+/* 연결 화살표 (글자 뒤에 깔림) */
+.lk-layer { position: absolute; left: 0; top: 0; z-index: -1; overflow: visible; }
+.lk-hit { display: none; }
+.lk-line { fill: none; stroke: #8f8d86; stroke-width: 1.1; stroke-linecap: round; }
+.lk-br { fill: none; stroke: #8f8d86; stroke-width: 1; }
+.lk-head { fill: none; stroke: #8f8d86; stroke-width: 1.2; stroke-linecap: round; stroke-linejoin: round; }
+.lk-dot { fill: #8f8d86; }
+.lk-lbg { fill: #fff; }
+.lk-lt { font: 500 7.5pt var(--ui); fill: var(--muted); }
 .rom { margin: .3mm 0 0; font-size: 9.5pt; line-height: 1.55; color: var(--muted); letter-spacing: .01em; }
 .ans .rom { font-size: 8.5pt; margin: 0 0 1mm; }
 .ko { margin: 2.2mm 0 0; font-size: 10pt; line-height: 1.65; color: var(--muted); }

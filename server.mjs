@@ -62,6 +62,20 @@ db.exec(`UPDATE words SET note = CASE WHEN note = '' THEN '원형: ' || lemma EL
 // 발음(로마자) 수정값: 단어 표기형 하나당 하나, 모든 문장에 공통 적용
 db.exec(`CREATE TABLE IF NOT EXISTS pron (surface TEXT PRIMARY KEY, rom TEXT NOT NULL)`);
 
+// 연결 화살표: 같은 문장 안의 단어(들) → 단어(들). a·b는 단어 idx 목록 "3" 또는 "3,4"
+db.exec(`
+  CREATE TABLE IF NOT EXISTS links (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    sentence_id INTEGER NOT NULL REFERENCES sentences(id) ON DELETE CASCADE,
+    a           TEXT NOT NULL,
+    b           TEXT NOT NULL,
+    dir         TEXT NOT NULL DEFAULT 'fwd' CHECK (dir IN ('fwd','back','both','none')),
+    label       TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_links_sent ON links(sentence_id);
+`);
+
 const Q = {
   pronAll: db.prepare(`SELECT surface, rom FROM pron`),
   pronSet: db.prepare(`INSERT INTO pron (surface, rom) VALUES (?, ?) ON CONFLICT (surface) DO UPDATE SET rom = excluded.rom`),
@@ -89,6 +103,10 @@ const Q = {
     SELECT w.lemma, w.gender, w.gloss, w.note, s.date FROM words w JOIN sentences s ON s.id = w.sentence_id
     WHERE w.surface = ? AND NOT (w.sentence_id = ? AND w.idx = ?) AND (w.gender IS NOT NULL OR w.gloss <> '' OR w.lemma <> '')
     ORDER BY s.date DESC, w.updated_at DESC LIMIT 6`),
+  links: db.prepare(`SELECT id, a, b, dir, label FROM links WHERE sentence_id = ? ORDER BY id`),
+  linkGet: db.prepare(`SELECT * FROM links WHERE id = ?`),
+  linkAdd: db.prepare(`INSERT INTO links (sentence_id, a, b) VALUES (?, ?, ?)`),
+  linkDel: db.prepare(`DELETE FROM links WHERE id = ?`),
   total: db.prepare(`SELECT COUNT(*) AS c FROM sentences`),
   totalWords: db.prepare(`SELECT COUNT(DISTINCT CASE WHEN lemma <> '' THEN lemma ELSE surface END) AS c FROM words`),
 };
@@ -101,8 +119,11 @@ function renumber(date) {
   Q.ids.all(date).forEach((r, i) => Q.setPos.run(i + 1, r.id));
 }
 
+const idxList = (s) => String(s).split(',').filter(Boolean).map(Number);
+const linksOf = (sid) => Q.links.all(sid).map((l) => ({ id: l.id, a: idxList(l.a), b: idxList(l.b), dir: l.dir, label: l.label }));
+
 function getDay(date) {
-  const sentences = Q.sents.all(date).map((s) => ({ ...s, words: Q.words.all(s.id).map((w) => ({ ...w })) }));
+  const sentences = Q.sents.all(date).map((s) => ({ ...s, words: Q.words.all(s.id).map((w) => ({ ...w })), links: linksOf(s.id) }));
   return {
     date,
     pron: pronMap(),
@@ -131,6 +152,29 @@ function remapWords(id, newHi) {
   const up = db.prepare(`UPDATE words SET idx = ? WHERE id = ?`);
   for (const [wid] of moves) up.run(-wid, wid); // UNIQUE 충돌 방지용 임시값
   for (const [wid, idx] of moves) up.run(idx, wid);
+}
+
+/** 힌디어 문장이 수정되면 화살표 양 끝을 같은 단어의 가장 가까운 위치로 옮긴다. 단어가 사라지면 화살표 삭제 */
+function remapLinks(sid, oldHi, newHi) {
+  const oldW = wordsOf(oldHi), toks = wordsOf(newHi);
+  const map = (list) => {
+    const used = new Set(), out = [];
+    for (const i of list) {
+      const surf = oldW[i]?.text;
+      let best = -1, bd = Infinity;
+      for (const t of toks) if (t.text === surf && !used.has(t.idx) && Math.abs(t.idx - i) < bd) { bd = Math.abs(t.idx - i); best = t.idx; }
+      if (best < 0) return null;
+      used.add(best);
+      out.push(best);
+    }
+    return out.sort((x, y) => x - y);
+  };
+  const up = db.prepare(`UPDATE links SET a = ?, b = ? WHERE id = ?`);
+  for (const l of Q.links.all(sid)) {
+    const a = map(idxList(l.a)), b = map(idxList(l.b));
+    if (!a || !b || a.some((i) => b.includes(i))) Q.linkDel.run(l.id);
+    else up.run(a.join(','), b.join(','), l.id);
+  }
 }
 
 /** 문장이 수정/삭제되면 그 문장을 가리키는 메모 칩을 새 위치로 옮기거나(없으면) 일반 글자로 바꾼다 */
@@ -309,10 +353,41 @@ route('PATCH', '/api/sentences/:id', ({ id }, body) => {
     for (const k of ['ko', 'hi', 'note']) if (typeof body[k] === 'string') next[k] = body[k];
     db.prepare(`UPDATE sentences SET ko = ?, hi = ?, note = ?, updated_at = datetime('now','localtime') WHERE id = ?`)
       .run(next.ko, next.hi, next.note, id);
-    if (next.hi !== s.hi) { remapWords(Number(id), next.hi); fixChips(Number(id), s.hi, next.hi); }
+    if (next.hi !== s.hi) { remapWords(Number(id), next.hi); remapLinks(Number(id), s.hi, next.hi); fixChips(Number(id), s.hi, next.hi); }
   });
   const fresh = Q.get.get(id);
-  return { ...fresh, words: Q.words.all(id).map((w) => ({ ...w })) };
+  return { ...fresh, words: Q.words.all(id).map((w) => ({ ...w })), links: linksOf(Number(id)) };
+});
+
+// ── 연결 화살표
+const DIRS = new Set(['fwd', 'back', 'both', 'none']);
+
+route('POST', '/api/sentences/:id/links', ({ id }, body) => {
+  const s = Q.get.get(id);
+  if (!s) throw httpErr(404, 'not found');
+  const n = wordsOf(s.hi).length;
+  const clean = (v) => [...new Set((Array.isArray(v) ? v : []).map(Number))].filter((i) => Number.isInteger(i) && i >= 0 && i < n).sort((x, y) => x - y);
+  const a = clean(body.a), b = clean(body.b);
+  if (!a.length || !b.length || a.some((i) => b.includes(i))) throw httpErr(400, '연결할 단어가 맞지 않아요.');
+  const dup = Q.links.all(id).find((l) => l.a === a.join(',') && l.b === b.join(','));
+  const lid = dup ? dup.id : Number(Q.linkAdd.run(id, a.join(','), b.join(',')).lastInsertRowid);
+  return { id: lid, links: linksOf(Number(id)) };
+});
+
+route('PATCH', '/api/links/:id', ({ id }, body) => {
+  const l = Q.linkGet.get(id);
+  if (!l) throw httpErr(404, 'not found');
+  const dir = DIRS.has(body.dir) ? body.dir : l.dir;
+  const label = typeof body.label === 'string' ? body.label.replace(/\s+/g, ' ').trim().slice(0, 40) : l.label;
+  db.prepare(`UPDATE links SET dir = ?, label = ? WHERE id = ?`).run(dir, label, id);
+  return { sid: l.sentence_id, links: linksOf(l.sentence_id) };
+});
+
+route('DELETE', '/api/links/:id', ({ id }) => {
+  const l = Q.linkGet.get(id);
+  if (!l) throw httpErr(404, 'not found');
+  Q.linkDel.run(id);
+  return { sid: l.sentence_id, links: linksOf(l.sentence_id) };
 });
 
 route('DELETE', '/api/sentences/:id', ({ id }) => {
@@ -415,7 +490,7 @@ route('POST', '/api/open-folder', () => { openPath(PDF_DIR); return { ok: true }
 
 route('GET', '/api/export', () => {
   const all = db.prepare(`SELECT * FROM sentences ORDER BY date, pos`).all()
-    .map((s) => ({ ...s, words: Q.words.all(s.id).map((w) => ({ ...w })) }));
+    .map((s) => ({ ...s, words: Q.words.all(s.id).map((w) => ({ ...w })), links: linksOf(s.id) }));
   return { exported_at: new Date().toISOString(), sentences: all };
 });
 

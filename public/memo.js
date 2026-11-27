@@ -201,6 +201,7 @@ function selectWord(w, mode) {
 // ───────────────────────── 끌기
 let drag = null;
 let suppressClick = false;
+let hooks = {};
 let caretEl, scrollVel = 0, scrollRAF = 0;
 
 function ghostFor(text, rect, fontSize) {
@@ -250,7 +251,17 @@ function autoScroll(scroller) {
   if (scrollVel) scrollRAF = requestAnimationFrame(step);
 }
 
+function setLinkTarget(w) {
+  if (drag.linkTo === w) return;
+  drag.linkTo?.classList.remove('lk-target');
+  drag.linkTo = w;
+  w?.classList.add('lk-target');
+  drag.ghost?.classList.toggle('linking', !!w);
+  hooks.onLinkPreview?.(drag.frag.sid, w ? { a: drag.frag.idxs, b: [Number(w.dataset.i)] } : null);
+}
+
 function endDrag() {
+  if (drag.linkTo) setLinkTarget(null);
   window.removeEventListener('pointermove', drag.onMove);
   window.removeEventListener('pointerup', drag.onUp);
   window.removeEventListener('pointercancel', drag.onCancel);
@@ -298,8 +309,9 @@ function insertSelection() {
   flyTo(g, c.x, c.top, () => insertChip(t.ed, t.drop, frag));
 }
 
-export function initMemo({ root: r, scroller, onDragStart }) {
+export function initMemo({ root: r, scroller, onDragStart, onLinkPreview, onLink }) {
   root = r;
+  hooks = { onLinkPreview, onLink };
   caretEl = document.createElement('div');
   caretEl.className = 'drop-caret';
   caretEl.hidden = true;
@@ -355,7 +367,11 @@ export function initMemo({ root: r, scroller, onDragStart }) {
       ev.preventDefault();
       drag.ghost.style.transform = `translate(${ev.clientX - drag.off.x}px, ${ev.clientY - drag.off.y}px)`;
       const under = document.elementFromPoint(ev.clientX, ev.clientY);
-      const ed = under?.closest('.note');
+      // 같은 문장의 다른 단어 위 → 연결 화살표 (메모 칩과 같은 끌기 한 번으로)
+      const tw = drag.kind === 'word' ? under?.closest('.sent .hi .w') : null;
+      const ok = !!tw && Number(tw.closest('.sent').dataset.id) === drag.frag.sid && !drag.frag.idxs.includes(Number(tw.dataset.i));
+      setLinkTarget(ok ? tw : null);
+      const ed = ok ? null : under?.closest('.note');
       setTarget(ed || null);
       if (ed) {
         drag.drop = dropAt(ed, ev.clientX, ev.clientY, ev.shiftKey);
@@ -379,6 +395,16 @@ export function initMemo({ root: r, scroller, onDragStart }) {
       suppressClick = true;
       setTimeout(() => (suppressClick = false), 0);
       const d = drag;
+      if (d.linkTo) {
+        const link = { sid: d.frag.sid, a: d.frag.idxs, b: [Number(d.linkTo.dataset.i)] };
+        const g = d.ghost;
+        endDrag();
+        clearSelection();
+        g.classList.add('vanish');
+        setTimeout(() => g.remove(), 160);
+        hooks.onLink?.(link.sid, link.a, link.b);
+        return;
+      }
       if (!d.target || !d.drop) { cancelDrag(); return; }
       const ed = d.target, drop = d.drop;
       const c = caretRect(ed, drop);

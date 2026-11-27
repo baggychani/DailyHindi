@@ -1,5 +1,6 @@
 import { renderHindi, esc, fmtDate, noteToHTML, noteToPlain } from './shared.js';
 import { renderRoman } from './roman.js';
+import { drawLinks } from './links.js';
 
 const P = new URLSearchParams(location.search);
 const o = {
@@ -8,6 +9,7 @@ const o = {
   ann: P.get('ann') !== '0',
   rom: P.get('rom') !== '0',
   notes: P.get('notes') !== '0',
+  links: P.get('links') !== '0',
   layout: P.get('layout') || 'flow',  // flow | half | full
   lines: Number(P.get('lines') || 6),
   rule: P.get('rule') || 'line',      // line | dot | grid | blank
@@ -29,7 +31,7 @@ document.title = `DailyHindi ${o.date}`;
 
 // ── 블록 텍스트
 function textHTML(s, i) {
-  const hi = `<p class="hi" lang="hi">${renderHindi(s.hi, s.words, { showAnn: o.ann })}</p>` +
+  const hi = `<p class="hi" lang="hi" data-sid="${s.id}">${renderHindi(s.hi, s.words, { showAnn: o.ann })}</p>` +
     (o.rom ? `<p class="rom">${renderRoman(s.hi, d.pron)}</p>` : '');
   const ko = (main) => `<p class="ko${main ? ' main' : ''}">${esc(s.ko)}</p>`;
   let body = o.mode === 'hi' ? hi : o.mode === 'ko' ? ko(true) : hi + ko(false);
@@ -51,6 +53,13 @@ const measure = document.getElementById('measure');
 measure.innerHTML = d.sentences.map((s, i) => `<div class="m">${textHTML(s, i)}</div>`).join('');
 await document.fonts.ready;
 await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+// 연결 화살표: 아치 높이만큼 줄 간격이 넓어지므로 그린 뒤에 높이를 잰다
+const byId = new Map(d.sentences.map((s) => [String(s.id), s]));
+const drawAll = (root) => {
+  if (!o.links) return;
+  for (const hi of root.querySelectorAll('.hi[data-sid]')) drawLinks(hi, byId.get(hi.dataset.sid)?.links || [], { base: 14 });
+};
+drawAll(measure);
 const textH = [...measure.children].map((el) => el.getBoundingClientRect().height / MM);
 
 const blocks = d.sentences.map((s, i) => {
@@ -115,4 +124,5 @@ if (o.preview) {
   addEventListener('resize', fit);
 }
 await document.fonts.ready;
+drawAll(document.getElementById('sheets'));
 document.body.dataset.ready = '1';

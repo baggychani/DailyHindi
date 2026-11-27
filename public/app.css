@@ -23,6 +23,7 @@
   --chip-hover: rgba(55, 53, 47, 0.1);
   --flame: #ff8a1f; --flame-off: #d9d6cf; --flame-text: #e0700c;
   --rom: #a4a29c; /* 로마자: 한국어(--muted)보다 한 단계 밝게 */
+  --lk-c: #9e9c95; /* 연결 화살표 */
   --shadow: 0 0 0 1px rgba(15, 15, 15, 0.05), 0 3px 6px rgba(15, 15, 15, 0.08), 0 9px 24px rgba(15, 15, 15, 0.16);
   --ui: "Pretendard Variable", Pretendard, -apple-system, "Segoe UI", "Malgun Gothic", sans-serif;
   --hi: "Noto Sans Devanagari", "Nirmala UI", "Mangal", sans-serif;
@@ -37,6 +38,7 @@
     --pick: rgba(255, 255, 255, 0.12); --pick-ring: rgba(255, 255, 255, 0.3);
     --chip-bg: rgba(255, 255, 255, 0.06); --chip-bd: rgba(255, 255, 255, 0.16); --chip-hover: rgba(255, 255, 255, 0.11);
     --rom: #7f7e7a;
+    --lk-c: #77756f;
     --flame-off: #4a4946; --flame-text: #ff9b3d;
     --m: #82b6f0; --m-bg: rgba(90, 150, 230, 0.16);
     --f: #f08fb0; --f-bg: rgba(230, 100, 145, 0.16);
@@ -55,7 +57,7 @@ body {
 }
 button { font: inherit; color: inherit; cursor: pointer; user-select: none; -webkit-user-drag: none; }
 .brand .bn { font-family: "Instrument Serif", Georgia, serif; font-size: 23px; font-weight: 400; line-height: 1; letter-spacing: -0.005em; padding-top: 2px; }
-.brand .bn i, .credit .cn i { font-style: italic; font-weight: 700; }
+.brand .bn i, .credit .cn i { font-style: italic; }
 /* 문장 목록 끝의 추가 행 */
 .addrow {
   display: flex; align-items: center; width: 100%; margin-top: 6px; padding: 9px 6px; border: 0; border-radius: 6px;
@@ -199,8 +201,53 @@ h1.title { font-size: 40px; font-weight: 700; letter-spacing: -0.025em; line-hei
 .num { font-size: 13px; color: var(--faint); font-variant-numeric: tabular-nums; padding-top: 13px; font-weight: 500; }
 .hi {
   font-family: var(--hi); font-size: 24px; line-height: 2.55; margin: -6px 0 0; color: var(--text);
-  word-break: keep-all; overflow-wrap: break-word;
+  word-break: keep-all; overflow-wrap: break-word; position: relative; isolation: isolate;
 }
+
+/* 연결 화살표 (links.js가 .hi 안에 svg로 그림). 글자 뒤에 깔아서 줄을 가로질러도 글자를 안 가림 */
+.lk-layer { position: absolute; left: 0; top: 0; z-index: -1; overflow: visible; pointer-events: none; }
+.lk-hit { fill: none; stroke: transparent; stroke-width: 10; pointer-events: stroke; cursor: pointer; }
+.lk-line { fill: none; stroke: var(--lk-c); stroke-width: 1.5; stroke-linecap: round; transition: stroke 0.12s; }
+.lk-br { fill: none; stroke: var(--lk-c); stroke-width: 1.2; stroke-linecap: round; }
+.lk-head { fill: none; stroke: var(--lk-c); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; transition: stroke 0.12s; }
+.lk-dot { fill: var(--lk-c); transition: fill 0.12s; }
+.lk-lbg { fill: var(--bg); }
+.lk-lt { font: 500 11.5px var(--ui); fill: var(--muted); letter-spacing: -0.01em; }
+.lk:hover .lk-line, .lk.on .lk-line, .lk:hover .lk-br, .lk.on .lk-br, .lk:hover .lk-head, .lk.on .lk-head { stroke: var(--text); }
+.lk:hover .lk-dot, .lk.on .lk-dot, .lk:hover .lk-lt, .lk.on .lk-lt { fill: var(--text); }
+.lk.on .lk-line { stroke-width: 1.9; }
+.lk.pv .lk-line { stroke: var(--text); stroke-dasharray: 4 3; }
+.lk.pv .lk-head { stroke: var(--text); }
+.lk.pv .lk-dot { fill: var(--text); }
+.lk.new .lk-line { stroke-dasharray: 1; stroke-dashoffset: 1; animation: lkDraw 0.35s ease-out forwards; }
+.lk.new .lk-head { animation: lkHead 0.45s ease-out; }
+@keyframes lkDraw { to { stroke-dashoffset: 0; } }
+@keyframes lkHead { 0%, 65% { opacity: 0; } 100% { opacity: 1; } }
+.w.lkhl { background: var(--pick); }
+.w.lk-target { background: var(--pick); box-shadow: inset 0 0 0 1.5px var(--pick-ring); }
+.ghost.linking { opacity: 0.45; }
+.ghost.vanish { transition: opacity 0.15s; opacity: 0; }
+
+/* 화살표 메뉴: 방향 · 라벨 · 삭제 */
+.lkmenu {
+  position: fixed; z-index: 70; display: flex; align-items: center; gap: 6px; padding: 5px;
+  border-radius: 8px; background: var(--card); box-shadow: var(--shadow); animation: fade 0.1s;
+}
+.lk-dirs { display: flex; gap: 2px; padding: 2px; border-radius: 6px; background: var(--hover); }
+.lk-dirs button {
+  width: 30px; height: 26px; border: 0; border-radius: 5px; background: none; color: var(--muted);
+  font: 500 15px/1 var(--ui);
+}
+.lk-dirs button:hover { color: var(--text); }
+.lk-dirs button.on { background: var(--card); color: var(--text); box-shadow: 0 1px 2px rgba(15, 15, 15, 0.12); }
+.lk-label {
+  width: 120px; height: 30px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--bg); color: var(--text); font: 13px var(--ui); outline: none;
+}
+.lk-label:focus { border-color: var(--pick-ring); }
+.lk-label::placeholder { color: var(--faint); }
+.lk-del { width: 30px; height: 30px; display: grid; place-items: center; border: 0; border-radius: 6px; background: none; color: var(--faint); }
+.lk-del:hover { background: var(--hover); color: var(--danger); }
 .rom { margin: 12px 0 0; color: var(--rom); font-size: 14px; line-height: 1.7; letter-spacing: 0.015em; }
 .rom .rw { border-radius: 3px; transition: background 0.1s, color 0.1s; }
 .rom .rw.on { color: var(--text); background: var(--pick); }

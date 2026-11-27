@@ -1,6 +1,7 @@
 import { wordsOf, parsePaste, renderHindi, esc, fmtDate, weekday, todayStr, noteToHTML, noteToPlain } from './shared.js';
 import { renderRoman, romanizeWord } from './roman.js';
 import { initMemo, serializeNote, refreshEmpty, reapplySelection, clearSelection } from './memo.js';
+import { drawLinks, linkWords } from './links.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -220,6 +221,9 @@ function renderDay() {
       <div id="pastebox">${n ? ADD_ROW : pasteHTML(true)}</div>
     </div>`;
   $$('.note', main).forEach((n) => { refreshEmpty(n); markXref(n); });
+  closeLinkMenu();
+  $$('.sent .hi', main).forEach(watchHi);
+  drawAllLinks();
   bindPaste();
 }
 
@@ -270,7 +274,148 @@ function rerenderHi(sid) {
   el.innerHTML = renderHindi(s.hi, s.words);
   if (popState && popState.sid === s.id) $(`.w[data-i="${popState.idx}"]`, el)?.classList.add('active');
   reapplySelection();
+  drawSent(s.id);
 }
+
+// ───────────────────────── 연결 화살표
+// 만들기: 단어를 끌어서 같은 문장의 다른 단어 위에 놓기 (memo.js의 끌기와 공유)
+// 클릭: 작은 메뉴(방향 · 라벨 · 삭제) / 마우스 올리기: 양 끝 단어 강조
+let lkSel = null;   // { sid, id } 메뉴가 열린 화살표
+let lkFresh = null; // 방금 만든 화살표 (그려지는 애니메이션 한 번)
+
+function drawSent(sid, extra = {}) {
+  const s = findSent(sid);
+  const hi = $(`.sent[data-id="${sid}"] .hi`, main);
+  if (!s || !hi) return;
+  drawLinks(hi, s.links || [], { selected: lkSel?.sid === s.id ? lkSel.id : null, fresh: lkFresh, ...extra });
+}
+function drawAllLinks() { for (const s of state.day?.sentences || []) drawSent(s.id); }
+
+// 창 크기·글꼴 로딩으로 줄바꿈이 바뀌면 다시 그림
+const hiRO = new ResizeObserver((ents) => {
+  for (const e of ents) { const sid = e.target.closest('.sent')?.dataset.id; if (sid) drawSent(Number(sid)); }
+});
+const watchHi = (hi) => hiRO.observe(hi);
+
+async function createLink(sid, a, b) {
+  const s = findSent(sid);
+  if (!s) return;
+  const r = await api('POST', `/api/sentences/${sid}/links`, { a, b });
+  s.links = r.links;
+  lkFresh = r.id;
+  drawSent(sid);
+  setTimeout(() => { if (lkFresh === r.id) lkFresh = null; }, 450);
+}
+
+async function patchLink(sid, id, body) {
+  const r = await api('PATCH', `/api/links/${id}`, body);
+  const s = findSent(r.sid);
+  if (s) { s.links = r.links; drawSent(s.id); }
+}
+
+async function deleteLink(sid, id) {
+  lkFlush = null; // 지울 거라 라벨 저장 안 함
+  closeLinkMenu();
+  const r = await api('DELETE', `/api/links/${id}`);
+  const s = findSent(r.sid);
+  if (s) { s.links = r.links; drawSent(s.id); }
+}
+
+const lkMenu = document.createElement('div');
+lkMenu.className = 'lkmenu';
+lkMenu.hidden = true;
+document.body.appendChild(lkMenu);
+const DIR_BTNS = [['fwd', '→'], ['back', '←'], ['both', '↔'], ['none', '—']];
+
+let lkFlush = null; // 라벨 입력 중이던 것 저장
+
+function openLinkMenu(sid, id, x, y) {
+  closePop();
+  lkFlush?.();
+  const l = findSent(sid)?.links?.find((k) => k.id === id);
+  if (!l) return;
+  const prev = lkSel;
+  lkSel = { sid, id };
+  if (prev && prev.sid !== sid) drawSent(prev.sid);
+  drawSent(sid);
+  lkMenu.innerHTML = `
+    <div class="lk-dirs">${DIR_BTNS.map(([v, t]) => `<button data-dir="${v}" class="${l.dir === v ? 'on' : ''}">${t}</button>`).join('')}</div>
+    <input class="lk-label" maxlength="40" spellcheck="false" value="${esc(l.label)}" placeholder="라벨" />
+    <button class="lk-del" title="삭제 (Delete)">
+      <svg viewBox="0 0 16 16" width="14" height="14"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
+    </button>`;
+  lkMenu.hidden = false;
+  const mw = lkMenu.offsetWidth, mh = lkMenu.offsetHeight;
+  const left = Math.min(Math.max(12, x - mw / 2), innerWidth - mw - 12);
+  const top = y - mh - 14 > 12 ? y - mh - 14 : y + 18;
+  Object.assign(lkMenu.style, { left: `${left}px`, top: `${top}px` });
+
+  const inp = $('.lk-label', lkMenu);
+  let saved = l.label;
+  const saveLabel = debounce(() => {
+    const v = inp.value.replace(/\s+/g, ' ').trim();
+    if (v === saved) return;
+    saved = v;
+    patchLink(sid, id, { label: v });
+  }, 400);
+  lkFlush = () => saveLabel.flush();
+  inp.addEventListener('input', saveLabel);
+  inp.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.isComposing) return;
+    if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); closeLinkMenu(); }
+  });
+  $$('.lk-dirs button', lkMenu).forEach((b) => b.addEventListener('click', () => {
+    $$('.lk-dirs button', lkMenu).forEach((x) => x.classList.toggle('on', x === b));
+    patchLink(sid, id, { dir: b.dataset.dir });
+  }));
+  $('.lk-del', lkMenu).addEventListener('click', () => deleteLink(sid, id));
+}
+
+function closeLinkMenu() {
+  if (lkMenu.hidden) return;
+  lkFlush?.();
+  lkFlush = null;
+  if (document.activeElement?.closest?.('.lkmenu')) document.activeElement.blur();
+  lkMenu.hidden = true;
+  const was = lkSel;
+  lkSel = null;
+  if (was) drawSent(was.sid);
+}
+
+main.addEventListener('click', (e) => {
+  const g = e.target.closest?.('.lk:not(.pv)');
+  if (!g) return;
+  const sid = Number(g.closest('.sent').dataset.id), id = Number(g.dataset.id);
+  if (lkSel?.id === id) return closeLinkMenu();
+  const r = g.getBoundingClientRect();
+  openLinkMenu(sid, id, e.clientX, r.top);
+});
+document.addEventListener('mousedown', (e) => {
+  if (!lkMenu.hidden && !e.target.closest('.lkmenu, .lk')) closeLinkMenu();
+});
+document.addEventListener('keydown', (e) => {
+  if (lkMenu.hidden) return;
+  if (e.key === 'Escape') closeLinkMenu();
+  else if ((e.key === 'Delete' || e.key === 'Backspace') && !e.target.closest?.('input, textarea, [contenteditable="true"]')) {
+    e.preventDefault();
+    deleteLink(lkSel.sid, lkSel.id);
+  }
+});
+main.addEventListener('scroll', () => closeLinkMenu(), { passive: true });
+
+// 화살표에 마우스 → 양 끝 단어 강조
+let lkHover = null;
+main.addEventListener('mouseover', (e) => {
+  const g = e.target.closest?.('.lk:not(.pv)') || null;
+  if (g === lkHover) return;
+  lkHover = g;
+  $$('.w.lkhl', main).forEach((w) => w.classList.remove('lkhl'));
+  if (!g) return;
+  const sent = g.closest('.sent');
+  const l = findSent(sent.dataset.id)?.links?.find((k) => k.id === Number(g.dataset.id));
+  if (l) linkWords(l).forEach((i) => $(`.hi .w[data-i="${i}"]`, sent)?.classList.add('lkhl'));
+});
 
 /** 메모 속 칩 중 다른 문장에서 온 것에 출처 표시 (같은 날이면 문장 번호, 다른 날이면 날짜) */
 function markXref(noteEl) {
@@ -379,7 +524,12 @@ function saveNote(sid, el) {
   noteSavers.get(sid)(el);
 }
 
-initMemo({ root: main, scroller: main, onDragStart: () => closePop() });
+initMemo({
+  root: main, scroller: main,
+  onDragStart: () => { closePop(); closeLinkMenu(); },
+  onLinkPreview: (sid, pv) => drawSent(sid, { preview: pv, fixLk: true }),
+  onLink: (sid, a, b) => createLink(sid, a, b),
+});
 
 main.addEventListener('input', (e) => {
   const note = e.target.closest?.('.note');
@@ -453,12 +603,20 @@ main.addEventListener('click', async (e) => {
     $('.ed-hi', body).focus();
     return;
   }
-  if (act === 'editcancel') { $('.body', sentEl).innerHTML = sentBodyHTML(findSent(sid)); $$('.note', sentEl).forEach((n) => { refreshEmpty(n); markXref(n); }); return; }
+  if (act === 'editcancel') {
+    $('.body', sentEl).innerHTML = sentBodyHTML(findSent(sid));
+    $$('.note', sentEl).forEach((n) => { refreshEmpty(n); markXref(n); });
+    watchHi($('.hi', sentEl));
+    drawSent(sid);
+    return;
+  }
   if (act === 'editsave') {
     const fresh = await api('PATCH', `/api/sentences/${sid}`, { hi: $('.ed-hi', sentEl).value.trim(), ko: $('.ed-ko', sentEl).value.trim() });
     Object.assign(findSent(sid), fresh);
     $('.body', sentEl).innerHTML = sentBodyHTML(findSent(sid));
     $$('.note', sentEl).forEach((n) => { refreshEmpty(n); markXref(n); });
+    watchHi($('.hi', sentEl));
+    drawSent(sid);
   }
 });
 
@@ -658,6 +816,12 @@ function renderHelp() {
         ['여러 단어', '이어진 단어는 한 칩으로, 떨어진 단어는 <span lang="hi" style="font-family:var(--hi)">अगर … तो</span> 처럼 … 로 이어짐'],
         [k('Esc'), '끌던 중 취소'],
       ])}
+      ${sec('연결 화살표', [
+        ['단어를 다른 단어 위에 놓기', '같은 문장 안에서 끌어다 놓으면 화살표. 여러 단어를 선택해서 끌면 그 묶음에서 출발'],
+        ['화살표 클릭', '방향 (→ ← ↔ —) · 라벨 · 삭제'],
+        [k('Delete'), '메뉴가 열린 화살표 삭제'],
+        ['마우스 올리기', '양 끝 단어 강조'],
+      ])}
       ${sec('메모 속 칩', [
         ['클릭', '칩 앞(왼쪽 절반) 또는 뒤(오른쪽 절반)에 커서'],
         ['끌기', '메모 안에서 위치 이동, 다른 문장 메모로도 이동'],
@@ -795,7 +959,7 @@ function vrowHTML(it, sentences) {
 }
 
 // ───────────────────────── PDF modal
-const DEFAULT_OPTS = { mode: 'both', ann: '1', rom: '1', notes: '1', layout: 'flow', lines: '6', rule: 'line', gap: '9', size: '16' };
+const DEFAULT_OPTS = { mode: 'both', ann: '1', rom: '1', notes: '1', links: '1', layout: 'flow', lines: '6', rule: 'line', gap: '9', size: '16' };
 const loadOpts = () => { try { return { ...DEFAULT_OPTS, ...JSON.parse(localStorage.getItem('pdf-opts') || '{}') }; } catch { return { ...DEFAULT_OPTS }; } };
 const saveOpts = (o) => { try { localStorage.setItem('pdf-opts', JSON.stringify(o)); } catch {} };
 
@@ -826,6 +990,7 @@ function openPdfModal() {
           ${chips('rule', [['line', '줄'], ['dot', '점선'], ['grid', '모눈'], ['blank', '빈칸']])}</div>
         <div class="opt">
           <label class="chk"><input type="checkbox" data-k="ann" ${o.ann === '1' ? 'checked' : ''}> 단어 표시 (성별·뜻) 넣기</label>
+          <label class="chk"><input type="checkbox" data-k="links" ${o.links === '1' ? 'checked' : ''}> 연결 화살표 넣기</label>
           <label class="chk"><input type="checkbox" data-k="rom" ${o.rom === '1' ? 'checked' : ''}> 로마자 발음 넣기</label>
           <label class="chk"><input type="checkbox" data-k="notes" ${o.notes === '1' ? 'checked' : ''}> 앱에 적은 메모 넣기</label>
         </div>

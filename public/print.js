@@ -1,7 +1,7 @@
 import { renderHindi, esc, fmtDate, noteToHTML, noteToPlain } from './shared.js';
 import { renderRoman } from './roman.js';
 import { drawLinks } from './links.js';
-import { drawMarks, applyBreakSpace } from './marks.js';
+import { drawMarks, applyBreakSpace, fitGloss } from './marks.js';
 
 const P = new URLSearchParams(location.search);
 function choice(key, values) {
@@ -74,6 +74,7 @@ async function build() {
   function drawAll(root) {
     for (const hi of root.querySelectorAll('.hi[data-sid]')) {
       const s = byId.get(hi.dataset.sid);
+      if (o.ann) fitGloss(hi); // 긴 뜻만큼 단어 사이 벌리기
       if (o.marks) applyBreakSpace(hi, s.breaks);
       drawLinks(hi, o.links ? s.links : [], { base: 14, phrases: o.ann ? s.phrases : [], marks: o.marks ? s.marks : [] });
       if (o.marks) drawMarks(hi, s.marks, s.breaks);

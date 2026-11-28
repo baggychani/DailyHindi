@@ -2,7 +2,7 @@ import { wordsOf, parsePaste, renderHindi, esc, fmtDate, weekday, todayStr, note
 import { renderRoman, romanizeWord } from './roman.js';
 import { initMemo, serializeNote, refreshEmpty, reapplySelection, clearSelection, refreshSelBand } from './memo.js';
 import { drawLinks, linkWords } from './links.js';
-import { drawMarks, hasMark, drawBand, applyBreakSpace, drawGaps } from './marks.js';
+import { drawMarks, hasMark, drawBand, applyBreakSpace, drawGaps, fitGloss } from './marks.js';
 import { parseCode, toCode, promptFor, planApply } from './dhcode.js';
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -484,6 +484,7 @@ function drawSent(sid, extra = {}) {
   const hi = $(`.sent[data-id="${sid}"] .hi`, main);
   if (!s || !hi) return;
   if (brkHov && !brkHov.el.isConnected) brkHov = null;
+  fitGloss(hi); // 긴 뜻만큼 단어 사이 벌리기 (줄바꿈이 정해지는 단계라 맨 먼저)
   // 빗금 자리를 먼저 벌려야 화살표·펜이 맞는 위치에 (오래 올린 단어 사이도 벌림)
   const motion = breakMotions.get(hi);
   applyBreakSpace(hi, s.breaks || [], brkHov?.sid === s.id ? brkHov.after : null,

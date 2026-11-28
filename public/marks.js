@@ -46,6 +46,30 @@ function rectFn(hi) {
   return { W, rect, px };
 }
 
+// ───────────────────────── 단어 뜻 폭 맞추기
+// 뜻(·태그)이 단어보다 넓으면 그만큼 단어 양옆을 벌려 옆 뜻과 안 겹치게 함 (줄바꿈이 바뀔 수 있음).
+// 너무 길면 단어 길이에 맞춘 최대 폭에서 … 로 자름. 빗금 간격보다 먼저 불러야 함
+export function fitGloss(hi) {
+  const wts = [...hi.querySelectorAll('.w[data-i] > .wt')];
+  for (const wt of wts) {
+    wt.style.margin = '';
+    for (const p of wt.querySelectorAll(':scope > .gl > .gt, :scope > .gl > .tgs')) p.style.maxWidth = '';
+  }
+  const plan = [];
+  for (const wt of wts) {
+    const gl = wt.querySelector(':scope > .gl');
+    if (!gl) continue;
+    const w = wt.offsetWidth, cap = Math.min(150, Math.max(64, w * 1.6));
+    const parts = [...gl.querySelectorAll(':scope > .gt, :scope > .tgs')];
+    const gw = Math.max(0, ...parts.map((p) => Math.min(cap, p.scrollWidth)));
+    plan.push({ wt, cap, parts, side: (gw - w) / 2 - 2 });
+  }
+  for (const { wt, cap, parts, side } of plan) {
+    for (const p of parts) if (p.scrollWidth > cap) p.style.maxWidth = `${cap}px`;
+    if (side > 0) wt.style.margin = `0 ${side.toFixed(1)}px`;
+  }
+}
+
 // ───────────────────────── 끊어 읽기 ( / )
 // breaks: [{ after }] — after번 단어 뒤에 빗금
 //

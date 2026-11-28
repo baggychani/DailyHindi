@@ -498,7 +498,7 @@ export function toCode(sentences, only = null, opt = {}) {
 const SPEC = `## 문법 (한 줄에 명령 하나, # 으로 시작하면 주석)
 sentence 2                                  이 아래는 2번 문장
 word 단어 g=m gloss="뜻" tag="태그" note="설명"  단어 성별(m/f)·뜻·태그·메모. 필요한 것만 써도 됨
-                                            태그: 형태·문법 같은 짧은 꼬리표 (사격, 과거분사 등). 쉼표로 여러 개
+                                            태그: 형태·문법 같은 아주 짧은 꼬리표 (사격, 복수, 완료형 등). 하나에 한 단어, 쉼표로 여러 개
 phrase "단어 단어" gloss="뜻" note="설명"      이어진 여러 단어(구·숙어)의 뜻
 hl 단어들 color=y                             형광펜 (y 노랑, g 초록, p 분홍, o 주황)
 ul 단어들                                     밑줄

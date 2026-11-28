@@ -480,7 +480,12 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
   border: 1px solid var(--chip-bd); border-radius: 3px; padding: 1px 3px; margin-left: 3px; vertical-align: 1px;
 }
 .gl > .tg:first-child, .tgs > .tg:first-child { margin-left: 0; }
-.tgs { display: block; margin-top: 3px; } /* 뜻 아래 줄의 태그 */
+/* 뜻 아래 줄의 태그 */
+.gl { text-align: center; }
+.gt, .tgs { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gt { display: inline-block; vertical-align: top; }
+.gl > .gt + .nd { position: absolute; top: 4px; } /* 메모 점은 자리 차지 없이 뜻 바로 뒤 → 뜻이 단어 가운데에 */
+.tgs { display: block; margin: 3px auto 0; }
 /* 메모 글씨 서식 */
 .note b { font-weight: 650; }
 .note mark { background: var(--hl-y); color: inherit; border-radius: 2px; padding: 0 1px; }

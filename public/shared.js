@@ -70,9 +70,11 @@ export function renderHindi(hi, anns = [], { showAnn = true } = {}) {
       const tags = tagList(a?.tags).map((x) => `<i class="tg">${esc(x)}</i>`).join('');
       // 뜻이 있으면 태그는 그 아래 줄(.tgs), 뜻이 없으면 뜻 자리에
       const nd = a?.note ? '<i class="nd"></i>' : '';
+      // .gt = 뜻 글자(길면 … 로 자름), 메모 점은 가운데 맞춤에 안 들어가게 따로
       const gloss = !(a?.gloss || a?.note || tags) ? ''
-        : a.gloss ? `<span class="gl">${esc(a.gloss)}${nd}${tags ? `<span class="tgs">${tags}</span>` : ''}</span>`
-        : `<span class="gl">${tags}${nd}</span>`;
+        : a.gloss ? `<span class="gl"><span class="gt">${esc(a.gloss)}</span>${nd}${tags ? `<span class="tgs">${tags}</span>` : ''}</span>`
+        : tags ? `<span class="gl"><span class="gt">${tags}</span>${nd}</span>`
+        : `<span class="gl">${nd}</span>`;
       // 뜻은 .wt 안에 넣어서 배지를 뺀 단어 글자 기준으로 가운데 정렬
       return `<span class="${cls.join(' ')}" data-i="${t.idx}">${badge}<span class="wt">${esc(t.text)}${gloss}</span></span>`;
     })

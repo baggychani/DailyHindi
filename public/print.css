@@ -100,7 +100,11 @@ html, body { margin: 0; background: #fff; color: var(--ink); font-family: var(--
 .gl { position: absolute; left: 50%; top: calc(100% - 1.4mm); transform: translateX(-50%); font: 500 7pt/1 var(--ui); color: var(--muted); white-space: nowrap; }
 .tg { display: inline-block; font-style: normal; font-size: 6.3pt; line-height: 1; color: var(--muted); border: .6pt solid #c9c7c1; border-radius: .6mm; padding: .2mm .6mm; margin-left: .7mm; vertical-align: .2mm; }
 .gl > .tg:first-child, .tgs > .tg:first-child { margin-left: 0; }
-.tgs { display: block; margin-top: .8mm; }
+.gl { text-align: center; }
+.gt, .tgs { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gt { display: inline-block; vertical-align: top; }
+.gl > .gt + .nd { position: absolute; top: 4px; } /* 메모 점은 자리 차지 없이 뜻 바로 뒤 → 뜻이 단어 가운데에 */
+.tgs { display: block; margin: .8mm auto 0; }
 .nt b { font-weight: 650; }
 .nt mark { background: rgba(255, 212, 0, .38); color: inherit; border-radius: .5mm; padding: 0 .3mm; }
 

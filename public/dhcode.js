@@ -9,7 +9,7 @@
 //   link 단어들 -> 단어들 label="주어"     화살표 ->  <-  <->  --
 //   memo "한 줄"  또는  memo """ … """   메모. 안의 {단어}는 칩, {2:단어}는 2번 문장 단어 칩
 //   pron 단어 로마자                       로마자 발음 고치기 (그 단어가 나오는 모든 문장)
-//   cut "मुझे सुबह की चाय / बहुत पसंद है"    끊어 읽기. 문장(또는 일부)에 / 나 // 를 끼워 씀
+//   cut "मुझे सुबह की चाय / बहुत पसंद है"    끊어 읽기. 문장(또는 일부)에 / 를 끼워 씀
 //
 // 단어 가리키기
 //   चाय        글자 그대로 (같은 단어가 여러 번이면 첫 번째)   है#2  두 번째 है
@@ -215,7 +215,7 @@ export function parseCode(code, sentences, opt = {}) {
       const S = cur, B = blockOf(S);
 
       if (cmd === 'cut') {
-        // 문장 글자에 / 또는 // 를 끼워 쓴 것 → 어느 단어 뒤인지 찾음. 따옴표는 있어도 없어도 됨
+        // 문장 글자에 / 를 끼워 쓴 것 → 어느 단어 뒤인지 찾음. 따옴표는 있어도 없어도 됨
         let text = rest, occ = 1;
         if (rest.startsWith('"')) {
           const t = lex(rest);
@@ -225,12 +225,12 @@ export function parseCode(code, sentences, opt = {}) {
         const words = [], marks = [];
         for (const part of text.replace(/\/+/g, (m) => ` ${m} `).split(/\s+/).filter(Boolean)) {
           if (/^\/+$/.test(part)) {
-            if (part.length > 2) fail('빗금은 / 또는 // 만 써요');
+            if (part.length > 1) fail('빗금은 / 하나씩만 써요');
             if (!words.length) fail('/ 앞에 단어가 있어야 해요');
-            marks.push({ k: words.length - 1, level: part.length });
+            marks.push({ k: words.length - 1, level: 1 });
           } else for (const t of wordsOf(part)) words.push(norm(t.text));
         }
-        if (!marks.length) fail('/ 나 // 가 없어요');
+        if (!marks.length) fail('/ 가 없어요');
         const a = findSeq(S.W, words, occ);
         if (a < 0) fail(`"${text.replace(/\s*\/+\s*/g, ' ').trim()}": ${S.no}번 문장에 없어요`);
         for (const m of marks) {
@@ -462,8 +462,8 @@ export function toCode(sentences, only = null, opt = {}) {
     }
     for (const l of s.links || []) L.push(`link ${w.group(l.a)} ${ARROW[l.dir] || '->'} ${w.group(l.b)}${l.label ? ` label=${quote(l.label)}` : ''}`);
     if (s.breaks?.length) {
-      const lv = new Map(s.breaks.map((b) => [b.after, b.level]));
-      L.push(`cut ${quote(w.raw.map((t, i) => (lv.has(i) ? `${t} ${'/'.repeat(lv.get(i))}` : t)).join(' '))}`);
+      const on = new Set(s.breaks.map((b) => b.after));
+      L.push(`cut ${quote(w.raw.map((t, i) => (on.has(i) ? `${t} /` : t)).join(' '))}`);
     }
     if (opt.pron) {
       const seen = new Set();
@@ -496,7 +496,7 @@ link 단어들 -> 단어들 label="라벨"             화살표. 방향은 -> <
 memo """
 여러 줄 메모. {단어} 는 원문 단어 칩, {3:단어} 는 3번 문장의 단어 칩
 """
-cut "단어 단어 / 단어 // 단어"                 끊어 읽기. 문장(또는 일부)에 / (작게) 나 // (크게)를 끼워 씀
+cut "단어 단어 / 단어 단어 / 단어"               끊어 읽기. 문장(또는 일부)에 / 를 끼워 씀
 pron 단어 로마자                              로마자 발음이 틀렸을 때만
 
 ## 단어 가리키기

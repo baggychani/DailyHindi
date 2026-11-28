@@ -38,76 +38,119 @@ function rectFn(hi) {
   const box = hi.getBoundingClientRect();
   const W = parseFloat(getComputedStyle(hi).width) || box.width;
   const k = box.width / W || 1;
+  const px = (r) => ({ l: (r.left - box.left) / k, r: (r.right - box.left) / k, t: (r.top - box.top) / k, b: (r.bottom - box.top) / k });
   const rect = (i) => {
     const wt = hi.querySelector(`.w[data-i="${i}"] > .wt`);
-    if (!wt) return null;
-    const r = wt.getBoundingClientRect();
-    return { l: (r.left - box.left) / k, r: (r.right - box.left) / k, t: (r.top - box.top) / k, b: (r.bottom - box.top) / k };
+    return wt ? px(wt.getBoundingClientRect()) : null;
   };
-  return { W, rect };
+  return { W, rect, px };
 }
 
-// ───────────────────────── 끊어 읽기 ( / , // )
-// breaks: [{ after, level }] — after번 단어 뒤에 빗금. level 2는 두 줄(//)
+// ───────────────────────── 끊어 읽기 ( / )
+// breaks: [{ after }] — after번 단어 뒤에 빗금
+//
+// 철칙: 빗금 때문에 줄바꿈이 바뀌면 안 됨.
+// 그래서 단어 사이를 margin으로 벌리지 않고, 줄바꿈이 끝난 뒤 같은 줄의 뒷단어들만
+// position: relative 로 오른쪽으로 옮김 (자리 차지 없음). 줄 끝 여백이 모자라면 덜 벌림.
 
-/** 빗금이 들어갈 자리만큼 단어 뒤를 벌림 (줄 간격·화살표를 재기 전에 불러야 함) */
-export function applyBreakSpace(hi, breaks = []) {
-  hi.querySelectorAll('.w.brk1, .w.brk2').forEach((w) => w.classList.remove('brk1', 'brk2'));
-  for (const b of breaks) hi.querySelector(`.w[data-i="${b.after}"]`)?.classList.add(`brk${b.level === 2 ? 2 : 1}`);
+/**
+ * 빗금 자리만큼 같은 줄 뒷단어를 옮김 (화살표·펜·구 뜻을 그리기 전에 불러야 함)
+ * hover: 마우스를 올린 단어 사이 (빗금이 있는 것처럼 미리 벌림)
+ */
+export function applyBreakSpace(hi, breaks = [], hover = null) {
+  const items = [...hi.querySelectorAll(':scope > .w, :scope > .p')];
+  for (const e of items) e.style.left = '';
+  const cut = new Set(breaks.map((b) => b.after));
+  if (hover != null) cut.add(hover);
+  if (!cut.size) return;
+  const { W, px } = rectFn(hi);
+  const bw = parseFloat(getComputedStyle(hi).getPropertyValue('--brk-w')) || 8;
+  // 줄 나누기: 앞 요소보다 왼쪽에서 시작하면 새 줄
+  const lines = [];
+  let line = null, prevL = -Infinity;
+  for (const e of items) {
+    const q = px(e.getBoundingClientRect());
+    if (!line || q.l < prevL - 1) lines.push((line = []));
+    line.push({ e, r: q.r, i: e.classList.contains('w') ? Number(e.dataset.i) : null });
+    prevL = q.l;
+  }
+  for (const ln of lines) {
+    const has = new Set(ln.map((x) => x.i).filter((i) => i != null));
+    const cs = [...cut].filter((a) => has.has(a) && has.has(a + 1));
+    if (!cs.length) continue;
+    const right = Math.max(...ln.map((x) => x.r));
+    const per = Math.min(bw, Math.max(0, W - right - 1) / cs.length);
+    if (per < 0.5) continue;
+    let cur = null; // 지금까지 나온 마지막 단어 (뒤에 붙은 문장부호는 그 단어와 같이 움직임)
+    for (const x of ln) {
+      if (x.i != null) cur = x.i;
+      const n = cur == null ? 0 : cs.filter((a) => a < cur).length;
+      if (n) x.e.style.left = `${f(n * per)}px`;
+    }
+  }
 }
 
-/** after번 단어와 다음 단어 사이 x (다음 단어가 다음 줄이면 이 단어 바로 뒤) */
-function gapX(rect, after) {
+/** after번 단어와 다음 단어 사이: l(앞 단어·붙은 문장부호 끝) ~ r(다음 단어 시작). 다음 단어가 다음 줄이면 이 단어 바로 뒤 */
+function gapOf(hi, rect, px, after) {
   const a = rect(after), b = rect(after + 1);
   if (!a) return null;
-  const same = b && Math.abs(a.t - b.t) < 6;
-  return { x: same ? (a.r + b.l) / 2 : a.r + 5, a };
+  let l = a.r;
+  for (let n = hi.querySelector(`.w[data-i="${after}"]`)?.nextElementSibling; n && !n.classList.contains('w'); n = n.nextElementSibling) {
+    if (!n.classList.contains('p')) continue;
+    const q = px(n.getBoundingClientRect());
+    if (Math.abs(q.b - a.b) < 12) l = Math.max(l, q.r);
+  }
+  const same = b && Math.abs(a.t - b.t) < 6 && b.l > l;
+  return same ? { l, r: b.l, x: (l + b.l) / 2, a } : { l, r: l + 10, x: l + 5, a };
 }
 
 /** 단어 사이 빗금 그리기 (글자 위 층) */
-function drawBreaks(hi, layer, rect, breaks) {
+function drawBreaks(hi, layer, rect, px, breaks) {
   for (const b of breaks) {
-    const g = gapX(rect, b.after);
+    const g = gapOf(hi, rect, px, b.after);
     if (!g) continue;
     const h = g.a.b - g.a.t, y1 = g.a.t + h * 0.2, y2 = g.a.b - h * 0.14, dx = (y2 - y1) * 0.26;
-    const xs = b.level === 2 ? [g.x - 2.6, g.x + 2.6] : [g.x];
-    for (const x of xs) el('path', { class: 'mk-brk', d: `M${f(x + dx / 2)} ${f(y1)}L${f(x - dx / 2)} ${f(y2)}` }, layer);
+    el('path', { class: 'mk-brk', d: `M${f(g.x + dx / 2)} ${f(y1)}L${f(g.x - dx / 2)} ${f(y2)}` }, layer);
   }
 }
 
 /**
- * 앱 화면 전용: 단어 사이마다 보이지 않는 클릭 자리 (마우스를 올리면 흐린 빗금, 누르면 / → // → 없음)
+ * 앱 화면 전용: 단어 사이마다 보이지 않는 클릭 자리 (마우스를 올리면 흐린 빗금, 누르면 / ↔ 없음).
+ * 마우스를 올린 자리가 다시 그려져도 사라지지 않게 있는 요소를 고쳐 씀
  */
 export function drawGaps(hi, breaks = []) {
-  hi.querySelector(':scope > .gap-layer')?.remove();
   const n = hi.querySelectorAll('.w[data-i]').length;
-  if (n < 2) return;
-  const { rect } = rectFn(hi);
-  const lv = new Map(breaks.map((b) => [b.after, b.level]));
-  const layer = document.createElement('div');
-  layer.className = 'gap-layer';
-  for (let i = 0; i < n - 1; i++) {
-    const g = gapX(rect, i);
-    if (!g) continue;
-    const d = document.createElement('div');
-    d.className = 'gap';
-    d.dataset.after = i;
-    d.dataset.level = lv.get(i) || 0;
-    Object.assign(d.style, { left: `${f(g.x - 5)}px`, top: `${f(g.a.t)}px`, height: `${f(g.a.b - g.a.t)}px` });
-    layer.appendChild(d);
+  let layer = hi.querySelector(':scope > .gap-layer');
+  if (n < 2) { layer?.remove(); return; }
+  if (!layer) {
+    layer = document.createElement('div');
+    layer.className = 'gap-layer';
+    hi.appendChild(layer);
   }
-  hi.appendChild(layer);
+  while (layer.children.length > n - 1) layer.lastChild.remove();
+  while (layer.children.length < n - 1) layer.appendChild(Object.assign(document.createElement('div'), { className: 'gap' }));
+  const { rect, px } = rectFn(hi);
+  const on = new Set(breaks.map((b) => b.after));
+  for (let i = 0; i < n - 1; i++) {
+    const d = layer.children[i], g = gapOf(hi, rect, px, i);
+    d.hidden = !g;
+    if (!g) continue;
+    d.dataset.after = i;
+    d.dataset.level = on.has(i) ? 1 : 0;
+    const w = Math.max(12, g.r - g.l);
+    Object.assign(d.style, { left: `${f(g.x - w / 2)}px`, width: `${f(w)}px`, top: `${f(g.a.t)}px`, height: `${f(g.a.b - g.a.t)}px` });
+  }
 }
 
 /**
- * hi: 힌디어 문장 요소(.hi), marks: [{kind, color, a, b}], breaks: 끊어 읽기 [{after, level}]
+ * hi: 힌디어 문장 요소(.hi), marks: [{kind, color, a, b}], breaks: 끊어 읽기 [{after}]
  */
 export function drawMarks(hi, marks = [], breaks = []) {
   hi.querySelectorAll(':scope > svg.mk-layer').forEach((e) => e.remove());
   hi.querySelectorAll('.w.mk-struck').forEach((w) => w.classList.remove('mk-struck'));
   if (!marks.length && !breaks.length) return;
 
-  const { W, rect } = rectFn(hi);
+  const { W, rect, px } = rectFn(hi);
   /** 구간 a..b → 줄마다 하나씩 사각형 */
   const segments = (a, b) => {
     const out = [];
@@ -146,7 +189,7 @@ export function drawMarks(hi, marks = [], breaks = []) {
     }
     if (m.kind === 'strike') for (let i = m.a; i <= m.b; i++) hi.querySelector(`.w[data-i="${i}"]`)?.classList.add('mk-struck');
   }
-  drawBreaks(hi, over, rect, breaks);
+  drawBreaks(hi, over, rect, px, breaks);
 }
 
 /**

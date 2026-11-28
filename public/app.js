@@ -315,18 +315,22 @@ function sentHTML(s, i) {
 }
 
 // 문장 메뉴: 번호 아래 ⋯ (문장에 마우스를 올렸을 때만 흐리게 보임) → 클릭하면 작은 메뉴
+// 아이콘은 모두 16×16 같은 칸 → 글자 시작이 줄 맞춤
+const SENT_MENU = [
+  ['up', '위로 이동', 'M8 13V3M3.8 7.2 8 3l4.2 4.2'],
+  ['down', '아래로 이동', 'M8 3v10M3.8 8.8 8 13l4.2-4.2'],
+  ['edit', '문장 수정', 'M10.6 2.9l2.5 2.5-7.6 7.6-3.2.7.7-3.2zM9.2 4.3l2.5 2.5'],
+  ['scode', '표시 코드', 'M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5M9 3 7 13'],
+  ['del', '삭제', 'M2.8 4.5h10.4M6.3 4.5V3h3.4v1.5M4.2 4.5l.6 8.5h6.4l.6-8.5M6.8 7v3.8M9.2 7v3.8'],
+];
 function toggleSentMenu(sentEl) {
   const open = $('.smenu', sentEl);
   closeSentMenu();
   if (open) return;
   const m = document.createElement('div');
   m.className = 'smenu';
-  m.innerHTML = `
-    <button data-act="up">위로 이동</button>
-    <button data-act="down">아래로 이동</button>
-    <button data-act="edit">문장 수정</button>
-    <button data-act="scode">표시 코드</button>
-    <button data-act="del" class="danger">삭제</button>`;
+  m.innerHTML = SENT_MENU.map(([act, label, d]) =>
+    `<button data-act="${act}"${act === 'del' ? ' class="danger"' : ''}><svg class="mi" viewBox="0 0 16 16" aria-hidden="true"><path d="${d}"/></svg>${label}</button>`).join('');
   $('.gut', sentEl).appendChild(m);
   sentEl.classList.add('menu-open');
 }
@@ -359,12 +363,15 @@ function rerenderHi(sid) {
 // 클릭: 작은 메뉴(방향 · 라벨 · 삭제) / 마우스 올리기: 양 끝 단어 강조
 let lkSel = null;   // { sid, id } 메뉴가 열린 화살표
 let lkFresh = null; // 방금 만든 화살표 (그려지는 애니메이션 한 번)
+let brkHov = null;  // { sid, after, el } 마우스를 올린 단어 사이 (끊어 읽기)
 
 function drawSent(sid, extra = {}) {
   const s = findSent(sid);
   const hi = $(`.sent[data-id="${sid}"] .hi`, main);
   if (!s || !hi) return;
-  applyBreakSpace(hi, s.breaks || []); // 빗금 자리를 먼저 벌려야 화살표·펜이 맞는 위치에
+  if (brkHov && !brkHov.el.isConnected) brkHov = null;
+  // 빗금 자리를 먼저 벌려야 화살표·펜이 맞는 위치에 (마우스를 올린 단어 사이도 미리 벌림)
+  applyBreakSpace(hi, s.breaks || [], brkHov?.sid === s.id ? brkHov.after : null);
   drawLinks(hi, s.links || [], {
     selected: lkSel?.sid === s.id ? lkSel.id : null, fresh: lkFresh,
     phrases: s.phrases || [], marks: s.marks || [], phSel: phState?.sid === s.id ? phState.id : null, ...extra,
@@ -374,17 +381,31 @@ function drawSent(sid, extra = {}) {
   refreshSelBand(hi, s.id);     // 선택 띠는 펜 표시보다 아래 층이라 펜 표시 다음에
 }
 
-// 끊어 읽기: 단어 사이를 누르면 / → // → 없음
+// 끊어 읽기: 단어 사이에 마우스를 올리면 빗금이 들어간 것처럼 미리 벌리고, 누르면 / ↔ 없음
+main.addEventListener('mouseover', (e) => {
+  const g = e.target.closest?.('.sent .hi .gap');
+  if (!g || brkHov?.el === g) return;
+  const prev = brkHov;
+  brkHov = { sid: Number(g.closest('.sent').dataset.id), after: Number(g.dataset.after), el: g };
+  if (prev && prev.sid !== brkHov.sid) drawSent(prev.sid);
+  drawSent(brkHov.sid);
+});
+main.addEventListener('mouseout', (e) => {
+  const g = e.target.closest?.('.sent .hi .gap');
+  if (!g || brkHov?.el !== g) return;
+  const sid = brkHov.sid;
+  brkHov = null;
+  drawSent(sid);
+});
 main.addEventListener('click', async (e) => {
   const g = e.target.closest?.('.sent .hi .gap');
   if (!g) return;
   const sid = Number(g.closest('.sent').dataset.id), after = Number(g.dataset.after);
   const s = findSent(sid);
   if (!s) return;
-  const cur = (s.breaks || []).find((b) => b.after === after)?.level || 0;
-  const next = (cur + 1) % 3;
+  const had = (s.breaks || []).some((b) => b.after === after);
   const list = (s.breaks || []).filter((b) => b.after !== after);
-  if (next) list.push({ after, level: next });
+  if (!had) list.push({ after, level: 1 });
   s.breaks = list.sort((a, b) => a.after - b.after); // 바로 그려 보이고, 서버 값으로 맞춤
   drawSent(sid);
   const r = await api('PUT', `/api/sentences/${sid}/breaks`, { breaks: s.breaks });
@@ -1178,7 +1199,7 @@ function codeRefHTML() {
       [hc('circle'), `동그라미 (이어진 단어). ${hc('circle "सुबह की चाय"')}`],
       [hc('link'), `화살표. 방향 <code>-&gt;</code> <code>&lt;-</code> <code>&lt;-&gt;</code> <code>--</code>. ${hc('link मुझे -> पसंद label="주어"')}`],
       [hc('memo'), `문장 메모. 한 줄은 ${hc('memo "…"')}, 여러 줄은 <code>memo """</code> 와 <code>"""</code> 사이`],
-      [hc('cut'), `끊어 읽기. 문장(또는 일부)에 <code>/</code> 나 <code>//</code> 를 끼워 씀. ${hc('cut "मुझे सुबह की चाय / बहुत पसंद है"')}`],
+      [hc('cut'), `끊어 읽기. 문장(또는 일부)에 <code>/</code> 를 끼워 씀. ${hc('cut "मुझे सुबह की चाय / बहुत पसंद है"')}`],
       [hc('pron'), `로마자 발음 고치기 (그 단어가 나오는 모든 문장). ${hc('pron चाय chaay')}`],
     ])}
     ${helpSec('단어 가리키기', [
@@ -1257,7 +1278,7 @@ function renderHelp() {
         ['구 뜻 클릭', '고치기 · 지우기. 뜻과 메모를 다 비우면 구도 지워짐'],
       ])}
       ${sec('끊어 읽기', [
-        ['단어 사이 누르기', '마우스를 올리면 흐린 빗금. 누를 때마다 / → // → 없음'],
+        ['단어 사이 누르기', '마우스를 올리면 흐린 빗금. 누르면 넣기 · 빼기'],
         ['PDF', '펜 표시를 넣으면 같이 나옴'],
       ])}
       ${sec('연결 화살표', [

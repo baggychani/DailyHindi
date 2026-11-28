@@ -245,13 +245,13 @@ h1.title { font-size: 40px; font-weight: 700; letter-spacing: -0.025em; line-hei
 .mk-circle { stroke-width: 1.5; }
 .mk-st { fill: none; stroke: var(--text); stroke-width: 1.7; stroke-linecap: round; opacity: 0.75; }
 .w.mk-struck .wt { color: var(--muted); }
-/* 끊어 읽기 빗금 ( / , // ): 빗금 자리만큼 단어 뒤를 벌림 */
+/* 끊어 읽기 빗금 ( / ): marks.js가 같은 줄 뒷단어를 --brk-w만큼 옮김 (줄바꿈은 그대로) */
 .mk-brk { fill: none; stroke: var(--pen); stroke-width: 1.8; stroke-linecap: round; }
-.w.brk1 { margin-right: 3px; }
-.w.brk2 { margin-right: 8px; }
-/* 단어 사이 클릭 자리: 올리면 흐린 빗금, 누르면 / → // → 없음 */
+.hi { --brk-w: 9px; }
+.hi > .p { position: relative; }
+/* 단어 사이 클릭 자리: 올리면 흐린 빗금(자리도 미리 벌어짐), 누르면 / ↔ 없음 */
 .gap-layer { position: absolute; left: 0; top: 0; width: 0; height: 0; z-index: 1; }
-.gap { position: absolute; width: 10px; cursor: pointer; }
+.gap { position: absolute; cursor: pointer; }
 .gap[data-level="0"]:hover::after {
   content: ''; position: absolute; left: 50%; top: 20%; bottom: 14%; border-left: 1.8px solid var(--pen);
   opacity: 0.35; transform: skewX(-14deg); border-radius: 1px;
@@ -418,7 +418,11 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
   position: absolute; left: -6px; top: 62px; z-index: 30; min-width: 130px; padding: 4px; border-radius: 8px;
   background: var(--card); box-shadow: var(--shadow); display: flex; flex-direction: column; animation: fade 0.1s;
 }
-.smenu button { border: 0; background: none; text-align: left; height: 30px; padding: 0 10px; border-radius: 5px; font-size: 13.5px; color: var(--text); white-space: nowrap; }
+.smenu button {
+  display: flex; align-items: center; gap: 8px; border: 0; background: none; text-align: left; height: 30px;
+  padding: 0 10px 0 8px; border-radius: 5px; font-size: 13.5px; color: var(--text); white-space: nowrap;
+}
+.smenu .mi { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; opacity: 0.7; }
 .smenu button:hover { background: var(--hover); }
 .smenu button.danger { color: var(--danger); }
 

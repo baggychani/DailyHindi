@@ -192,17 +192,17 @@ const marksOf = (sid) => Q.marks.all(sid).map((m) => ({ id: m.id, kind: m.kind, 
 const linksOf = (sid) => Q.links.all(sid).map((l) => ({ id: l.id, a: idxList(l.a), b: idxList(l.b), dir: l.dir, label: l.label }));
 const phrasesOf = (sid) => Q.phrases.all(sid).map((p) => ({ ...p }));
 /** 문장 하나에 딸린 것 전부 (단어 표시 · 화살표 · 펜 · 구) */
-/** 끊어 읽기: 저장 "3:1,7:2" ↔ [{ after: 3, level: 1 }, …] (after = 그 단어 뒤, level 1 = /, 2 = //) */
+/** 끊어 읽기: 저장 "3:1,7:2" ↔ [{ after: 3, level: 1 }, …] (after = 그 단어 뒤). level은 지금 늘 1 (예전 2도 1로 읽음) */
 const parseBreaks = (str) => String(str || '').split(',').filter(Boolean)
-  .map((x) => { const [a, l] = x.split(':').map(Number); return { after: a, level: l === 2 ? 2 : 1 }; })
+  .map((x) => { const a = Number(x.split(':')[0]); return { after: a, level: 1 }; })
   .filter((b) => Number.isInteger(b.after) && b.after >= 0);
 const breaksOf = (sid) => parseBreaks(Q.breaksGet.get(sid)?.breaks);
 /** 단어 수 n인 문장에 맞게 정리해서 저장 (마지막 단어 뒤는 의미 없어서 뺌) */
 function saveBreaks(sid, list, n) {
   const m = new Map();
   for (const b of list || []) {
-    const a = Number(b.after), l = Number(b.level) === 2 ? 2 : 1;
-    if (Number.isInteger(a) && a >= 0 && a < n - 1) m.set(a, l);
+    const a = Number(b.after);
+    if (Number.isInteger(a) && a >= 0 && a < n - 1) m.set(a, 1);
   }
   Q.breaksSet.run([...m].sort((x, y) => x[0] - y[0]).map(([a, l]) => `${a}:${l}`).join(','), sid);
 }

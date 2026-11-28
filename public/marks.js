@@ -55,11 +55,13 @@ function rectFn(hi) {
 
 /**
  * 빗금 자리만큼 같은 줄 뒷단어를 옮김 (화살표·펜·구 뜻을 그리기 전에 불러야 함)
+ * hover: 마우스를 오래 올린 단어 사이 (빗금이 있는 것처럼 벌림)
  */
-export function applyBreakSpace(hi, breaks = []) {
+export function applyBreakSpace(hi, breaks = [], hover = null) {
   const items = [...hi.querySelectorAll(':scope > .w, :scope > .p')];
   for (const e of items) e.style.left = '';
   const cut = new Set(breaks.map((b) => b.after));
+  if (hover != null) cut.add(hover);
   if (!cut.size) return;
   const { W, px } = rectFn(hi);
   const bw = parseFloat(getComputedStyle(hi).getPropertyValue('--brk-w')) || 8;

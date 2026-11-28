@@ -363,11 +363,14 @@ function rerenderHi(sid) {
 // 클릭: 작은 메뉴(방향 · 라벨 · 삭제) / 마우스 올리기: 양 끝 단어 강조
 let lkSel = null;   // { sid, id } 메뉴가 열린 화살표
 let lkFresh = null; // 방금 만든 화살표 (그려지는 애니메이션 한 번)
+let brkHov = null, brkTimer = 0; // 끊어 읽기: 마우스를 오래 올린 단어 사이 { sid, after, el }
 function drawSent(sid, extra = {}) {
   const s = findSent(sid);
   const hi = $(`.sent[data-id="${sid}"] .hi`, main);
   if (!s || !hi) return;
-  applyBreakSpace(hi, s.breaks || []); // 빗금 자리를 먼저 벌려야 화살표·펜이 맞는 위치에
+  if (brkHov && !brkHov.el.isConnected) brkHov = null;
+  // 빗금 자리를 먼저 벌려야 화살표·펜이 맞는 위치에 (오래 올린 단어 사이도 벌림)
+  applyBreakSpace(hi, s.breaks || [], brkHov?.sid === s.id ? brkHov.after : null);
   drawLinks(hi, s.links || [], {
     selected: lkSel?.sid === s.id ? lkSel.id : null, fresh: lkFresh,
     phrases: s.phrases || [], marks: s.marks || [], phSel: phState?.sid === s.id ? phState.id : null, ...extra,
@@ -377,7 +380,30 @@ function drawSent(sid, extra = {}) {
   refreshSelBand(hi, s.id);     // 선택 띠는 펜 표시보다 아래 층이라 펜 표시 다음에
 }
 
-// 끊어 읽기: 단어 사이를 누르면 / ↔ 없음. 마우스를 올려도 단어는 안 움직임 (흐린 빗금만)
+// 끊어 읽기: 단어 사이를 누르면 / ↔ 없음.
+// 마우스를 올리면 흐린 빗금만, 0.35초 머무르면 그 자리를 벌림 (훑고 지나갈 때 단어가 떨리지 않게)
+main.addEventListener('mouseover', (e) => {
+  // 문장에 들어올 때 위치를 다시 잼 (글꼴이 늦게 로딩돼 단어 폭이 바뀐 경우 등)
+  const hi = e.target.closest?.('.sent .hi');
+  if (hi && !hi.contains(e.relatedTarget)) drawSent(Number(hi.closest('.sent').dataset.id));
+  const g = e.target.closest?.('.sent .hi .gap');
+  if (!g || brkHov?.el === g) return;
+  clearTimeout(brkTimer);
+  brkTimer = setTimeout(() => {
+    if (!g.isConnected || !g.matches(':hover')) return;
+    brkHov = { sid: Number(g.closest('.sent').dataset.id), after: Number(g.dataset.after), el: g };
+    drawSent(brkHov.sid);
+  }, 350);
+});
+main.addEventListener('mouseout', (e) => {
+  const g = e.target.closest?.('.sent .hi .gap');
+  if (!g) return;
+  clearTimeout(brkTimer);
+  if (brkHov?.el !== g) return;
+  const sid = brkHov.sid;
+  brkHov = null;
+  drawSent(sid);
+});
 main.addEventListener('click', async (e) => {
   const g = e.target.closest?.('.sent .hi .gap');
   if (!g) return;
@@ -394,6 +420,9 @@ main.addEventListener('click', async (e) => {
   drawSent(sid);
 });
 function drawAllLinks() { for (const s of state.day?.sentences || []) drawSent(s.id); }
+// 글꼴이 늦게 로딩되면 단어 폭이 바뀌어도 .hi 크기는 그대로일 수 있어 따로 다시 그림
+document.fonts?.addEventListener('loadingdone', () => drawAllLinks());
+document.fonts?.ready.then(() => drawAllLinks());
 
 // 창 크기·글꼴 로딩으로 줄바꿈이 바뀌면 다시 그림
 const hiRO = new ResizeObserver((ents) => {

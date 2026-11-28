@@ -1,4 +1,4 @@
-import { wordsOf, parsePaste, renderHindi, esc, fmtDate, weekday, todayStr, noteToHTML, noteToPlain, tagList } from './shared.js';
+import { wordsOf, parsePaste, renderHindi, esc, fmtDate, weekday, todayStr, noteToHTML, noteToPlain, tagList, remapNoteChips } from './shared.js';
 import { renderRoman, romanizeWord } from './roman.js';
 import { initMemo, serializeNote, refreshEmpty, reapplySelection, clearSelection, refreshSelBand } from './memo.js';
 import { drawLinks, linkWords } from './links.js';
@@ -15,8 +15,6 @@ let phState = null; // 열려 있는 구 뜻 팝업 { sid, id, gloss, note }
 
 // ───────────────────────── api
 async function api(method, url, body) {
-  // 아직 안 보낸 메모가 있으면 먼저 보냄 → 이 요청(문장 이동·다른 날 열기 등)이 옛 메모를 돌려받지 않게
-  flushNotes();
   let r;
   const file = body instanceof Blob || body instanceof ArrayBuffer; // 파일 그대로 보내기 (불러오기)
   const json = body && !file ? JSON.stringify(body) : null;
@@ -25,7 +23,7 @@ async function api(method, url, body) {
       method,
       headers: body ? { 'content-type': file ? 'application/octet-stream' : 'application/json' } : {},
       body: body ? (file ? body : json) : undefined,
-      keepalive: !!json && json.length < 60000, // 창을 닫는 순간 보낸 저장도 끝까지 가게
+      keepalive: !!json && new TextEncoder().encode(json).length < 60000, // 한글도 바이트 단위로 계산
     });
   } catch (e) {
     $('#offline').hidden = false;
@@ -34,7 +32,7 @@ async function api(method, url, body) {
   $('#offline').hidden = true;
   if (!r.ok) {
     const msg = await r.text();
-    toast(msg || '오류가 났어요');
+    toast(esc(msg || '오류가 났어요'));
     throw new Error(msg);
   }
   return r.json();
@@ -67,18 +65,30 @@ function parseRoute() {
   const h = location.hash.slice(1);
   if (h.startsWith('/search')) return { name: 'search', q: new URLSearchParams(h.split('?')[1] || '').get('q') || '' };
   if (h.startsWith('/vocab')) return { name: 'vocab' };
+  if (h === '/saved') return { name: 'saved' };
   if (h.startsWith('/help')) return { name: 'help' };
   // focus=문장-단어 (단어 팝업) 또는 문장-시작-끝 (구 뜻 팝업)
-  const m = h.match(/^\/day\/(\d{4}-\d{2}-\d{2})(?:\?focus=(\d+)-(\d+)(?:-(\d+))?)?/);
-  return { name: 'day', date: m ? m[1] : todayStr(), focus: m?.[2] ? { sid: Number(m[2]), idx: Number(m[3]), b: m[4] != null ? Number(m[4]) : null } : null };
+  const m = h.match(/^\/day\/(\d{4}-\d{2}-\d{2})(?:\?(?:focus=(\d+)-(\d+)(?:-(\d+))?|sent=(\d+)))?/);
+  return { name: 'day', date: m ? m[1] : todayStr(), focus: m?.[2] ? { sid: Number(m[2]), idx: Number(m[3]), b: m[4] != null ? Number(m[4]) : null } : null, sent: m?.[5] };
 }
 
 // 화면 이동 순번: 느린 응답이 나중에 도착해도 이미 다른 화면으로 넘어갔으면 그리지 않음
 let navSeq = 0;
 const stale = (my) => my !== navSeq;
+const dayViewCurrent = (my, date) => {
+  const route = parseRoute();
+  return !stale(my) && route.name === 'day' && route.date === date;
+};
+
+function refreshCurrentDay(day, my) {
+  if (!dayViewCurrent(my, day.date)) return;
+  state.day = day;
+  renderDay();
+}
 
 async function go() {
   const my = ++navSeq;
+  const saving = retryNotes();
   closePop();
   closePhrase();
   clearSelection();
@@ -90,11 +100,23 @@ async function go() {
     await renderSearch(state.route.q, my);
   } else if (state.route.name === 'vocab') {
     await renderVocab(my);
+  } else if (state.route.name === 'saved') {
+    main.scrollTop = 0;
+    await renderSaved(my);
   } else {
     // 미래 날짜는 열 수 없음 (미리 채워 넣기 금지) → 오늘로
     if (state.route.date > todayStr()) { location.replace(`#/day/${todayStr()}`); return; }
-    if (!(await openDay(state.route.date, my))) return;
+    const date = state.route.date;
+    await saving;
+    if (!dayViewCurrent(my, date) || !(await openDay(date, my))) return;
     if (state.route.focus) focusWord(state.route.focus);
+    if (state.route.sent) {
+      const el = $(`.sent[data-id="${state.route.sent}"]`, main);
+      if (el) {
+        el.scrollIntoView({ block: 'start' });
+        $('.bookmark', el)?.focus({ preventScroll: true });
+      }
+    }
   }
   renderSide();
 }
@@ -105,7 +127,10 @@ function focusWord({ sid, idx, b }) {
   if (!el) return;
   el.scrollIntoView({ block: 'center' });
   const p = b != null ? findSent(sid)?.phrases?.find((x) => x.a === idx && x.b === b) : null;
-  setTimeout(() => (p ? openPhrase(sid, p.id) : openPop(sid, idx, el)), 180);
+  const my = navSeq;
+  setTimeout(() => {
+    if (!stale(my) && el.isConnected) p ? openPhrase(sid, p.id) : openPop(sid, idx, el);
+  }, 180);
 }
 window.addEventListener('hashchange', go);
 
@@ -126,6 +151,7 @@ function renderSide() {
   $('#todayLabel').textContent = fmtDate(today, 'short');
   $('#goToday').classList.toggle('on', cur === today);
   $('#goVocab').classList.toggle('on', state.route.name === 'vocab');
+  $('#goSaved').classList.toggle('on', state.route.name === 'saved');
   $('#goHelp').classList.toggle('on', state.route.name === 'help');
   $('#vocabLabel').textContent = state.stats?.words || '';
 
@@ -188,6 +214,7 @@ $('#days').addEventListener('click', (e) => {
 });
 $('#goToday').addEventListener('click', () => (location.hash = `/day/${todayStr()}`));
 $('#goVocab').addEventListener('click', () => (location.hash = '/vocab'));
+$('#goSaved').addEventListener('click', () => (location.hash = '/saved'));
 $('#goHelp').addEventListener('click', () => (location.hash = '/help'));
 // 날짜 고르기: 오늘까지만 (앱을 켜 둔 채 날이 바뀔 수 있으니 열 때마다 다시 정함)
 const datePick = $('#datePick');
@@ -206,8 +233,16 @@ $('#foot').addEventListener('click', async (e) => {
   if (a.dataset.act === 'folder') api('POST', '/api/open-folder');
   // 백업: 파일 하나(DailyHindi-날짜.db)로 내려받기 → 다른 컴퓨터에서 "불러오기"
   if (a.dataset.act === 'backup') {
-    Object.assign(document.createElement('a'), { href: '/api/backup', download: `DailyHindi-${todayStr()}.db` }).click();
-    toast('백업 파일을 내려받았어요');
+    try {
+      await withSavedNotes(async () => {
+        const r = await fetch('/api/backup');
+        if (!r.ok) throw new Error('backup failed');
+        const url = URL.createObjectURL(await r.blob());
+        Object.assign(document.createElement('a'), { href: url, download: `DailyHindi-${todayStr()}.db` }).click();
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+      });
+      toast('백업 파일을 내려받았어요');
+    } catch { toast('백업을 완료하지 못했어요. 메모 저장 상태와 연결을 확인해 주세요.'); }
   }
   if (a.dataset.act === 'restore') pickRestore();
 });
@@ -251,8 +286,12 @@ function openRestoreModal(name, buf, inc, cur) {
     go.disabled = true;
     go.textContent = '불러오는 중…';
     try {
-      await api('POST', '/api/restore?apply=1', buf);
-      location.reload();
+      await withSavedNotes(async () => {
+        await api('POST', '/api/restore?apply=1', buf);
+        noteSavers.clear();
+        persistNoteDrafts();
+        location.reload();
+      });
     } catch { go.disabled = false; go.textContent = '불러오기'; }
   });
 }
@@ -297,6 +336,7 @@ function renderDay() {
       <div id="pastebox">${n ? ADD_ROW : pasteHTML(true)}</div>
     </div>`;
   $$('.note', main).forEach((n) => { refreshEmpty(n); markXref(n); });
+  updateNoteStatus();
   closeLinkMenu();
   $$('.sent .hi', main).forEach(watchHi);
   drawAllLinks();
@@ -308,10 +348,55 @@ function sentHTML(s, i) {
   <section class="sent" data-id="${s.id}">
     <div class="gut">
       <div class="num">${i + 1}</div>
+      ${bookmarkHTML(s.id, !!s.saved_at)}
       <button class="more" data-act="menu" title="문장 메뉴">⋯</button>
     </div>
     <div class="body">${sentBodyHTML(s)}</div>
   </section>`;
+}
+
+const STAR_ICON = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="m8 1.5 2 4.1 4.5.7-3.2 3.2.7 4.5L8 11.9 4 14l.7-4.5-3.2-3.2 4.5-.7z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>';
+
+function bookmarkHTML(id, saved) {
+  const title = saved ? '즐겨찾기 해제' : '즐겨찾기 추가';
+  return `<button type="button" class="bookmark" data-act="bookmark" data-sid="${id}" aria-pressed="${saved}" aria-label="문장 즐겨찾기" title="${title}">${STAR_ICON}</button>`;
+}
+
+async function renderSaved(my) {
+  const { items } = await api('GET', '/api/saved');
+  if (stale(my)) return;
+  main.innerHTML = `<div class="page">
+    <h1 class="title">즐겨찾기</h1>
+    ${items.length ? `<div class="meta">${items.length}문장</div>
+      ${items.map((s) => `<article class="saved-row">
+        <a href="#/day/${esc(s.date)}?sent=${s.id}">
+          <div class="saved-date">${fmtDate(s.date, 'full')} · ${s.pos}번</div>
+          <p class="hi" lang="hi">${esc(s.hi)}</p>
+          <p class="ko">${esc(s.ko)}</p>
+        </a>
+        ${bookmarkHTML(s.id, true)}
+      </article>`).join('')}` : '<div class="empty">문장 옆 별을 누르면 여기에 모여요.</div>'}
+  </div>`;
+}
+
+async function toggleBookmark(button) {
+  const id = button.dataset.sid;
+  const saved = button.getAttribute('aria-pressed') === 'false';
+  button.disabled = true;
+  try {
+    const { saved_at } = await api('PUT', `/api/sentences/${id}/saved`, { saved });
+    const s = findSent(id);
+    if (s) s.saved_at = saved_at;
+    if (state.route.name === 'saved') {
+      await renderSaved(navSeq);
+    } else {
+      const current = $(`.sent[data-id="${id}"] .bookmark`, main);
+      current?.setAttribute('aria-pressed', String(!!saved_at));
+      current?.setAttribute('title', saved_at ? '즐겨찾기 해제' : '즐겨찾기 추가');
+    }
+  } finally {
+    button.disabled = false;
+  }
 }
 
 // 문장 메뉴: 번호 아래 ⋯ (문장에 마우스를 올렸을 때만 흐리게 보임) → 클릭하면 작은 메뉴
@@ -345,7 +430,7 @@ function sentBodyHTML(s) {
     <p class="hi" lang="hi">${renderHindi(s.hi, s.words)}</p>
     <p class="rom">${renderRoman(s.hi, state.day?.pron)}</p>
     <p class="ko">${esc(s.ko)}</p>
-    <div class="note-wrap"><div class="note" contenteditable="true" spellcheck="false" data-ph="메모">${noteToHTML(s.note)}</div></div>`;
+    <div class="note-wrap"><div class="note" contenteditable="true" spellcheck="false" data-ph="메모">${noteToHTML(noteSavers.get(s.id)?.text ?? s.note)}</div></div>`;
 }
 
 function rerenderHi(sid) {
@@ -364,18 +449,50 @@ function rerenderHi(sid) {
 let lkSel = null;   // { sid, id } 메뉴가 열린 화살표
 let lkFresh = null; // 방금 만든 화살표 (그려지는 애니메이션 한 번)
 let brkHov = null, brkTimer = 0; // 끊어 읽기: 마우스를 오래 올린 단어 사이 { sid, after, el }
+const BREAK_MOTION_MS = 150;
+const breakMotions = new WeakMap();
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+
+function breakAmount(motion) {
+  const t = Math.min(1, (performance.now() - motion.start) / BREAK_MOTION_MS);
+  return motion.from + (motion.to - motion.from) * (1 - (1 - t) ** 3);
+}
+
+function animateBreak(sid, after, to) {
+  const hi = $(`.sent[data-id="${sid}"] .hi`, main);
+  const s = findSent(sid);
+  if (!s || !hi) return;
+  if (reduceMotion.matches || s.breaks?.some((b) => b.after === after)) {
+    drawSent(sid);
+    return;
+  }
+  const prev = breakMotions.get(hi);
+  if (prev) cancelAnimationFrame(prev.frame);
+  const motion = { after, to, from: prev?.after === after ? breakAmount(prev) : 1 - to, start: performance.now() };
+  breakMotions.set(hi, motion);
+  const tick = () => {
+    if (!hi.isConnected) return;
+    if (performance.now() - motion.start >= BREAK_MOTION_MS) breakMotions.delete(hi);
+    else motion.frame = requestAnimationFrame(tick);
+    drawSent(sid);
+  };
+  tick();
+}
+
 function drawSent(sid, extra = {}) {
   const s = findSent(sid);
   const hi = $(`.sent[data-id="${sid}"] .hi`, main);
   if (!s || !hi) return;
   if (brkHov && !brkHov.el.isConnected) brkHov = null;
   // 빗금 자리를 먼저 벌려야 화살표·펜이 맞는 위치에 (오래 올린 단어 사이도 벌림)
-  applyBreakSpace(hi, s.breaks || [], brkHov?.sid === s.id ? brkHov.after : null);
+  const motion = breakMotions.get(hi);
+  applyBreakSpace(hi, s.breaks || [], brkHov?.sid === s.id ? brkHov.after : null,
+    motion && { after: motion.after, amount: breakAmount(motion) });
   drawLinks(hi, s.links || [], {
     selected: lkSel?.sid === s.id ? lkSel.id : null, fresh: lkFresh,
     phrases: s.phrases || [], marks: s.marks || [], phSel: phState?.sid === s.id ? phState.id : null, ...extra,
   });
-  drawMarks(hi, s.marks || [], s.breaks || []); // 화살표가 줄 간격을 바꾼 뒤에 잼
+  drawMarks(hi, s.marks || []); // 화살표가 줄 간격을 바꾼 뒤에 잼
   drawGaps(hi, s.breaks || []);
   refreshSelBand(hi, s.id);     // 선택 띠는 펜 표시보다 아래 층이라 펜 표시 다음에
 }
@@ -391,10 +508,10 @@ const gapAt = (hi, x, y) => [...hi.querySelectorAll(':scope > .gap-layer > .gap:
 }) || null;
 function disarmBrk() {
   if (!brkHov) return;
-  const { sid, el } = brkHov;
+  const { sid, after, el } = brkHov;
   brkHov = null;
   el.classList.remove('armed');
-  drawSent(sid);
+  animateBreak(sid, after, 0);
 }
 main.addEventListener('mouseover', (e) => {
   // 문장에 들어올 때 위치를 다시 잼 (글꼴이 늦게 로딩돼 단어 폭이 바뀐 경우 등)
@@ -414,7 +531,7 @@ main.addEventListener('mousemove', (e) => {
     if (brkCand !== g || !g.isConnected) return;
     brkHov = { sid: Number(g.closest('.sent').dataset.id), after: Number(g.dataset.after), el: g };
     g.classList.add('armed');
-    drawSent(brkHov.sid);
+    animateBreak(brkHov.sid, brkHov.after, 1);
   }, BRK_WAIT);
 });
 main.addEventListener('mouseleave', () => { brkCand = null; clearTimeout(brkTimer); disarmBrk(); });
@@ -740,49 +857,151 @@ function bindPaste() {
     }, 150));
   }
   go.addEventListener('click', async () => {
-    state.day = await api('POST', `/api/day/${state.day.date}/import`, { text: ta.value });
-    renderDay();
-    loadDays();
-    toast('저장했어요');
+    const my = navSeq, date = state.day.date;
+    go.disabled = true;
+    try {
+      const day = await api('POST', `/api/day/${date}/import`, { text: ta.value });
+      refreshCurrentDay(day, my);
+      loadDays();
+      toast('저장했어요');
+    } catch { go.disabled = false; }
   });
   ta.focus();
 }
 
-// 메모 저장: 문장별로 따로 기다렸다가 저장 (여러 메모를 빠르게 오가도 안 섞이게)
-// 다른 날로 넘어가거나 화면이 다시 그려져도 마지막으로 친 내용은 저장됨 (메모 칸이 화면에서 빠져도 글은 남아 있음)
-const noteSavers = new Map(); // sid → { node, pending, run }
-function saveNote(sid, el) {
-  let sv = noteSavers.get(sid);
-  if (!sv) {
-    sv = { node: null, pending: false };
-    sv.run = debounce(async () => {
-      if (!sv.pending || !sv.node) return;
-      sv.pending = false;
-      const text = serializeNote(sv.node);
-      const s = findSent(sid);
-      if (s?.note === text) return;
-      if (s) s.note = text;
-      await api('PATCH', `/api/sentences/${sid}`, { note: text });
-      const st = $('#saving');
-      if (st) { st.textContent = '저장됨'; setTimeout(() => (st.textContent = ''), 1200); }
-    }, 500);
-    noteSavers.set(sid, sv);
+// 초안은 화면과 따로 보관하고, 같은 문장의 저장은 한 번에 하나씩 보냄.
+const NOTE_DRAFTS_KEY = 'dailyhindi-note-drafts';
+const noteSavers = new Map();
+try {
+  for (const [sid, base, text, attempts] of JSON.parse(sessionStorage.getItem(NOTE_DRAFTS_KEY) || '[]')) {
+    if (Number.isSafeInteger(sid) && typeof base === 'string' && typeof text === 'string') {
+      noteSavers.set(sid, { base, text, attempts: Array.isArray(attempts) ? attempts.filter((value) => typeof value === 'string') : [] });
+    }
   }
-  sv.node = el;
-  sv.pending = true;
-  sv.run();
+} catch {}
+let noteWritesPaused = false;
+let noteOperation = Promise.resolve();
+
+function persistNoteDrafts() {
+  try { sessionStorage.setItem(NOTE_DRAFTS_KEY, JSON.stringify([...noteSavers].map(([id, d]) => [id, d.base, d.text, d.attempts]))); }
+  catch {}
 }
-function flushNotes() {
-  for (const sv of noteSavers.values()) if (sv.pending) sv.run.flush();
+
+function updateNoteStatus() {
+  const el = $('#saving');
+  if (!el) return;
+  const drafts = [...noteSavers.values()];
+  el.textContent = drafts.some((d) => d.failed) ? '메모 저장 실패 · 초안 보관 중' : drafts.length ? '메모 저장 대기 중' : '';
+}
+
+function saveNote(sid, el) {
+  sid = Number(sid);
+  const sentence = findSent(sid);
+  if (!sentence) return;
+  const draft = noteSavers.get(sid) || { base: sentence.note, attempts: [] };
+  draft.text = serializeNote(el);
+  draft.failed = false;
+  noteSavers.set(sid, draft);
+  persistNoteDrafts();
+  updateNoteStatus();
+  clearTimeout(draft.timer);
+  draft.timer = setTimeout(() => {
+    if (!noteWritesPaused) drainNote(sid, draft).catch(() => {});
+  }, 500);
+}
+
+function drainNote(sid, draft) {
+  clearTimeout(draft.timer);
+  if (draft.request) return draft.request;
+  draft.request = Promise.resolve().then(async () => {
+    draft.failed = false;
+    while (draft.text !== draft.base || draft.attempts.length) {
+      const text = draft.text, previousAttempts = draft.attempts;
+      // 응답이 끊겼어도 서버에 반영됐을 수 있으므로 가능한 직전 값들을 함께 확인.
+      draft.attempts = [...new Set([...previousAttempts, text])];
+      persistNoteDrafts();
+      await api('PATCH', `/api/sentences/${sid}`, { note: text, noteBefore: draft.base, previousAttempts });
+      draft.base = text;
+      draft.attempts = [];
+      const sentence = findSent(sid);
+      if (sentence) sentence.note = text;
+      persistNoteDrafts();
+    }
+    noteSavers.delete(sid);
+  }).catch((error) => {
+    draft.failed = true;
+    throw error;
+  }).finally(() => {
+    draft.request = null;
+    persistNoteDrafts();
+    updateNoteStatus();
+  });
+  return draft.request;
+}
+
+async function flushNotes() {
+  // 새 입력이 들어와도 기존 요청이 모두 끝난 다음에 본문 수정이나 복원을 실행.
+  while (noteSavers.size) {
+    const results = await Promise.allSettled([...noteSavers].map(([id, draft]) => drainNote(id, draft)));
+    const failure = results.find((r) => r.status === 'rejected');
+    if (failure) throw failure.reason;
+  }
+}
+
+function retryNotes() {
+  if (!noteWritesPaused) return flushNotes().catch(() => {});
+}
+
+function withSavedNotes(task) {
+  const run = noteOperation.then(async () => {
+    noteWritesPaused = true;
+    let flushed = false;
+    try {
+      await flushNotes();
+      flushed = true;
+      return await task();
+    } finally {
+      noteWritesPaused = false;
+      if (flushed) retryNotes();
+    }
+  });
+  noteOperation = run.catch(() => {});
+  return run;
+}
+
+function applyNoteRemap(remap, deleted = false) {
+  if (!remap) return;
+  const indices = new Map(remap.indices);
+  const notes = new Map(remap.notes.map(({ id, note }) => [id, note]));
+  if (deleted) noteSavers.delete(remap.sid);
+  for (const [id, draft] of noteSavers) {
+    if (draft.base === notes.get(id)) continue; // 편집 뒤에 다시 연 화면은 이미 바뀐 위치를 씀
+    draft.base = remapNoteChips(draft.base, remap.sid, indices);
+    draft.text = remapNoteChips(draft.text, remap.sid, indices);
+  }
+  for (const [id, note] of notes) {
+    const sentence = findSent(id);
+    if (sentence) sentence.note = note;
+  }
+  for (const el of $$('.sent .note', main)) {
+    const id = Number(el.closest('.sent').dataset.id);
+    const mapped = noteSavers.get(id)?.text ?? notes.get(id);
+    if (mapped === undefined || mapped === serializeNote(el)) continue;
+    el.innerHTML = noteToHTML(mapped);
+    refreshEmpty(el);
+    markXref(el);
+  }
+  persistNoteDrafts();
 }
 // 창을 닫거나 숨길 때: 기다리던 저장을 바로 보냄
 // 구 뜻 팝업은 닫을 때처럼 저장 (뜻·메모가 비었으면 구도 지움 → 빈 괄호가 남지 않게)
 const flushAll = () => {
-  flushNotes(); saveWordSoon.flush(); saveRomSoon.flush();
+  retryNotes(); saveWordSoon.flush(); saveRomSoon.flush();
   if (phState) { savePhraseSoon.cancel(); savePhrase({ ...phState }, false); }
 };
 addEventListener('pagehide', flushAll);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushAll(); });
+addEventListener('online', retryNotes);
 
 initMemo({
   root: main, scroller: main,
@@ -811,16 +1030,16 @@ main.addEventListener('dblclick', (e) => {
 
 main.addEventListener('click', async (e) => {
   const sentEl = e.target.closest('.sent');
-  const res = e.target.closest('.res');
-  if (res) { location.hash = `/day/${res.dataset.date}`; return; }
 
   const b = e.target.closest('[data-act]');
   if (!b) return;
   const act = b.dataset.act;
   const sid = sentEl?.dataset.id;
   const d = state.day;
+  const my = navSeq;
 
   if (act === 'pdf') return openPdfModal();
+  if (act === 'bookmark') { await toggleBookmark(b).catch(() => {}); return; }
   if (act === 'scode') { closeSentMenu(); return openCodeModal(Number(sid)); }
   if (act === 'rom') {
     const on = !romOn();
@@ -841,16 +1060,23 @@ main.addEventListener('click', async (e) => {
   if (act === 'menu') { toggleSentMenu(sentEl); return; }
   if (['up', 'down', 'edit', 'del'].includes(act)) closeSentMenu();
   if (act === 'up' || act === 'down') {
-    state.day = await api('POST', `/api/sentences/${sid}/move`, { dir: act === 'up' ? -1 : 1 });
-    renderDay();
+    try {
+      const day = await api('POST', `/api/sentences/${sid}/move`, { dir: act === 'up' ? -1 : 1 });
+      refreshCurrentDay(day, my);
+    } catch {}
     return;
   }
   if (act === 'del') {
     const s = findSent(sid);
     if (!confirm(`이 문장을 삭제할까요?\n\n${s.hi}\n\n(단어 표시와 메모도 함께 지워져요)`)) return;
-    state.day = await api('DELETE', `/api/sentences/${sid}`);
-    renderDay();
-    loadDays();
+    try {
+      await withSavedNotes(async () => {
+        const day = await api('DELETE', `/api/sentences/${sid}`);
+        applyNoteRemap(day.noteRemap, true);
+        refreshCurrentDay(day, my);
+        loadDays();
+      });
+    } catch {}
     return;
   }
   if (act === 'edit') {
@@ -873,22 +1099,26 @@ main.addEventListener('click', async (e) => {
     return;
   }
   if (act === 'editsave') {
-    const fresh = await api('PATCH', `/api/sentences/${sid}`, { hi: $('.ed-hi', sentEl).value.trim(), ko: $('.ed-ko', sentEl).value.trim() });
-    Object.assign(findSent(sid), fresh);
-    $('.body', sentEl).innerHTML = sentBodyHTML(findSent(sid));
-    $$('.note', sentEl).forEach((n) => { refreshEmpty(n); markXref(n); });
-    watchHi($('.hi', sentEl));
-    drawSent(sid);
+    const input = $('.ed-hi', sentEl);
+    const fields = { hi: input.value.trim(), ko: $('.ed-ko', sentEl).value.trim() };
+    b.disabled = true;
+    try {
+      await withSavedNotes(async () => {
+        const { noteRemap, ...fresh } = await api('PATCH', `/api/sentences/${sid}`, fields);
+        applyNoteRemap(noteRemap);
+        const sentence = findSent(sid);
+        if (sentence) Object.assign(sentence, fresh);
+        if (!sentence || !dayViewCurrent(my, d.date) || !input.isConnected) return;
+        $('.body', sentEl).innerHTML = sentBodyHTML(sentence);
+        $$('.note', sentEl).forEach((n) => { refreshEmpty(n); markXref(n); });
+        watchHi($('.hi', sentEl));
+        drawSent(sid);
+      });
+    } catch { b.disabled = false; }
   }
 });
 
 // ───────────────────────── word popover
-// 전에 쓴 태그 (많이 쓴 순). 새 태그를 저장하면 다음에 다시 불러옴
-let knownTags = [];
-async function loadTags() {
-  if (knownTags.length) return;
-  try { knownTags = (await api('GET', '/api/tags')).tags.map((t) => t.tag); } catch {}
-}
 let popState = null;
 
 async function openPop(sid, idx, el) {
@@ -914,9 +1144,8 @@ async function openPop(sid, idx, el) {
     </div>
     <div class="lbl"><span>뜻</span></div>
     <input class="in" id="popGloss" value="${esc(popState.gloss)}" />
-    <div class="lbl"><span>태그</span></div>
-    <input class="in" id="popTags" value="${esc(popState.tags)}" spellcheck="false" />
-    <div class="tagsugg" id="popTagSugg"></div>
+    <label class="lbl" for="popTags">태그</label>
+    <input class="in" id="popTags" value="${esc(popState.tags)}" spellcheck="false" autocomplete="off" />
     <div class="lbl"><span>발음</span><kbd id="romState">${romNow === romAuto ? '자동' : '수정됨'}</kbd></div>
     <input class="in" id="popRom" value="${esc(romNow)}" spellcheck="false" />
     <div class="lbl"><span>메모</span></div>
@@ -928,33 +1157,18 @@ async function openPop(sid, idx, el) {
   placePop(el);
 
   $('#popGloss').addEventListener('input', (e) => { popState.gloss = e.target.value; saveWordSoon(); });
-  // 태그: 쉼표로 여러 개. 아래 칩은 전에 쓴 태그 (누르면 넣기 / 빼기)
-  const tagsIn = $('#popTags');
-  const drawTagSugg = () => {
-    const now = tagList(popState.tags);
-    $('#popTagSugg').innerHTML = knownTags.slice(0, 12)
-      .map((t) => `<button class="${now.includes(t) ? 'on' : ''}" data-tag="${esc(t)}">${esc(t)}</button>`).join('');
-  };
-  tagsIn.addEventListener('input', () => { popState.tags = tagsIn.value; drawTagSugg(); saveWordSoon(); });
-  $('#popTagSugg').addEventListener('mousedown', (e) => e.preventDefault());
-  $('#popTagSugg').addEventListener('click', (e) => {
-    const b = e.target.closest('[data-tag]');
-    if (!b) return;
-    const now = tagList(popState.tags), t = b.dataset.tag;
-    popState.tags = (now.includes(t) ? now.filter((x) => x !== t) : [...now, t]).join(', ');
-    tagsIn.value = popState.tags;
-    drawTagSugg();
-    saveWordSoon.flush();
-  });
-  drawTagSugg();
-  loadTags().then(() => { if (popState?.sid === sid && popState.idx === idx) { drawTagSugg(); placePop(el); } });
+  $('#popTags').addEventListener('input', (e) => { popState.tags = e.target.value; saveWordSoon(); });
   const note = $('#popNote');
   const grow = () => { note.style.height = 'auto'; note.style.height = Math.min(note.scrollHeight + 2, 260) + 'px'; };
   grow();
   note.addEventListener('input', (e) => { popState.note = e.target.value; grow(); saveWordSoon(); });
   $('#popRom').addEventListener('input', (e) => { popState.rom = e.target.value; saveRomSoon(); });
   for (const id of ['#popGloss', '#popTags', '#popRom'])
-    $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); closePop(); } });
+    $(id).addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      closePop();
+    });
   $('#popClear').addEventListener('click', () => {
     Object.assign(popState, { gender: null, gloss: '', note: '', tags: '' });
     saveWordSoon.flush();
@@ -968,16 +1182,14 @@ async function openPop(sid, idx, el) {
   $('#popSugg').innerHTML =
     `<div class="lbl" style="margin:0"><span>이전에 표시한 기록</span></div>` +
     items.map((it, i) => ({ it, i }))
-      .filter(({ it }) => { const k = `${it.gender}|${it.gloss}|${it.tags}`; if (seen.has(k)) return false; seen.add(k); return true; })
-      .map(({ it, i }) => `<button data-i="${i}">${it.gender ? `<span class="g g-${it.gender}">${it.gender}</span>` : ''}${esc(it.gloss || '(뜻 없음)')}${tagList(it.tags).map((t) => `<i class="tg">${esc(t)}</i>`).join('')}<span class="when">${fmtDate(it.date, 'short')} · 적용</span></button>`)
+      .filter(({ it }) => { const k = `${it.gender}|${it.gloss}`; if (seen.has(k)) return false; seen.add(k); return true; })
+      .map(({ it, i }) => `<button data-i="${i}">${it.gender ? `<span class="g g-${it.gender}">${it.gender}</span>` : ''}${esc(it.gloss || '(뜻 없음)')}<span class="when">${fmtDate(it.date, 'short')} · 적용</span></button>`)
       .join('');
   $$('#popSugg button').forEach((b) => b.addEventListener('click', () => {
     const it = items[Number(b.dataset.i)];
     popState.gender = it.gender;
     popState.gloss = it.gloss || popState.gloss;
-    if (it.tags) popState.tags = tagList(it.tags).join(', ');
     $('#popGloss').value = popState.gloss;
-    $('#popTags').value = popState.tags;
     syncSeg();
     saveWordSoon.flush();
   }));
@@ -1018,7 +1230,6 @@ const saveWordSoon = debounce(async () => {
   const r = await api('PUT', `/api/sentences/${p.sid}/words/${p.idx}`, { gender: p.gender, gloss: p.gloss, note: p.note, tags: tagList(p.tags) });
   const s = findSent(p.sid);
   if (s) { s.words = r.words; rerenderHi(p.sid); }
-  if (tagList(p.tags).some((t) => !knownTags.includes(t))) knownTags = [];
   loadDays();
 }, 450);
 
@@ -1049,6 +1260,7 @@ document.addEventListener('mousedown', (e) => {
   if (!pop.hidden && !pop.contains(e.target) && !e.target.closest('.w')) closePop();
 });
 document.addEventListener('keydown', (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
   if (e.key === 'Escape') { closePop(); closeModal(); return; }
   if (!popState) return;
   const typing = /INPUT|TEXTAREA/.test(document.activeElement?.tagName) || document.activeElement?.isContentEditable;
@@ -1176,11 +1388,16 @@ main.addEventListener('mouseover', (e) => {
 async function renderSearch(q, my) {
   const { items } = await api('GET', `/api/search?q=${encodeURIComponent(q)}`);
   if (stale(my)) return;
-  const hl = (t) => {
-    const e = esc(t);
-    if (!q) return e;
-    const qq = esc(q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return e.replace(new RegExp(qq, 'gi'), (m) => `<mark>${m}</mark>`);
+  const query = q.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = query ? new RegExp(`(${query})`, 'gi') : null;
+  const hl = (text) => pattern
+    ? String(text ?? '').split(pattern).map((part, i) => i % 2 ? `<mark>${esc(part)}</mark>` : esc(part)).join('')
+    : esc(text);
+  const excerpt = (text) => {
+    const at = text.search(pattern);
+    const from = Math.max(0, at - 24);
+    const to = Math.min(text.length, Math.max(from + 100, at + q.length));
+    return (from ? '…' : '') + hl(text.slice(from, to)) + (to < text.length ? '…' : '');
   };
   main.innerHTML = `
     <div class="page">
@@ -1188,12 +1405,14 @@ async function renderSearch(q, my) {
       <h1 class="title">“${esc(q)}”</h1>
       <div class="meta"><span>${items.length}개 문장</span></div>
       ${items.length ? items.map((s) => `
-        <div class="res" data-date="${s.date}">
+        <a class="res" href="#/day/${esc(s.date)}?sent=${s.id}">
           <div class="d">${fmtDate(s.date, 'full')} · ${s.pos}번</div>
           <p class="hi" lang="hi">${hl(s.hi)}</p>
           <p class="ko">${hl(s.ko)}</p>
           ${s.note ? `<p class="ko" style="font-size:13.5px">📝 ${hl(noteToPlain(s.note))}</p>` : ''}
-        </div>`).join('') : '<div class="empty">일치하는 문장이 없어요</div>'}
+          ${s.matches?.length ? `<p class="res-matches">${s.matches.map(({ label, text }) =>
+            `<span><b>${esc(label)}</b> ${excerpt(text)}</span>`).join('')}</p>` : ''}
+        </a>`).join('') : '<div class="empty">일치하는 문장이 없어요</div>'}
     </div>`;
 }
 
@@ -1222,7 +1441,7 @@ function codeRefHTML() {
       [hc('ul') + ' ' + hc('strike'), `밑줄 · 취소선. ${hc('ul पसंद..है')}`],
       [hc('circle'), `동그라미 (이어진 단어). ${hc('circle "सुबह की चाय"')}`],
       [hc('link'), `화살표. 방향 <code>-&gt;</code> <code>&lt;-</code> <code>&lt;-&gt;</code> <code>--</code>. ${hc('link मुझे -> पसंद label="주어"')}`],
-      [hc('memo'), `문장 메모. 한 줄은 ${hc('memo "…"')}, 여러 줄은 <code>memo """</code> 와 <code>"""</code> 사이`],
+      [hc('memo'), `문장 메모. 한 줄은 ${hc('memo "…"')}, 여러 줄은 <code>memo """</code> 와 <code>"""</code> 사이. 글씨: <code>**굵게**</code> <code>*기울임*</code> <code>__밑줄__</code> <code>==형광펜==</code>`],
       [hc('cut'), `끊어 읽기. 문장(또는 일부)에 <code>/</code> 를 끼워 씀. ${hc('cut "मुझे सुबह की चाय / बहुत पसंद है"')}`],
       [hc('pron'), `로마자 발음 고치기 (그 단어가 나오는 모든 문장). ${hc('pron चाय chaay')}`],
     ])}
@@ -1286,7 +1505,7 @@ function renderHelp() {
         ['더블클릭', '단어 팝업 열기'],
         [`${k('M')} ${k('F')} ${k('0')}`, '팝업에서 남성 / 여성 / 없음'],
         [k('Enter') + ' · ' + k('Esc'), '팝업 닫기 (입력 내용은 자동 저장)'],
-        ['태그', '뜻이 아닌 짧은 꼬리표 (사격, 여격, 과거분사 등). 쉼표로 여러 개. 아래 칩은 전에 쓴 태그 — 누르면 넣기 / 빼기. 단어 뜻 옆에 작게 표시'],
+        ['태그', '뜻이 아닌 짧은 꼬리표 (사격, 여격, 과거분사 등). 쉼표로 여러 개 적을 수 있고, 단어 뜻 옆에 작게 표시'],
         ['메모', '원형·변화형·용법 등 자유롭게. 단어장 검색에도 걸림'],
         ['발음', '로마자는 자동 변환. 틀리면 팝업의 발음 칸에서 고치면 그 단어가 나오는 모든 문장에 적용. 지우면 자동으로 돌아감'],
         ['로마자 버튼', '날짜 제목 아래 "로마자"로 보이기 / 숨기기'],
@@ -1318,6 +1537,11 @@ function renderHelp() {
         ['여러 단어', '이어진 단어는 한 칩으로, 떨어진 단어는 <span lang="hi" style="font-family:var(--hi)">अगर … तो</span> 처럼 … 로 이어짐'],
         [k('Esc'), '끌던 중 취소'],
       ])}
+      ${sec('메모 글씨', [
+        [k('Ctrl+B') + ' · ' + k('Ctrl+I') + ' · ' + k('Ctrl+U'), '굵게 · 기울임 · 밑줄'],
+        [k('Ctrl+Shift+H'), '형광펜 (형광펜 안에서 다시 누르면 풂)'],
+        ['기호로 쓰기', '<code>**굵게**</code> <code>*기울임*</code> <code>__밑줄__</code> <code>==형광펜==</code>'],
+      ])}
       ${sec('메모 속 칩', [
         ['클릭', '칩 앞(왼쪽 절반) 또는 뒤(오른쪽 절반)에 커서'],
         ['끌기', '메모 안에서 위치 이동, 다른 문장 메모로도 이동'],
@@ -1340,6 +1564,7 @@ function renderHelp() {
       ${sec('그 밖에', [
         ['PDF 만들기', '날짜 페이지 오른쪽 위. 구성·배치·줄 수·줄 모양을 고르면 오른쪽에 미리보기'],
         ['단어장', '표시한 단어와 구 모음. 태그로 골라 보기. 펼치면 예문, 예문 클릭하면 그 단어로 이동. 등장 = 그 단어가 나온 문장 수'],
+        ['즐겨찾기', '문장 옆 별을 누르면 사이드바의 즐겨찾기에 모여요. 목록에서 문장을 누르면 그 문장으로 이동해요.'],
         ['백업', '사이드바 아래 "백업" → 다운로드 폴더에 <code>DailyHindi-날짜.db</code> 파일 하나'],
         ['다른 컴퓨터로 옮기기', '거기서 "불러오기" → 그 파일 선택. 원래 있던 데이터는 <code>data/backups</code>에 보관됨'],
       ])}`,
@@ -1497,8 +1722,10 @@ const DEFAULT_OPTS = { mode: 'both', ann: '1', rom: '1', notes: '1', links: '1',
 const loadOpts = () => { try { return { ...DEFAULT_OPTS, ...JSON.parse(localStorage.getItem('pdf-opts') || '{}') }; } catch { return { ...DEFAULT_OPTS }; } };
 const saveOpts = (o) => { try { localStorage.setItem('pdf-opts', JSON.stringify(o)); } catch {} };
 
-function openPdfModal() {
-  flushNotes(); // 방금 친 메모까지 PDF에 들어가게
+async function openPdfModal() {
+  const my = navSeq, day = state.day;
+  try { await withSavedNotes(() => {}); } catch { return; }
+  if (!dayViewCurrent(my, day.date)) return;
   closePop();
   const o = loadOpts();
   const chips = (key, list) => `<div class="chips">${list.map(([v, l]) => `<button class="chip ${o[key] === v ? 'on' : ''}" data-k="${key}" data-v="${v}">${l}</button>`).join('')}</div>`;
@@ -1508,7 +1735,7 @@ function openPdfModal() {
     <div class="modal">
       <div class="mopts">
         <h2>PDF 만들기</h2>
-        <p class="sub">${fmtDate(state.day.date, 'full')} · ${state.day.sentences.length}문장</p>
+        <p class="sub">${fmtDate(day.date, 'full')} · ${day.sentences.length}문장</p>
         <div class="opt"><div class="lbl">구성</div>
           ${chips('mode', [['both', '힌디어 + 한국어'], ['hi', '힌디어만 (해석 연습)'], ['ko', '한국어만 (작문 연습)']])}
           <div class="sub" style="margin-top:6px;font-size:12px">연습 모드에서는 숨긴 쪽이 마지막 장에 정답으로 들어가요.</div>
@@ -1544,7 +1771,7 @@ function openPdfModal() {
 
   const frame = $('#prevFrame', wrap);
   const refresh = () => {
-    const qs = new URLSearchParams({ ...o, date: state.day.date, preview: '1' });
+    const qs = new URLSearchParams({ ...o, date: day.date, preview: '1' });
     frame.src = `/print.html?${qs}`;
     $('#linesOpt', wrap).style.display = o.layout === 'flow' ? '' : 'none';
     saveOpts(o);
@@ -1563,15 +1790,19 @@ function openPdfModal() {
     const b = e.target.closest('[data-act]');
     if (!b) return;
     if (b.dataset.act === 'close') closeModal();
-    if (b.dataset.act === 'print') frame.contentWindow.print();
+    if (b.dataset.act === 'print') {
+      if (frame.contentDocument?.body?.dataset.ready === '1') frame.contentWindow.print();
+      else toast('인쇄할 미리보기가 아직 준비되지 않았어요.');
+    }
     if (b.dataset.act === 'folder') api('POST', '/api/open-folder');
     if (b.dataset.act === 'save') {
       b.disabled = true;
       b.textContent = '만드는 중…';
       try {
-        const r = await api('POST', `/api/pdf/${state.day.date}`, { opts: o });
+        const options = { ...o };
+        const r = await withSavedNotes(() => api('POST', `/api/pdf/${day.date}`, { opts: options }));
         toast(`저장했어요 · <span style="opacity:.7">${esc(r.file)}</span>`, 4000);
-      } finally {
+      } catch {} finally {
         b.disabled = false;
         b.textContent = 'PDF 저장하고 열기';
       }
@@ -1601,13 +1832,16 @@ function closeModal() {
 let undoCode = null;
 const AI_ICON = `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M6.5 1.8l1.1 3.1 3.1 1.1-3.1 1.1-1.1 3.1-1.1-3.1-3.1-1.1 3.1-1.1zM12 9.2l.6 1.7 1.7.6-1.7.6-.6 1.7-.6-1.7-1.7-.6 1.7-.6z" fill="currentColor"/></svg>`;
 
-function openCodeModal(sid) {
-  flushNotes(); // 방금 친 메모까지 코드에 들어가게
+async function openCodeModal(sid) {
+  const my = navSeq, date = state.day.date;
+  try { await withSavedNotes(() => {}); } catch { return; }
+  if (!dayViewCurrent(my, date)) return;
   closePop();
   closePhrase();
   hidePenBar();
   const d = state.day;
   const sents = d.sentences;
+  const source = sents.map((s) => [s.id, s.hi]);
   const no = sid != null ? sents.findIndex((s) => s.id === sid) + 1 : 0;
   const initial = toCode(sents, sid);
   const wrap = document.createElement('div');
@@ -1633,10 +1867,10 @@ function openCodeModal(sid) {
   const ta = $('.cm-code', wrap), prev = $('.cm-prev', wrap), go = $('[data-act="apply"]', wrap);
   ta.value = initial;
 
-  let plan = [];
+  let applying = false;
   const check = () => {
     const r = parseCode(ta.value, sents, { sid });
-    plan = r.errors.length ? [] : planApply(sents, r.blocks, d.pron);
+    const plan = r.errors.length ? [] : planApply(sents, r.blocks, d.pron);
     // 바뀌는 문장만: 개수가 같으면 "수정", 다르면 "4 → 5" (줄면 빨강)
     const row = (p) => {
       const s = sents[p.no - 1];
@@ -1650,7 +1884,7 @@ function openCodeModal(sid) {
       r.errors.map((e) => `<div class="cm-err">${e.line}번째 줄 · ${esc(e.msg)}</div>`).join('') +
       r.warnings.map((e) => `<div class="cm-warn">${e.line}번째 줄 · ${esc(e.msg)}</div>`).join('') +
       plan.filter((p) => p.changed).map(row).join('');
-    go.disabled = !!r.errors.length || !plan.some((p) => p.changed);
+    go.disabled = applying || !!r.errors.length || !plan.some((p) => p.changed);
   };
   const checkSoon = debounce(check, 200);
   ta.addEventListener('input', checkSoon);
@@ -1684,18 +1918,20 @@ function openCodeModal(sid) {
       checkSoon.cancel();
       check();
       if (go.disabled) return;
-      const touched = plan.filter((p) => p.changed).map((p) => p.sid);
-      // 되돌리기: 적용 전 표시를 코드로 남겨 둠
-      const before = touched.map((id) => toCode(sents, id)).join('\n\n');
+      const code = ta.value;
+      applying = true;
       go.disabled = true;
       try {
-        state.day = await api('POST', `/api/day/${d.date}/code`, { code: ta.value, sid });
-      } catch { go.disabled = false; return; }
-      undoCode = { date: d.date, code: before };
-      wrap.remove();
-      renderDay();
-      loadDays();
-      toast(`적용했어요 <a data-undo>되돌리기</a>`, 8000);
+        const { undoToken, ...day } = await withSavedNotes(() => api('POST', `/api/day/${d.date}/code`, { code, sid, source }));
+        undoCode = { date: d.date, token: undoToken };
+        wrap.remove();
+        refreshCurrentDay(day, my);
+        loadDays();
+        toast(`적용했어요 <a data-undo>되돌리기</a>`, 8000);
+      } catch {
+        applying = false;
+        check();
+      }
     }
   });
   check();
@@ -1708,14 +1944,21 @@ $('#toast').addEventListener('click', async (e) => {
   const u = undoCode;
   undoCode = null;
   $('#toast').hidden = true;
-  const day = await api('POST', `/api/day/${u.date}/code`, { code: u.code });
-  if (state.day?.date === u.date) { state.day = day; renderDay(); }
-  loadDays();
-  toast('되돌렸어요');
+  const my = navSeq;
+  try {
+    const day = await withSavedNotes(() => api('POST', `/api/day/${u.date}/code/undo`, { token: u.token }));
+    refreshCurrentDay(day, my);
+    loadDays();
+    toast('되돌렸어요');
+  } catch {}
 });
 
 
 // ───────────────────────── boot
-setInterval(() => fetch('/api/ping').then(() => ($('#offline').hidden = true)).catch(() => ($('#offline').hidden = false)), 60 * 1000);
+setInterval(() => fetch('/api/ping').then((r) => {
+  if (!r.ok) throw new Error('ping failed');
+  $('#offline').hidden = true;
+  retryNotes();
+}).catch(() => ($('#offline').hidden = false)), 60 * 1000);
 loadDays();
 go();

@@ -8,6 +8,7 @@
 //   hl 단어들 color=y|g|p|o · ul 단어들 · strike 단어들 · circle "이어진 단어"
 //   link 단어들 -> 단어들 label="주어"     화살표 ->  <-  <->  --
 //   memo "한 줄"  또는  memo """ … """   메모. 안의 {단어}는 칩, {2:단어}는 2번 문장 단어 칩
+//                                         글씨: **굵게** *기울임* __밑줄__ ==형광펜==
 //   pron 단어 로마자                       로마자 발음 고치기 (그 단어가 나오는 모든 문장)
 //   cut "मुझे सुबह की चाय / बहुत पसंद है"    끊어 읽기. 문장(또는 일부)에 / 를 끼워 씀
 //
@@ -32,6 +33,7 @@ const CMDS = {
 
 const norm = (s) => String(s).normalize('NFC').replace(/[‌‍]/g, '');
 const fail = (msg) => { throw Object.assign(new Error(msg), { dh: true }); };
+const MEMO_CHIPS = new RegExp(CHIP_RE.source + '|\\{([^{}\\n]+)\\}', 'g');
 
 // ───────────────────────── 줄 나누기 (토큰)
 /** 한 줄 → 토큰: q(따옴표 글자) · w(맨 글자) · kv(키=값) · arrow · plus · range · eq */
@@ -176,7 +178,10 @@ export function parseCode(code, sentences, opt = {}) {
   };
   const SKIP = {};
   let cur = opt.sid != null ? ctx.find((S) => S.id === opt.sid) || null : ctx.length === 1 ? ctx[0] : null;
-  if (opt.sid != null && cur) blockOf(cur); // 문장 하나 창: 다 지우고 적용하면 그 문장 표시 없음
+  if (opt.sid != null) {
+    if (!cur) return { blocks: [], errors: [{ line: 1, msg: '대상 문장을 찾을 수 없어요.' }], warnings };
+    blockOf(cur); // 문장 하나 창: 다 지우고 적용하면 그 문장 표시 없음
+  }
 
   const lines = String(code ?? '').replace(/\r\n?/g, '\n').split('\n');
   for (let ln = 0; ln < lines.length; ln++) {
@@ -203,6 +208,10 @@ export function parseCode(code, sentences, opt = {}) {
           const S = ctx.find((x) => x.W.join(' ') === t);
           if (!S) fail('그런 문장이 없어요. sentence 다음에 문장 번호를 써 주세요');
           cur = S;
+        }
+        if (opt.sid != null && cur.id !== opt.sid) {
+          cur = SKIP;
+          fail('이 창에서는 선택한 문장만 수정할 수 있어요.');
         }
         blockOf(cur); // 아래가 비어 있어도 "이 문장은 표시 없음"
         continue;
@@ -261,7 +270,8 @@ export function parseCode(code, sentences, opt = {}) {
           if (t.length !== 1 || t[0].t !== 'q') fail('memo "…" 형식이 맞지 않아요');
           text = t[0].v;
         } else text = rest;
-        text = text.replace(/\{([^{}\n]+)\}/g, (m, inner) => {
+        text = text.replace(MEMO_CHIPS, (m, label, sid, list, inner) => {
+          if (label != null) return m; // 저장된 칩은 이름과 참조를 그대로 유지
           const pre = /^\s*(\d+)\s*:\s*/.exec(inner);
           const T = pre ? ctx[Number(pre[1]) - 1] : S;
           try {
@@ -472,10 +482,12 @@ export function toCode(sentences, only = null, opt = {}) {
     const note = String(s.note || '').replace(CHIP_RE, (m, text, sid, list) => {
       const T = byId.get(Number(sid));
       if (!T) return m; // 다른 날 문장 칩은 그대로
-      const g = writer(T).group(list.split(',').map(Number));
+      const tw = writer(T), ids = list.split(',').map(Number);
+      if (ids.some((i) => !tw.raw[i]) || chipText(tw, ids) !== text) return m;
+      const g = tw.group(ids);
       return Number(sid) === s.id ? `{${g}}` : `{${noOf.get(T.id)}:${g}}`;
     });
-    if (note.trim()) L.push(note.includes('\n') ? `memo """\n${note}\n"""` : `memo ${quote(note)}`);
+    if (note.trim()) L.push(note.includes('\n') && !note.includes('"""') ? `memo """\n${note}\n"""` : `memo ${quote(note)}`);
     else if (opt.full) L.push('memo ""');
     out.push(L.join('\n'));
   }
@@ -495,6 +507,7 @@ strike 단어들                                 취소선
 link 단어들 -> 단어들 label="라벨"             화살표. 방향은 -> <- <-> -- 중 하나
 memo """
 여러 줄 메모. {단어} 는 원문 단어 칩, {3:단어} 는 3번 문장의 단어 칩
+글씨는 **굵게** *기울임* __밑줄__ ==형광펜== (꼭 필요한 곳에만)
 """
 cut "단어 단어 / 단어 단어 / 단어"               끊어 읽기. 문장(또는 일부)에 / 를 끼워 씀
 pron 단어 로마자                              로마자 발음이 틀렸을 때만

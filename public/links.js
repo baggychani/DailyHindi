@@ -141,9 +141,9 @@ export function drawLinks(hi, links = [], opt = {}) {
       const gl = w.querySelector(':scope > .gl')?.getBoundingClientRect();
       const t = Y(r.top);
       const b = gl ? Y(gl.bottom) : inkBottom(w, t, r.height / k);
-      if (gl && !gl0) gl0 = { off: (gl.top - r.bottom) / k, h: gl.height / k };
+      if (gl && !gl0 && !w.querySelector(':scope > .gl > .tgs')) gl0 = { off: (gl.top - r.bottom) / k, h: gl.height / k };
       words.set(Number(w.parentElement.dataset.i), {
-        l: X(r.left), r: X(r.right), t, b, boxB: Y(r.bottom), gl: gl ? { l: X(gl.left), r: X(gl.right) } : null,
+        l: X(r.left), r: X(r.right), t, b, boxB: Y(r.bottom), gl: gl ? { l: X(gl.left), r: X(gl.right) } : null, glH: gl ? gl.height / k : 0,
       });
     }
     const tops = [...new Set([...words.values()].map((b) => Math.round(b.t)))].sort((x, y) => x - y);
@@ -161,6 +161,9 @@ export function drawLinks(hi, links = [], opt = {}) {
     const PH_ROW = m.gl.h + 8; // 2층부터 한 층 높이 (괄호 + 글자)
     const lineY = new Map();   // 줄 → 단어 상자 바닥
     for (const w of m.words.values()) lineY.set(w.line, Math.max(lineY.get(w.line) ?? -Infinity, w.boxB));
+    const lineGl = new Map();  // 줄 → 단어 뜻 칸 높이 (뜻 아래 태그 줄이 있으면 더 큼)
+    for (const w of m.words.values()) lineGl.set(w.line, Math.max(lineGl.get(w.line) ?? m.gl.h, w.glH));
+    const glOf = (line) => lineGl.get(line) ?? m.gl.h;
     const its = [];
     for (const p of phrases) {
       const segs = [];
@@ -193,15 +196,16 @@ export function drawLinks(hi, links = [], opt = {}) {
     const geo = (line, row) => {
       const y0 = lineY.get(line);
       if (row === 1) return { br: y0 - 1, text: y0 + m.gl.off, bottom: y0 + m.gl.off + m.gl.h };
-      const top = y0 + m.gl.off + m.gl.h + 3 + (row - 2) * PH_ROW;
+      const top = y0 + m.gl.off + glOf(line) + 3 + (row - 2) * PH_ROW;
       return { br: top + 2, text: top + 5, bottom: top + PH_ROW };
     };
     const below = new Map(); // 줄 → 그 줄 아래에 더 필요한 높이
     for (const it of placed) for (const s of it.segs) {
-      if (it.row >= 2) below.set(s.line, Math.max(below.get(s.line) || 0, (it.row - 1) * PH_ROW + 10));
+      if (it.row >= 2) below.set(s.line, Math.max(below.get(s.line) || 0, (it.row - 1) * PH_ROW + 10 + glOf(s.line) - m.gl.h));
       const g = geo(s.line, it.row);
       for (const i of s.idxs) { const w = m.words.get(i); w.b = Math.max(w.b, g.bottom); }
     }
+    for (const [line, h] of lineGl) if (h > m.gl.h + 1) below.set(line, Math.max(below.get(line) || 0, h - m.gl.h + 4));
     return { placed, below, geo };
   };
 

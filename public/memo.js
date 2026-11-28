@@ -5,7 +5,22 @@ import { drawBand } from './marks.js';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
+// ───────────────────────── 형광펜 (메모 글씨): 선택 부분을 <mark>로 감싸거나, 이미 형광펜 안이면 풂
+function toggleMark(note) {
+  const sel = getSelection();
+  if (!sel.rangeCount) return;
+  const r = sel.getRangeAt(0);
+  const anc = r.commonAncestorContainer;
+  const mk = (anc.nodeType === 1 ? anc : anc.parentElement)?.closest('mark');
+  if (mk && note.contains(mk)) { mk.replaceWith(...mk.childNodes); note.dispatchEvent(new Event('input', { bubbles: true })); return; }
+  if (r.collapsed) return;
+  const box = document.createElement('div');
+  box.appendChild(r.cloneContents());
+  document.execCommand('insertHTML', false, `<mark>${box.innerHTML}</mark>`);
+}
+
 // ───────────────────────── 직렬화
+const WRAP = { B: '**', STRONG: '**', I: '*', EM: '*', U: '__', MARK: '==' };
 export function serializeNote(el) {
   let out = '';
   const walk = (node) => {
@@ -15,6 +30,12 @@ export function serializeNote(el) {
       else if (c.classList?.contains('mchip')) {
         const [sid, idx] = c.dataset.ref.split(':');
         out += chipMarkup(c.dataset.w, sid, idx);
+      } else if (WRAP[c.nodeName]) {
+        // 굵게·기울임·밑줄·형광펜 → 기호. 줄이 바뀌면 줄마다 따로 감쌈
+        const at = out.length, k = WRAP[c.nodeName];
+        walk(c);
+        const inner = out.slice(at);
+        out = out.slice(0, at) + inner.split('\n').map((x) => (x.trim() ? k + x + k : x)).join('\n');
       } else {
         if (/^(DIV|P)$/.test(c.nodeName) && out && !out.endsWith('\n')) out += '\n';
         walk(c);
@@ -507,6 +528,12 @@ export function initMemo({ root: r, scroller, onDragStart, onLinkPreview, onLink
   root.addEventListener('keydown', (e) => {
     if (!e.target.classList?.contains('note')) return;
     if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); document.execCommand('insertLineBreak'); }
+    // 글씨 서식 (한글 자판이어도 되게 e.code로)
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      const cmd = !e.shiftKey && { KeyB: 'bold', KeyI: 'italic', KeyU: 'underline' }[e.code];
+      if (cmd) { e.preventDefault(); document.execCommand(cmd); }
+      else if (e.shiftKey && e.code === 'KeyH') { e.preventDefault(); toggleMark(e.target); }
+    }
   });
   root.addEventListener('paste', (e) => {
     if (!e.target.closest?.('.note')) return;

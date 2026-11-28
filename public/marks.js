@@ -56,12 +56,14 @@ function rectFn(hi) {
 /**
  * 빗금 자리만큼 같은 줄 뒷단어를 옮김 (화살표·펜·구 뜻을 그리기 전에 불러야 함)
  * hover: 마우스를 오래 올린 단어 사이 (빗금이 있는 것처럼 벌림)
+ * motion: 애니메이션 중인 빗금 자리와 벌어진 비율(0~1)
  */
-export function applyBreakSpace(hi, breaks = [], hover = null) {
+export function applyBreakSpace(hi, breaks = [], hover = null, motion = null) {
   const items = [...hi.querySelectorAll(':scope > .w, :scope > .p')];
   for (const e of items) e.style.left = '';
-  const cut = new Set(breaks.map((b) => b.after));
-  if (hover != null) cut.add(hover);
+  const cut = new Map(breaks.map((b) => [b.after, 1]));
+  if (hover != null) cut.set(hover, 1);
+  if (motion) cut.set(motion.after, motion.amount);
   if (!cut.size) return;
   const { W, px } = rectFn(hi);
   const bw = parseFloat(getComputedStyle(hi).getPropertyValue('--brk-w')) || 8;
@@ -76,15 +78,15 @@ export function applyBreakSpace(hi, breaks = [], hover = null) {
   }
   for (const ln of lines) {
     const has = new Set(ln.map((x) => x.i).filter((i) => i != null));
-    const cs = [...cut].filter((a) => has.has(a) && has.has(a + 1));
-    if (!cs.length) continue;
+    const cs = [...cut].filter(([a]) => has.has(a) && has.has(a + 1));
+    const total = cs.reduce((sum, [, amount]) => sum + amount, 0);
+    if (!total) continue;
     const right = Math.max(...ln.map((x) => x.r));
-    const per = Math.min(bw, Math.max(0, W - right - 1) / cs.length);
-    if (per < 0.5) continue;
+    const per = Math.min(bw, Math.max(0, W - right - 1) / total);
     let cur = null; // 지금까지 나온 마지막 단어 (뒤에 붙은 문장부호는 그 단어와 같이 움직임)
     for (const x of ln) {
       if (x.i != null) cur = x.i;
-      const n = cur == null ? 0 : cs.filter((a) => a < cur).length;
+      const n = cur == null ? 0 : cs.reduce((sum, [a, amount]) => sum + (a < cur ? amount : 0), 0);
       if (n) x.e.style.left = `${f(n * per)}px`;
     }
   }
@@ -100,8 +102,10 @@ function gapOf(hi, rect, px, after) {
     const q = px(n.getBoundingClientRect());
     if (Math.abs(q.b - a.b) < 12) l = Math.max(l, q.r);
   }
-  const same = b && Math.abs(a.t - b.t) < 6 && b.l > l;
-  return same ? { l, r: b.l, x: (l + b.l) / 2, a } : { l, r: l + 10, x: l + 5, a };
+  const badge = hi.querySelector(`.w[data-i="${after + 1}"] > .g`);
+  const bl = b && (badge ? Math.min(b.l, px(badge.getBoundingClientRect()).l) : b.l);
+  const same = b && Math.abs(a.t - b.t) < 6 && bl > l;
+  return same ? { l, r: bl, x: (l + bl) / 2, a } : { l, r: l + 10, x: l + 5, a };
 }
 
 /** 단어 사이 빗금 그리기 (글자 위 층) */

@@ -4,132 +4,229 @@ import { drawLinks } from './links.js';
 import { drawMarks, applyBreakSpace } from './marks.js';
 
 const P = new URLSearchParams(location.search);
+function choice(key, values) {
+  const value = P.get(key);
+  return values.includes(value) ? value : values[0];
+}
+function number(key, fallback, min, max, step = 1) {
+  const value = Number(P.get(key) ?? fallback);
+  return Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value / step) * step)) : fallback;
+}
+
 const o = {
   date: P.get('date'),
-  mode: P.get('mode') || 'both',      // both | hi | ko
+  mode: choice('mode', ['both', 'hi', 'ko']),
   ann: P.get('ann') !== '0',
   rom: P.get('rom') !== '0',
   notes: P.get('notes') !== '0',
   links: P.get('links') !== '0',
   marks: P.get('marks') !== '0',
-  layout: P.get('layout') || 'flow',  // flow | half | full
-  lines: Number(P.get('lines') || 6),
-  rule: P.get('rule') || 'line',      // line | dot | grid | blank
-  gap: Number(P.get('gap') || 9),
-  size: Number(P.get('size') || 16),
+  layout: choice('layout', ['flow', 'half', 'full']),
+  lines: number('lines', 6, 2, 16),
+  rule: choice('rule', ['line', 'dot', 'grid', 'blank']),
+  gap: number('gap', 9, 6, 13, 0.5),
+  size: number('size', 16, 12, 22),
   preview: P.get('preview') === '1',
 };
 
 const MM = 96 / 25.4;
-const USABLE = 297 - 13 - 10 - 13 - 6 - 6; // 시트 높이 - 패딩 - 헤더 - 푸터 - 본문 위 여백 (mm)
-const BETWEEN = 5;                         // 블록 사이 (mm)
-
-document.documentElement.style.setProperty('--hisize', `${o.size}pt`);
-document.documentElement.style.setProperty('--gap', `${o.gap}mm`);
-
-const d = await (await fetch(`/api/day/${o.date}`)).json();
-const n = d.sentences.length;
-document.title = `DailyHindi ${o.date}`;
-
-// ── 블록 텍스트
-function textHTML(s, i) {
-  const hi = `<p class="hi" lang="hi" data-sid="${s.id}">${renderHindi(s.hi, s.words, { showAnn: o.ann })}</p>` +
-    (o.rom ? `<p class="rom">${renderRoman(s.hi, d.pron)}</p>` : '');
-  const ko = (main) => `<p class="ko${main ? ' main' : ''}">${esc(s.ko)}</p>`;
-  let body = o.mode === 'hi' ? hi : o.mode === 'ko' ? ko(true) : hi + ko(false);
-  if (o.notes && noteToPlain(s.note).trim()) body += `<p class="nt">${noteToHTML(s.note.trim())}</p>`;
-  return `<div class="bt"><div class="bn"><span>${i + 1}</span></div><div>${body}</div></div>`;
-}
-
-function rulesHTML(h) {
-  if (h <= 0) return '';
-  const cls = `rules r-${o.rule}`;
-  if (o.rule === 'grid') return `<div class="${cls}" style="height:${Math.floor(h / 5) * 5}mm"></div>`;
-  if (o.rule === 'blank') return `<div class="${cls}" style="height:${h}mm"></div>`;
-  const k = Math.max(1, Math.floor(h / o.gap));
-  return `<div class="${cls}">${'<div class="ln"></div>'.repeat(k)}</div>`;
-}
-
-// ── 높이 측정 (폰트 로드 후)
+// A4의 패딩, 헤더, 푸터와 본문 위 여백을 뺀 높이. 서브픽셀 반올림 여유도 둠.
+const USABLE = 297 - 13 - 10 - 13 - 6 - 6 - 0.5;
+const BETWEEN = 5;
 const measure = document.getElementById('measure');
-measure.innerHTML = d.sentences.map((s, i) => `<div class="m">${textHTML(s, i)}</div>`).join('');
-await document.fonts.ready;
-await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-// 연결 화살표: 아치 높이만큼 줄 간격이 넓어지므로 그린 뒤에 높이를 잰다
-const byId = new Map(d.sentences.map((s) => [String(s.id), s]));
-const drawAll = (root) => {
-  for (const hi of root.querySelectorAll('.hi[data-sid]')) {
-    const s = byId.get(hi.dataset.sid);
-    // 구 뜻은 단어 뜻(ann)을 켰을 때만. 화살표와 줄 간격을 함께 정하므로 같은 함수로
-    if (o.marks) applyBreakSpace(hi, s?.breaks || []); // 빗금 자리를 먼저 벌림
-    drawLinks(hi, o.links ? s?.links || [] : [], { base: 14, phrases: o.ann ? s?.phrases || [] : [], marks: o.marks ? s?.marks || [] : [] });
-    if (o.marks) drawMarks(hi, s?.marks || [], s?.breaks || []);
-  }
-};
-drawAll(measure);
-const textH = [...measure.children].map((el) => el.getBoundingClientRect().height / MM);
+const sheets = document.getElementById('sheets');
+const ruled = o.rule === 'line' || o.rule === 'dot';
+const ruleStep = ruled ? o.gap : o.rule === 'grid' ? 5 : 1;
 
-const blocks = d.sentences.map((s, i) => {
-  const th = textH[i];
-  let rulesH;
-  if (o.layout === 'flow') rulesH = o.lines * o.gap;
-  else {
-    const slot = o.layout === 'half' ? (USABLE - BETWEEN) / 2 : USABLE;
-    rulesH = slot - th - 2.5;
-    if (o.rule === 'line' || o.rule === 'dot') rulesH = Math.floor(rulesH / o.gap) * o.gap;
-  }
-  return { h: th + 2 + Math.max(0, rulesH), html: textHTML(s, i) + rulesHTML(rulesH), forceNew: o.layout === 'full' || (o.layout === 'half' && i % 2 === 0) };
-});
+document.documentElement.style.setProperty('--hisize', o.size + 'pt');
+document.documentElement.style.setProperty('--gap', o.gap + 'mm');
 
-// ── 정답 (연습 모드에서 숨긴 쪽)
-if (o.mode !== 'both' && n) {
-  const title = o.mode === 'ko' ? '정답 — 힌디어' : '정답 — 한국어 해석';
-  measure.innerHTML = `<div class="m"><p class="ans-h">${title}</p></div>` +
-    d.sentences.map((s, i) => `<div class="m"><div class="ans"><div class="bn"><span>${i + 1}</span></div>${
-      o.mode === 'ko' ? `<div><p class="hi" lang="hi">${renderHindi(s.hi, s.words, { showAnn: o.ann })}</p>${o.rom ? `<p class="rom">${renderRoman(s.hi, d.pron)}</p>` : ''}</div>` : `<p class="ko">${esc(s.ko)}</p>`
-    }</div></div>`).join('');
-  await document.fonts.ready;
-  const els = [...measure.children];
-  els.forEach((el, i) => blocks.push({
-    h: el.getBoundingClientRect().height / MM, html: el.innerHTML, tight: true, forceNew: i === 0,
+function frame(body, n, cls = 'bt') {
+  return '<div class="' + cls + '"><div class="bn">' + (n ? '<span>' + n + '</span>' : '') + '</div><div>' + body + '</div></div>';
+}
+
+function rules(count) {
+  const content = ruled ? '<div class="ln"></div>'.repeat(count) : '';
+  const style = ruled ? '' : ' style="height:' + count * ruleStep + 'mm"';
+  return '<div class="rules r-' + o.rule + '"' + style + '>' + content + '</div>';
+}
+
+// 칩과 단어 span은 한 조각으로 보존하고, 오래 이어진 일반 문자열도 나눌 수 있게 함.
+function inlineParts(html) {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html;
+  const segmenter = new Intl.Segmenter();
+  return [...tpl.content.childNodes].flatMap((node) => {
+    if (node.nodeType !== Node.TEXT_NODE) return [node.outerHTML];
+    return (node.data.match(/\n|[^\S\n]+|\S+/gu) || []).flatMap((text) =>
+      text.length <= 120 ? [esc(text)] : [...segmenter.segment(text)].map(({ segment }) => esc(segment)));
+  });
+}
+
+async function build() {
+  const response = await fetch('/api/day/' + encodeURIComponent(o.date));
+  if (!response.ok) throw new Error('날짜의 문장을 불러오지 못했어요.');
+  const day = await response.json();
+  const n = day.sentences.length;
+  const byId = new Map(day.sentences.map((s) => [String(s.id), s]));
+  document.title = 'DailyHindi ' + o.date;
+
+  function drawAll(root) {
+    for (const hi of root.querySelectorAll('.hi[data-sid]')) {
+      const s = byId.get(hi.dataset.sid);
+      if (o.marks) applyBreakSpace(hi, s.breaks);
+      drawLinks(hi, o.links ? s.links : [], { base: 14, phrases: o.ann ? s.phrases : [], marks: o.marks ? s.marks : [] });
+      if (o.marks) drawMarks(hi, s.marks, s.breaks);
+    }
+  }
+
+  const hi = (s, answer = false) => ({
+    open: '<p class="hi" lang="hi"' + (answer ? '' : ' data-sid="' + s.id + '"') + '>',
+    inner: renderHindi(s.hi, s.words, { showAnn: o.ann }),
+  });
+  const ko = (s, primary = false) => ({ open: '<p class="ko' + (primary ? ' main' : '') + '">', inner: esc(s.ko) });
+  const rom = (s) => ({ open: '<p class="rom">', inner: renderRoman(s.hi, day.pron) });
+  const paragraph = (part) => part.open + part.inner + '</p>';
+  const exercises = day.sentences.map((s, i) => {
+    const parts = o.mode === 'ko' ? [ko(s, true)] : [hi(s), ...(o.rom ? [rom(s)] : []), ...(o.mode === 'both' ? [ko(s)] : [])];
+    if (o.notes && noteToPlain(s.note).trim()) parts.push({ open: '<p class="nt">', inner: noteToHTML(s.note.trim()) });
+    return { parts, n: i + 1, cls: 'bt' };
+  });
+  const answers = o.mode === 'both' ? [] : day.sentences.map((s, i) => ({
+    parts: o.mode === 'hi' ? [ko(s)] : [hi(s, true), ...(o.rom ? [rom(s)] : [])], n: i + 1, cls: 'ans',
   }));
-}
-measure.remove();
+  const answerHeading = '<p class="ans-h">정답 — ' + (o.mode === 'ko' ? '힌디어' : '한국어 해석') + '</p>';
+  const fullText = ({ parts, n, cls }) => frame(parts.map(paragraph).join(''), n, cls);
+  const block = (content) => '<div class="blk">' + content + '</div>';
 
-// ── 페이지 나누기
-const pages = [];
-let cur = null, used = 0;
-for (const b of blocks) {
-  const add = (used > 0 && !b.tight ? BETWEEN : 0) + b.h;
-  if (!cur || b.forceNew || used + add > USABLE + 0.5) { cur = []; pages.push(cur); used = b.h; }
-  else used += add;
-  cur.push(b);
-}
-if (!pages.length) pages.push([]);
+  // 화면에 쓰는 글꼴과 굵기를 먼저 모두 로드하고, 그 상태에서 쪽을 나눔.
+  const samples = [...exercises, ...answers];
+  measure.innerHTML = samples.map((item) => block(fullText(item))).join('') + (answers.length ? block(answerHeading) : '');
+  await document.fonts.ready;
+  drawAll(measure);
+  const heights = new Map(samples.map((item, i) => [item, measure.children[i].getBoundingClientRect().height / MM]));
+  const headingHeight = answers.length ? measure.lastElementChild.getBoundingClientRect().height / MM : 0;
 
-const range = n ? `#${d.offset + 1}–${d.offset + n}` : '';
-const modeLabel = { both: '', hi: ' · 해석 연습', ko: ' · 작문 연습' }[o.mode];
-document.getElementById('sheets').innerHTML = pages.map((blks, pi) => `
-  <section class="sheet">
-    <header class="sh">
-      <span class="logo">अ</span>
-      <span class="t">${fmtDate(o.date, 'full')}</span>
-      <span class="s">Day ${d.dayNo}${modeLabel}</span>
-      <span class="sp"></span>
-      <span class="box">복습 □ □ □</span>
-    </header>
-    <div class="content">${blks.map((b) => `<div class="blk"${b.tight ? ' style="margin-top:0"' : ''}>${b.html}</div>`).join('')}</div>
-    <footer class="sf"><span>DailyHindi · 문장 ${range}</span><span>${pi + 1} / ${pages.length}</span></footer>
-  </section>`).join('');
+  function height(html) {
+    measure.innerHTML = block(html);
+    drawAll(measure);
+    return measure.firstElementChild.getBoundingClientRect().height / MM;
+  }
 
-if (o.preview) {
-  const fit = () => {
-    const w = 210 * MM + 48;
-    document.documentElement.style.setProperty('--z', Math.min(1, document.documentElement.clientWidth / w).toFixed(3));
-  };
-  fit();
-  addEventListener('resize', fit);
+  const pages = [[]];
+  let page = pages[0], used = 0;
+  function nextPage() {
+    if (!page.length) return;
+    page = [];
+    pages.push(page);
+    used = 0;
+  }
+  function fits(h, gap) {
+    return used + (page.length ? gap : 0) + h <= USABLE;
+  }
+  function put(html, h, gap) {
+    if (h > USABLE) throw new Error('한 줄의 높이가 인쇄 가능 영역보다 커요.');
+    if (!fits(h, gap)) nextPage();
+    const top = page.length ? gap : 0;
+    page.push('<div class="blk" style="margin-top:' + top + 'mm">' + html + '</div>');
+    used += top + h;
+  }
+
+  function putText(item, gap) {
+    const whole = heights.get(item);
+    if (whole <= USABLE) {
+      put(fullText(item), whole, gap);
+      return;
+    }
+    let label = item.n;
+    for (const part of item.parts) {
+      const parts = inlineParts(part.inner);
+      const wrap = (inner) => frame(paragraph({ ...part, inner }), label, item.cls);
+      for (let at = 0; at < parts.length;) {
+        let lo = 1, hi = parts.length - at, best = 0, bestHeight = 0;
+        while (lo <= hi) {
+          const count = Math.floor((lo + hi) / 2);
+          const h = height(wrap(parts.slice(at, at + count).join('')));
+          if (fits(h, gap)) { best = count; bestHeight = h; lo = count + 1; }
+          else hi = count - 1;
+        }
+        if (!best) {
+          if (!page.length) throw new Error('인쇄 영역에 들어가지 않는 문장이나 메모가 있어요.');
+          nextPage();
+          continue;
+        }
+        put(wrap(parts.slice(at, at + best).join('')), bestHeight, gap);
+        at += best;
+        label = null;
+        gap = 0;
+        if (at < parts.length) nextPage();
+      }
+    }
+  }
+
+  for (const item of exercises) {
+    const textHeight = heights.get(item);
+    const slot = o.layout === 'half' ? (USABLE - BETWEEN) / 2 : USABLE;
+    let count = o.layout === 'flow'
+      ? Math.floor(o.lines * o.gap / ruleStep + 0.001)
+      : Math.max(0, Math.floor((slot - textHeight - 2) / ruleStep));
+    const total = textHeight + (count ? 2 + count * ruleStep : 0);
+    if (o.layout === 'full' || (o.layout === 'half' && item.n % 2 === 1)) nextPage();
+
+    if (total <= USABLE) {
+      put(fullText(item) + (count ? rules(count) : ''), total, BETWEEN);
+      continue;
+    }
+    putText(item, BETWEEN);
+    while (count > 0) {
+      const fitsHere = Math.min(count, Math.floor((USABLE - used - 2) / ruleStep));
+      if (fitsHere <= 0) {
+        nextPage();
+        continue;
+      }
+      put(rules(fitsHere), 2 + fitsHere * ruleStep, 0);
+      count -= fitsHere;
+    }
+  }
+
+  if (answers.length) {
+    nextPage();
+    put(answerHeading, headingHeight, 0);
+    for (const item of answers) putText(item, 0);
+  }
+  measure.remove();
+
+  const range = n ? '#' + (day.offset + 1) + '–' + (day.offset + n) : '';
+  const modeLabel = { both: '', hi: ' · 해석 연습', ko: ' · 작문 연습' }[o.mode];
+  sheets.innerHTML = pages.map((blocks, i) => '<section class="sheet">' +
+    '<header class="sh"><span class="logo">अ</span><span class="t">' + fmtDate(o.date, 'full') + '</span>' +
+    '<span class="s">Day ' + day.dayNo + modeLabel + '</span><span class="sp"></span><span class="box">복습 □ □ □</span></header>' +
+    '<div class="content">' + blocks.join('') + '</div><footer class="sf"><span>DailyHindi · 문장 ' + range +
+    '</span><span>' + (i + 1) + ' / ' + pages.length + '</span></footer></section>').join('');
+
+  await document.fonts.ready;
+  drawAll(sheets);
+  for (const sheet of sheets.children) {
+    const footer = sheet.querySelector('.sf').getBoundingClientRect();
+    const last = sheet.querySelector('.content').lastElementChild?.getBoundingClientRect();
+    if (footer.bottom > sheet.getBoundingClientRect().bottom + 0.5 || (last && last.bottom > footer.top + 0.5)) {
+      throw new Error('페이지에 담기지 않은 내용이 있어 저장을 중단했어요.');
+    }
+  }
+
+  if (o.preview) {
+    const fit = () => document.documentElement.style.setProperty('--z',
+      Math.min(1, document.documentElement.clientWidth / (210 * MM + 48)).toFixed(3));
+    fit();
+    addEventListener('resize', fit);
+  }
+  document.body.dataset.ready = '1';
 }
-await document.fonts.ready;
-drawAll(document.getElementById('sheets'));
-document.body.dataset.ready = '1';
+
+try {
+  await build();
+} catch (error) {
+  document.body.dataset.error = error.message;
+  measure.remove();
+  sheets.textContent = '인쇄 미리보기를 준비하지 못했어요. ' + error.message;
+}

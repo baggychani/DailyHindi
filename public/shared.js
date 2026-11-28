@@ -24,20 +24,21 @@ export const wordsOf = (hi) => tokenize(hi).filter((t) => t.type === 'word');
 
 /** "한국어<TAB>힌디어" 줄들을 파싱. 탭이 없으면 한국어/힌디어 줄을 순서대로 짝짓는다 */
 export function parsePaste(text = '') {
-  const lines = String(text).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const lines = String(text).split(/\r?\n/);
   const out = [];
   let pending = null;
-  for (const line of lines) {
-    if (line.includes('\t')) {
-      let ko = '', hi = '';
-      for (const c of line.split('\t').map((s) => s.trim()).filter(Boolean)) {
-        if (DEV.test(c)) hi = hi ? `${hi} ${c}` : c;
-        else ko = ko ? `${ko} ${c}` : c;
-      }
+  for (const raw of lines) {
+    const tab = raw.indexOf('\t');
+    if (tab >= 0) {
+      const ko = raw.slice(0, tab).trim();
+      const hi = raw.slice(tab + 1).trim().replace(/[ \t]*\t[ \t]*/g, ' ');
+      if (!ko && !hi) continue;
       out.push({ ko, hi });
       pending = null;
       continue;
     }
+    const line = raw.trim();
+    if (!line) continue;
     const isHi = DEV.test(line);
     const key = isHi ? 'hi' : 'ko';
     if (pending && !pending[key]) { pending[key] = line; pending = null; continue; }
@@ -67,8 +68,11 @@ export function renderHindi(hi, anns = [], { showAnn = true } = {}) {
       const badge = a?.gender ? `<span class="g g-${a.gender}">${a.gender}</span>` : '';
       // 뜻 줄(단어 아래): 뜻 · 태그(작은 테두리 꼬리표) · 메모 표시 점 — 글자 위·옆은 마트라와 겹침
       const tags = tagList(a?.tags).map((x) => `<i class="tg">${esc(x)}</i>`).join('');
-      const gloss = a?.gloss || a?.note || tags
-        ? `<span class="gl">${a.gloss ? esc(a.gloss) : ''}${tags}${a.note ? '<i class="nd"></i>' : ''}</span>` : '';
+      // 뜻이 있으면 태그는 그 아래 줄(.tgs), 뜻이 없으면 뜻 자리에
+      const nd = a?.note ? '<i class="nd"></i>' : '';
+      const gloss = !(a?.gloss || a?.note || tags) ? ''
+        : a.gloss ? `<span class="gl">${esc(a.gloss)}${nd}${tags ? `<span class="tgs">${tags}</span>` : ''}</span>`
+        : `<span class="gl">${tags}${nd}</span>`;
       // 뜻은 .wt 안에 넣어서 배지를 뺀 단어 글자 기준으로 가운데 정렬
       return `<span class="${cls.join(' ')}" data-i="${t.idx}">${badge}<span class="wt">${esc(t.text)}${gloss}</span></span>`;
     })
@@ -81,19 +85,40 @@ export const CHIP_RE = /\[\[([^\]|\n]+)\|(\d+):([\d,]+)\]\]/g;
 // 칩 글자에 [ ] | 줄바꿈이 들어가면 저장 형식이 깨지므로 뺌 (칩 글자를 직접 고칠 때 등)
 export const chipLabel = (w) => String(w ?? '').replace(/[[\]|\n]+/g, ' ').replace(/\s+/g, ' ').trim();
 export const chipMarkup = (w, sid, idx) => `[[${chipLabel(w) || '…'}|${sid}:${idx}]]`;
-export const noteToPlain = (n) => String(n ?? '').replace(CHIP_RE, '$1');
+export const noteToPlain = (n) => fmt(String(n ?? '').replace(CHIP_RE, '$1'), (_, x) => x);
+
+export function remapNoteChips(note, sid, map) {
+  return note.replace(CHIP_RE, (markup, label, source, indices) => {
+    if (Number(source) !== sid) return markup;
+    const mapped = indices.split(',').map((index) => map.get(Number(index)));
+    if (mapped.some((index) => index == null)) return label;
+    return chipMarkup(label, sid, [...new Set(mapped)].sort((a, b) => a - b).join(','));
+  });
+}
 export const chipHTML = (w, sid, idx, extra = '') =>
   `<span class="mchip" contenteditable="false" lang="hi" data-w="${esc(w)}" data-ref="${sid}:${idx}"${extra}>${esc(w)}</span>`;
 
-/** 저장된 메모 → HTML (칩은 span, 줄바꿈은 그대로 두고 pre-wrap으로 표시) */
+// 메모 글씨 서식: **굵게** *기울임* __밑줄__ ==형광펜== (한 줄 안에서만)
+const FMT = [
+  [/\*\*([^*\n]+?)\*\*/g, 'b'],
+  [/__([^_\n]+?)__/g, 'u'],
+  [/==([^=\n]+?)==/g, 'mark'],
+  [/(^|[^*\w])\*(?=\S)([^*\n]*?\S)\*(?![*\w])/g, 'i'], // a*b, 2*3 같은 건 기울임 아님
+];
+const fmt = (s, wrap) => FMT.reduce((t, [re, tag]) => t.replace(re, (...m) => (tag === 'i' ? m[1] + wrap(tag, m[2]) : wrap(tag, m[1]))), s);
+
+/** 저장된 메모 → HTML (칩은 span, 글씨 서식은 b·i·u·mark, 줄바꿈은 그대로 두고 pre-wrap으로 표시) */
 export function noteToHTML(n) {
   const s = String(n ?? '');
+  const chips = [];
   let html = '', last = 0;
   for (const m of s.matchAll(CHIP_RE)) {
-    html += esc(s.slice(last, m.index)) + chipHTML(m[1], m[2], m[3]);
+    html += esc(s.slice(last, m.index)) + `\u0001${chips.length}\u0002`; // 칩은 잠시 자리표시 (서식 기호와 안 섞이게)
+    chips.push(chipHTML(m[1], m[2], m[3]));
     last = m.index + m[0].length;
   }
-  return html + esc(s.slice(last));
+  html = fmt(html + esc(s.slice(last)), (tag, x) => `<${tag}>${x}</${tag}>`);
+  return html.replace(/\u0001(\d+)\u0002/g, (_, i) => chips[i]);
 }
 
 const WD = ['일', '월', '화', '수', '목', '금', '토'];

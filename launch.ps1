@@ -1,26 +1,75 @@
-# DailyHindi launcher: start the local server (hidden) if needed, then open the app window.
-$ErrorActionPreference = 'SilentlyContinue'
+﻿# DailyHindi launcher: wait for the local server before opening the app window.
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $port = 5178
-$url  = "http://127.0.0.1:$port/"
+$url = "http://127.0.0.1:$port/"
+$data = Join-Path $root 'data'
+$serverLog = Join-Path $data 'server.log'
+$errorLog = Join-Path $data 'launch-error.log'
 
 function Test-Up {
-  try { (Invoke-WebRequest -UseBasicParsing -TimeoutSec 1 -Uri ($url + 'api/ping')).StatusCode -eq 200 } catch { $false }
+  try {
+    $response = Invoke-WebRequest -UseBasicParsing -TimeoutSec 1 -Uri ($url + 'api/ping') -ErrorAction Stop
+    $ping = $response.Content | ConvertFrom-Json -ErrorAction Stop
+    return $response.StatusCode -eq 200 -and $ping.ok -eq $true -and $ping.app -eq 'DailyHindi'
+  } catch { return $false }
+}
+
+function Show-LaunchError($message) {
+  Add-Type -AssemblyName PresentationFramework
+  [System.Windows.MessageBox]::Show($message, 'DailyHindi') | Out-Null
 }
 
 if (-not (Test-Up)) {
-  $node = (Get-Command node -ErrorAction SilentlyContinue).Source
+  $node = (Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
   if (-not $node) {
-    Add-Type -AssemblyName PresentationFramework
-    [System.Windows.MessageBox]::Show('Node.js (v22.13+) is required. Install it from https://nodejs.org', 'DailyHindi') | Out-Null
+    Show-LaunchError 'DailyHindi를 시작하려면 Node.js 22.13 이상이 필요합니다. https://nodejs.org 에서 설치해 주세요.'
     exit 1
   }
-  Start-Process -FilePath $node -ArgumentList @('--no-warnings', "`"$root\server.mjs`"") -WorkingDirectory $root -WindowStyle Hidden
-  for ($i = 0; $i -lt 60 -and -not (Test-Up); $i++) { Start-Sleep -Milliseconds 200 }
+
+  try {
+    $versionText = & $node --version
+    $version = [version](([string]$versionText).Trim().TrimStart('v').Split('-')[0])
+    if ($LASTEXITCODE -ne 0 -or $version -lt [version]'22.13') {
+      throw "Node.js 22.13 이상이 필요합니다. 현재 버전 $versionText"
+    }
+
+    New-Item -ItemType Directory -Path $data -Force -ErrorAction Stop | Out-Null
+    $env:PORT = [string]$port
+    $serverPath = Join-Path $root 'server.mjs'
+    $serverArgs = @('--no-warnings', ('"' + $serverPath + '"'))
+    $process = Start-Process -FilePath $node -ArgumentList $serverArgs -WorkingDirectory $root -WindowStyle Hidden -RedirectStandardError $errorLog -PassThru -ErrorAction Stop
+  } catch {
+    Show-LaunchError ("서버를 시작하지 못했습니다." + [Environment]::NewLine + $_.Exception.Message)
+    exit 1
+  }
+
+  $watch = [Diagnostics.Stopwatch]::StartNew()
+  $ready = $false
+  do {
+    $ready = Test-Up
+    if ($ready -or $process.HasExited) { break }
+    Start-Sleep -Milliseconds 200
+  } while ($watch.Elapsed.TotalSeconds -lt 12)
+
+  if (-not $ready) {
+    $reason = if ($process.HasExited) {
+      "서버가 준비되기 전에 종료됐습니다. 종료 코드 $($process.ExitCode)"
+    } else {
+      '서버가 제한 시간 안에 응답하지 않았습니다.'
+    }
+    $detail = @(Get-Content -LiteralPath $errorLog -Encoding UTF8 -Tail 4 -ErrorAction SilentlyContinue) -join [Environment]::NewLine
+    if (-not $detail) {
+      $detail = @(Get-Content -LiteralPath $serverLog -Encoding UTF8 -Tail 2 -ErrorAction SilentlyContinue) -join [Environment]::NewLine
+    }
+    $message = @($reason, $detail, '', '오류 로그', $errorLog, '', '서버 로그', $serverLog) -join [Environment]::NewLine
+    Show-LaunchError $message
+    exit 1
+  }
 }
 
+$x86ProgramFiles = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
 $edge = @(
-  "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
+  "$x86ProgramFiles\Microsoft\Edge\Application\msedge.exe",
   "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe"
 ) | Where-Object { Test-Path $_ } | Select-Object -First 1
 

@@ -55,7 +55,7 @@ html, body { margin: 0; background: #fff; color: var(--ink); font-family: var(--
 .lk-line { fill: none; stroke: #8f8d86; stroke-width: 1.1; stroke-linecap: round; }
 .lk-br { fill: none; stroke: #8f8d86; stroke-width: 1; }
 .lk-head { fill: none; stroke: #8f8d86; stroke-width: 1.2; stroke-linecap: round; stroke-linejoin: round; }
-.lk-lbg { fill: #fff; fill-opacity: .62; }
+.lk-lbg { fill: #fff; fill-opacity: .8; }
 .lk-lt { font: 500 7.5pt var(--ui); fill: var(--muted); }
 
 /* 펜 표시 */

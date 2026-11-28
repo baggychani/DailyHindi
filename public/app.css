@@ -216,7 +216,7 @@ h1.title { font-size: 40px; font-weight: 700; letter-spacing: -0.025em; line-hei
 .lk-line { fill: none; stroke: var(--lk-c); stroke-width: 1.5; stroke-linecap: round; transition: stroke 0.12s; }
 .lk-br { fill: none; stroke: var(--lk-c); stroke-width: 1.2; stroke-linecap: round; }
 .lk-head { fill: none; stroke: var(--lk-c); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; transition: stroke 0.12s; }
-.lk-lbg { fill: var(--bg); fill-opacity: 0.62; }
+.lk-lbg { fill: var(--bg); fill-opacity: 0.8; }
 .lk-lt { font: 500 11.5px var(--ui); fill: var(--muted); letter-spacing: -0.01em; }
 .lk:hover .lk-line, .lk.on .lk-line, .lk:hover .lk-br, .lk.on .lk-br, .lk:hover .lk-head, .lk.on .lk-head { stroke: var(--text); }
 .lk:hover .lk-lt, .lk.on .lk-lt { fill: var(--text); }

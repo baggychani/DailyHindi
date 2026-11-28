@@ -288,7 +288,6 @@ function renderDay() {
         </span>
         <span class="saving" id="saving"></span>
         ${n ? `<button class="metabtn ${romOn() ? 'on' : ''}" data-act="rom" title="로마자 발음 보이기 / 숨기기">로마자</button>` : ''}
-        ${n ? `<button class="metabtn" data-act="code" title="표시 코드">코드</button>` : ''}
         <span class="sp"></span>
         <button class="btn primary" data-act="pdf" ${n ? '' : 'disabled'}>
           <svg viewBox="0 0 16 16" width="14" height="14"><path d="M4 1.8h5.2L12.4 5v9.2H4z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M9 1.8V5.3h3.4" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
@@ -757,7 +756,6 @@ main.addEventListener('click', async (e) => {
   const d = state.day;
 
   if (act === 'pdf') return openPdfModal();
-  if (act === 'code') return openCodeModal(null);
   if (act === 'scode') { closeSentMenu(); return openCodeModal(Number(sid)); }
   if (act === 'rom') {
     const on = !romOn();
@@ -1258,7 +1256,7 @@ function renderHelp() {
       ])}`,
     code: () => `
       ${sec('표시 코드 창', [
-        ['열기', '날짜 제목 아래 "코드"(그 날 전체) 또는 문장 ⋯ → "표시 코드"(그 문장만). 지금 표시가 코드로 들어 있음'],
+        ['열기', '문장 번호 아래 ⋯ → "표시 코드". 지금 표시가 코드로 들어 있음'],
         ['변경사항 적용', '코드 그대로 표시됨. 지운 줄은 표시도 지워짐. ' + k('Ctrl+Enter')],
         ['아래 줄', '바뀌는 문장과 내용 (줄어드는 것은 빨강), 틀린 줄과 이유'],
         ['AI용 요청문 복사', '문법 + 문장 + 지금 표시를 담은 요청문. 받은 코드를 붙여넣고 적용'],

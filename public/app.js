@@ -191,8 +191,9 @@ function renderSide() {
 
   const s = state.stats;
   if (s) {
-    $('#foot').innerHTML = streakHTML(s) + syncChipHTML() + `
+    $('#foot').innerHTML = streakHTML(s) + `
       <div class="links"><a data-act="folder">PDF 폴더</a><a data-act="backup" title="파일 하나(.db)로 내려받기">백업</a><a data-act="restore" title="백업 파일로 바꾸기">불러오기</a></div>
+      ${syncChipHTML()}
       <div class="by">© 2026 Bae Gichan · v${VERSION}</div>`;
     if (state.ignite) { state.ignite = false; $('#foot .streak')?.classList.add('ignite'); }
   }
@@ -2069,6 +2070,6 @@ setInterval(() => fetch('/api/ping').then((r) => {
   $('#offline').hidden = true;
   retryNotes();
   retrySaves();
-  loadSync().then(() => { const c = $('#foot .sync-chip'); if (c) c.outerHTML = syncChipHTML(); });
+  loadSync().then(() => { const c = $('#foot .sync-line'); if (c) c.outerHTML = syncChipHTML(); });
 }).catch(() => ($('#offline').hidden = false)), 60 * 1000);
 loadSync().finally(() => { loadDays(); go(); });

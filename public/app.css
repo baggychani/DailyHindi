@@ -24,9 +24,12 @@
   --flame: #ff8a1f; --flame-off: #d9d6cf; --flame-text: #e0700c;
   --rom: #a4a29c; /* 로마자: 한국어(--muted)보다 한 단계 밝게 */
   --lk-c: #9e9c95; /* 연결 화살표 */
+  --tag: #3f8f88; /* 태그: 뜻(회색)과 구별되는 청록 */
   /* 펜 표시: 형광펜 4색(반투명) · 밑줄·동그라미용 빨간 펜 */
   --hl-y: rgba(255, 212, 0, 0.42); --hl-g: rgba(82, 196, 104, 0.3); --hl-p: rgba(245, 105, 155, 0.28); --hl-o: rgba(255, 146, 43, 0.32);
   --pen: #d6453d;
+  --structure-pen: #74736d;
+  --memo-paper: #faf9f6;
   --shadow: 0 0 0 1px rgba(15, 15, 15, 0.05), 0 3px 6px rgba(15, 15, 15, 0.08), 0 9px 24px rgba(15, 15, 15, 0.16);
   --ui: "Pretendard Variable", Pretendard, -apple-system, "Segoe UI", "Malgun Gothic", sans-serif;
   --hi: "Noto Sans Devanagari", "Nirmala UI", "Mangal", sans-serif;
@@ -42,8 +45,11 @@
     --chip-bg: rgba(255, 255, 255, 0.06); --chip-bd: rgba(255, 255, 255, 0.16); --chip-hover: rgba(255, 255, 255, 0.11);
     --rom: #7f7e7a;
     --lk-c: #77756f;
+    --tag: #6cbcb4;
     --hl-y: rgba(255, 212, 0, 0.3); --hl-g: rgba(82, 196, 104, 0.3); --hl-p: rgba(245, 105, 155, 0.3); --hl-o: rgba(255, 146, 43, 0.3);
     --pen: #f07067;
+    --structure-pen: #aaa7a0;
+    --memo-paper: #22211f;
     --flame-off: #4a4946; --flame-text: #ff9b3d;
     --m: #82b6f0; --m-bg: rgba(90, 150, 230, 0.16);
     --f: #f08fb0; --f-bg: rgba(230, 100, 145, 0.16);
@@ -243,7 +249,7 @@ h1.title { font-size: 40px; font-weight: 700; letter-spacing: -0.025em; line-hei
 .mk-hl-o { fill: var(--hl-o); stroke: var(--hl-o); }
 .mk-ul, .mk-circle { fill: none; stroke: var(--pen); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .mk-circle { stroke-width: 1.5; }
-.mk-cl { fill: none; stroke: var(--pen); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.mk-cl { fill: none; stroke: var(--structure-pen); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .mk-st { fill: none; stroke: var(--text); stroke-width: 1.7; stroke-linecap: round; opacity: 0.75; }
 .w.mk-struck .wt { color: var(--muted); }
 /* 끊어 읽기 빗금 ( / ): marks.js가 같은 줄 뒷단어를 --brk-w만큼 옮김 (줄바꿈은 그대로) */
@@ -254,7 +260,7 @@ h1.title { font-size: 40px; font-weight: 700; letter-spacing: -0.025em; line-hei
 .gap { position: absolute; pointer-events: none; }
 .gap.armed { pointer-events: auto; cursor: pointer; }
 .gap::after {
-  content: ''; position: absolute; left: 50%; top: 20%; bottom: 14%; border-left: 1.8px solid var(--pen);
+  content: ''; position: absolute; left: 50%; top: 20%; bottom: 14%; border-left: 1.8px solid var(--structure-pen);
   opacity: 0; transform: skewX(-14deg) scaleY(0.7); border-radius: 1px;
   transition: opacity 150ms ease-out, transform 150ms ease-out;
   pointer-events: none;
@@ -330,21 +336,40 @@ body.no-rom .rom { display: none; }
 .metabtn { border: 0; background: none; height: 26px; padding: 0 9px; border-radius: 5px; font-size: 12.5px; color: var(--faint); }
 .metabtn:hover { background: var(--hover); }
 .metabtn.on { color: var(--text); background: var(--hover); }
-.note-wrap { position: relative; }
-.note-wrap.has-ins .note { padding-right: 120px; }
-.memo-ins {
-  position: absolute; right: -4px; top: 9px; z-index: 2; height: 24px; padding: 0 8px; border: 0; border-radius: 5px;
-  background: none; color: var(--faint); font-size: 12.5px; animation: fade 0.12s;
+.note-wrap { position: relative; width: calc(100% + 20px); margin: 10px -10px 0; border-radius: 6px; }
+.note-wrap:focus-within { background: var(--memo-paper); box-shadow: inset 0 0 0 1px var(--chip-bd); }
+.note-tools, .memo-formats { display: none; align-items: center; flex-wrap: wrap; gap: 3px; }
+.note-tools { padding: 4px 6px; }
+.note-wrap.has-ins .note-tools, .note-wrap:focus-within .note-tools, .note-wrap:focus-within .memo-formats { display: flex; }
+.note-wrap:focus-within .note-tools { border-bottom: 1px solid var(--line); }
+.memo-formats button, .memo-ins {
+  min-width: 28px; min-height: 26px; padding: 0 6px; border: 0; border-radius: 4px;
+  background: transparent; color: var(--muted); font-size: 12.5px;
 }
-.memo-ins:hover { background: var(--hover); color: var(--text); }
+.memo-ins { margin-left: auto; }
+.memo-formats button:hover, .memo-formats button[aria-pressed="true"], .memo-ins:hover { background: var(--hover); color: var(--text); }
+.memo-formats mark { background: var(--hl-y); color: inherit; padding: 0 2px; }
 .note {
-  position: relative; display: block; width: calc(100% + 20px); margin: 10px -10px 0; padding: 6px 10px; min-height: 38px;
+  position: relative; display: block; padding: 6px 10px; min-height: 38px;
   border-radius: 6px; outline: none; cursor: text; white-space: pre-wrap; overflow-wrap: anywhere;
   font-size: 14.5px; line-height: 2.25; color: var(--text); transition: background 0.12s, box-shadow 0.12s;
 }
-.note:hover, .note:focus { background: var(--hover); }
+.note-wrap:not(:focus-within) .note:hover { background: var(--hover); }
 .note.is-empty::before { content: attr(data-ph); position: absolute; left: 10px; top: 6px; color: var(--faint); pointer-events: none; }
 .note.drop-on { background: var(--hover); box-shadow: inset 0 0 0 1.5px var(--pick-ring); }
+.memo-words {
+  position: fixed; z-index: 55; width: min(250px, calc(100vw - 16px)); max-height: min(224px, calc(100vh - 16px));
+  overflow: auto; padding: 4px; border-radius: 7px; background: var(--card); box-shadow: var(--shadow);
+}
+.memo-words button {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 3px 7px;
+  text-align: left; border: none; border-radius: 4px; background: transparent; color: var(--text);
+}
+.memo-words button:hover, .memo-words button[aria-selected="true"] { background: var(--hover); }
+.memo-words [lang="hi"] { font: 500 17px/1.45 var(--hi); }
+.memo-words small { color: var(--muted); font-size: 12px; }
+.memo-words .word-position { margin-left: auto; white-space: nowrap; }
+.memo-words .no-words { display: block; padding: 4px 7px; }
 
 /* 메모 속 단어 칩 */
 .mchip {
@@ -354,6 +379,8 @@ body.no-rom .rom { display: none; }
   transition: background 0.12s;
 }
 .mchip:hover { background: var(--chip-hover); }
+.mchip.memo-linked { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+.note::highlight(memo-reference) { background-color: var(--accent-soft); }
 .mchip.is-editing { color: transparent; }
 .mchip[data-new] { animation: chipIn 0.4s cubic-bezier(0.2, 1.5, 0.4, 1); }
 @keyframes chipIn {
@@ -370,6 +397,7 @@ body.no-rom .rom { display: none; }
 .band-layer { position: absolute; left: 0; top: 0; z-index: -1; overflow: visible; pointer-events: none; }
 .band-layer rect { fill: var(--pick); }
 .bd-sel rect { stroke: var(--pick-ring); stroke-width: 1; }
+.bd-ref rect { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1; }
 
 /* 사용법 */
 .help h2 { font-size: 17px; margin: 34px 0 6px; }
@@ -475,10 +503,10 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
   position: absolute; left: 50%; top: calc(100% + 2px); transform: translateX(-50%);
   font: 500 11.5px/1 var(--ui); color: var(--muted); white-space: nowrap; pointer-events: none; letter-spacing: -0.01em;
 }
-/* 태그: 뜻 옆의 작은 테두리 꼬리표 (뜻이 아니라 형태·문법 같은 짧은 표시) */
+/* 태그: 형태·문법 표시. 투명 테두리로 기존 높이를 유지 */
 .tg {
-  display: inline-block; font-style: normal; font-size: 10.5px; line-height: 1; color: var(--muted);
-  border: 1px solid var(--chip-bd); border-radius: 3px; padding: 1px 3px; margin-left: 3px; vertical-align: 1px;
+  display: inline-block; font-style: normal; font-size: 10.5px; line-height: 1; color: var(--tag);
+  border: 1px solid transparent; padding: 1px 3px; margin-left: 3px; vertical-align: 1px;
 }
 .gl > .tg:first-child, .tgs > .tg:first-child { margin-left: 0; }
 /* 뜻 아래 줄의 태그 */

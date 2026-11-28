@@ -1,6 +1,6 @@
 import { VERSION, lastOpenStr, wordsOf, parsePaste, renderHindi, esc, fmtDate, weekday, todayStr, noteToHTML, noteToPlain, tagList, remapNoteChips } from './shared.js';
 import { renderRoman, romanizeWord } from './roman.js';
-import { initMemo, serializeNote, refreshEmpty, reapplySelection, clearSelection, refreshSelBand } from './memo.js';
+import { initMemo, memoToolbarHTML, serializeNote, refreshEmpty, reapplySelection, clearSelection, refreshSelBand, refreshMemoLinks } from './memo.js';
 import { drawLinks, linkWords } from './links.js';
 import { drawMarks, hasMark, drawBand, applyBreakSpace, drawGaps, fitGloss } from './marks.js';
 import { parseCode, toCode, promptFor, planApply } from './dhcode.js';
@@ -340,6 +340,7 @@ function renderDay() {
   closeLinkMenu();
   $$('.sent .hi', main).forEach(watchHi);
   drawAllLinks();
+  refreshMemoLinks();
   bindPaste();
 }
 
@@ -430,7 +431,10 @@ function sentBodyHTML(s) {
     <p class="hi" lang="hi">${renderHindi(s.hi, s.words)}</p>
     <p class="rom">${renderRoman(s.hi, state.day?.pron)}</p>
     <p class="ko">${esc(s.ko)}</p>
-    <div class="note-wrap"><div class="note" contenteditable="true" spellcheck="false" data-ph="메모">${noteToHTML(noteSavers.get(s.id)?.text ?? s.note)}</div></div>`;
+    <div class="note-wrap">
+      ${memoToolbarHTML()}
+      <div class="note" contenteditable="true" role="textbox" aria-label="문장 메모" aria-multiline="true" aria-autocomplete="list" spellcheck="false" data-ph="메모 쓰기">${noteToHTML(noteSavers.get(s.id)?.text ?? s.note)}</div>
+    </div>`;
 }
 
 function rerenderHi(sid) {
@@ -570,6 +574,18 @@ document.addEventListener('input', (e) => {
 document.addEventListener('keydown', (e) => {
   const a = taAuto;
   taAuto = null;
+  // 글머리 줄에서 Enter: 다음 줄도 글머리, 빈 글머리면 글머리 끝내기 (Shift+Enter는 그냥 줄바꿈)
+  const ta = e.target;
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && ta.matches?.('textarea.pop-note') && ta.selectionStart === ta.selectionEnd) {
+    const off = ta.selectionStart, ls = ta.value.lastIndexOf('\n', off - 1) + 1;
+    let le = ta.value.indexOf('\n', off);
+    if (le < 0) le = ta.value.length;
+    if (!ta.value.startsWith('• ', ls) || off < ls + 2) return;
+    e.preventDefault();
+    if (!ta.value.slice(ls + 2, le).trim()) { ta.setSelectionRange(ls, le); document.execCommand('insertText', false, ''); }
+    else document.execCommand('insertText', false, '\n• ');
+    return;
+  }
   if (e.key !== 'Backspace' || a?.ta !== e.target || a.ta.selectionStart !== a.pos || a.ta.selectionEnd !== a.pos) return;
   e.preventDefault();
   a.ta.setSelectionRange(a.pos - a.n, a.pos);
@@ -707,7 +723,7 @@ penBar.innerHTML = `
   <span class="pb-sep"></span>
   <button data-pen="ul" title="밑줄"><svg viewBox="0 0 20 20" width="18" height="18"><path d="M6 4v5.5a4 4 0 0 0 8 0V4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M4.5 16.5h11" stroke="var(--pen)" stroke-width="1.8" stroke-linecap="round"/></svg></button>
   <button data-pen="circle" title="동그라미"><svg viewBox="0 0 20 20" width="18" height="18"><path d="M13.8 4.6C12.6 3.9 11.3 3.6 10 3.6 5.9 3.6 3 6.4 3 10s2.9 6.4 7 6.4 7-2.8 7-6.4c0-1.8-.7-3.2-2-4.4-.9-.8-2.3-1.4-3.6-1.6" fill="none" stroke="var(--pen)" stroke-width="1.6" stroke-linecap="round"/></svg></button>
-  <button data-pen="clause" title="절 괄호"><svg viewBox="0 0 20 20" width="18" height="18"><path d="M7 4H4.5v12H7M13 4h2.5v12H13" fill="none" stroke="var(--pen)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.5 10h3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-dasharray="0.1 2.4"/></svg></button>
+  <button data-pen="clause" title="절 괄호"><svg viewBox="0 0 20 20" width="18" height="18"><path d="M7 4H4.5v12H7M13 4h2.5v12H13" fill="none" stroke="var(--structure-pen)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.5 10h3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-dasharray="0.1 2.4"/></svg></button>
   <button data-pen="strike" title="취소선"><svg viewBox="0 0 20 20" width="18" height="18"><path d="M13.5 6c-.6-1.3-1.9-2-3.6-2-2 0-3.4 1.1-3.4 2.6 0 3.3 7.2 2 7.2 5.8 0 1.6-1.5 2.9-3.7 2.9-1.9 0-3.3-.8-3.9-2.3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M3.5 10h13" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
   <span class="pb-sep"></span>
   <button data-pen="phrase" class="pb-txt" title="구 뜻">구 뜻</button>
@@ -1017,6 +1033,7 @@ function applyNoteRemap(remap, deleted = false) {
     refreshEmpty(el);
     markXref(el);
   }
+  refreshMemoLinks();
   persistNoteDrafts();
 }
 // 창을 닫거나 숨길 때: 기다리던 저장을 바로 보냄
@@ -1532,7 +1549,7 @@ function renderHelp() {
         ['더블클릭', '단어 팝업 열기'],
         [`${k('M')} ${k('F')} ${k('0')}`, '팝업에서 남성 / 여성 / 없음'],
         [k('Enter') + ' · ' + k('Esc'), '팝업 닫기 (입력 내용은 자동 저장)'],
-        ['태그', '뜻이 아닌 짧은 꼬리표 (사격, 여격, 과거분사 등). 쉼표로 여러 개 적을 수 있고, 단어 뜻 옆에 작게 표시'],
+        ['태그', '사격, 여격, 과거분사 같은 짧은 꼬리표. 쉼표로 여러 개 적을 수 있고, 단어 뜻 아래에 작게 표시'],
         ['메모', '원형·변화형·용법 등 자유롭게. 단어장 검색에도 걸림'],
         ['발음', '로마자는 자동 변환. 틀리면 팝업의 발음 칸에서 고치면 그 단어가 나오는 모든 문장에 적용. 지우면 자동으로 돌아감'],
         ['로마자 버튼', '날짜 제목 아래 "로마자"로 보이기 / 숨기기'],
@@ -1558,6 +1575,7 @@ function renderHelp() {
         ['마우스 올리기', '양 끝 단어 강조'],
       ])}
       ${sec('메모에 단어 넣기', [
+        [k('@'), '현재 문장의 단어를 띄움. 단어나 뜻으로 좁히고 ' + k('↑') + ' ' + k('↓') + '로 이동, ' + k('Enter') + '로 삽입, ' + k('Esc') + '로 닫기'],
         ['끌어서 놓기', '단어(또는 선택한 단어 전체)를 메모로 끌면 삽입 막대가 단어 사이에 붙음. 마지막 줄 아래에 놓으면 새 줄'],
         [k('Shift') + ' 누른 채 끌기', '글자 단위로 위치 잡기 (조사 바로 앞 등)'],
         ['"메모에 넣기"', '단어를 선택하면 그 문장 메모 칸 오른쪽 위에 나타남. 그 메모에 커서가 있으면 커서 자리, 없으면 메모 끝'],
@@ -1565,6 +1583,7 @@ function renderHelp() {
         [k('Esc'), '끌던 중 취소'],
       ])}
       ${sec('메모 글씨', [
+        ['편집 도구', '메모 칸에 커서를 놓으면 굵게 · 기울임 · 밑줄 · 형광펜 · 현재 줄 글머리 버튼이 나타남'],
         [k('Ctrl+B') + ' · ' + k('Ctrl+I') + ' · ' + k('Ctrl+U'), '굵게 · 기울임 · 밑줄'],
         [k('Ctrl+Shift+H'), '형광펜 (형광펜 안에서 다시 누르면 풂)'],
         ['기호로 쓰기', '<code>**굵게**</code> <code>*기울임*</code> <code>__밑줄__</code> <code>==형광펜==</code>'],
@@ -1573,7 +1592,8 @@ function renderHelp() {
         ['단어·구 메모', '<code>- </code> → • 와 화살표만 (글자로 바뀜)'],
       ])}
       ${sec('메모 속 칩', [
-        ['클릭', '칩 앞(왼쪽 절반) 또는 뒤(오른쪽 절반)에 커서'],
+        ['칩 클릭', '원문 단어 강조를 켜고 끔. 칩 앞(왼쪽 절반)이나 뒤(오른쪽 절반)에 커서'],
+        ['원문 단어 선택', '그 단어를 참조하는 메모 줄을 강조'],
         ['끌기', '메모 안에서 위치 이동, 다른 문장 메모로도 이동'],
         [k('Backspace'), '칩 통째로 삭제'],
         ['더블클릭', '칩 글자 수정. ' + k('Enter') + ' · 바깥 클릭이면 저장(칩 유지), ' + k('Esc') + '면 취소, 글자를 다 지우면 칩 삭제'],
@@ -1722,7 +1742,7 @@ function vrowHTML(it, sentences) {
   const occHTML = it.occ.map(({ sid, idx, b }) => {
     const s = sentences[sid];
     const tmp = document.createElement('p');
-    tmp.innerHTML = renderHindi(s.hi, s.words);
+    tmp.innerHTML = renderHindi(s.hi, s.words, { showTags: false, showNoteDots: false });
     for (let i = idx; i <= (b ?? idx); i++) $(`.w[data-i="${i}"]`, tmp)?.classList.add('hl');
     return `<div class="vocc" data-date="${s.date}" data-sid="${sid}" data-idx="${idx}"${b != null ? ` data-b="${b}"` : ''} title="이 문장으로 이동">
       <div class="d">${fmtDate(s.date, 'short')} · ${s.pos}번 <span class="go">문장으로 →</span></div>

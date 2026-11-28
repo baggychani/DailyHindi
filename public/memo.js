@@ -1,9 +1,107 @@
 // 단어 선택 · 메모 칸(칩 편집기) · 끌어다 넣기
-import { chipHTML, chipMarkup, chipLabel, bulHTML, arrHTML, cfxHTML } from './shared.js';
+import { chipHTML, chipMarkup, chipLabel, bulHTML, arrHTML, cfxHTML, esc } from './shared.js';
 import { drawBand } from './marks.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+
+const FORMATS = [
+  ['bold', '굵게 (Ctrl+B)', '<b>B</b>'],
+  ['italic', '기울임 (Ctrl+I)', '<i>I</i>'],
+  ['underline', '밑줄 (Ctrl+U)', '<u>U</u>'],
+  ['highlight', '형광펜 (Ctrl+Shift+H)', '<mark>형광펜</mark>'],
+  ['bullet', '현재 줄 글머리', '• 목록'],
+];
+
+export function memoToolbarHTML() {
+  return `<div class="note-tools"><div class="memo-formats" role="group" aria-label="메모 서식">${FORMATS.map(([cmd, label, html]) =>
+    `<button type="button" data-format="${cmd}" title="${label}" aria-label="${label}" aria-pressed="false">${html}</button>`).join('')}</div></div>`;
+}
+
+function selectionIn(note) {
+  const sel = getSelection();
+  if (!sel.rangeCount || !note.contains(sel.anchorNode) || !note.contains(sel.focusNode)) return null;
+  return sel.getRangeAt(0);
+}
+
+// 입력·붙여넣기의 BR, 개행, 문단을 줄 경계로 쓴다. 글머리 안은 같은 항목이다.
+function noteLineRanges(note) {
+  const lines = [];
+  const next = document.createRange();
+  next.selectNodeContents(note);
+  const append = (end, endOffset, start, startOffset) => {
+    const line = next.cloneRange();
+    line.setEnd(end, endOffset);
+    lines.push(line);
+    next.setStart(start, startOffset);
+  };
+  const visit = (parent) => [...parent.childNodes].forEach((node, index) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      for (let i = node.data.indexOf('\n'); i >= 0; i = node.data.indexOf('\n', i + 1)) append(node, i, node, i + 1);
+    } else if (node.nodeName === 'BR') {
+      append(parent, index, parent, index + 1);
+    } else if (node.nodeType === Node.ELEMENT_NODE && !node.matches('.li, [contenteditable="false"]')) {
+      const block = node.matches('div, p');
+      if (block) append(parent, index, node, 0);
+      visit(node);
+      if (block) append(node, node.childNodes.length, parent, index + 1);
+    }
+  });
+  visit(note);
+  lines.push(next);
+  return lines;
+}
+
+function toggleBullet(note) {
+  const caret = selectionIn(note);
+  if (!caret) return;
+  const bullet = liOf(note);
+  const line = bullet ? document.createRange() : noteLineRanges(note).find((range) => range.comparePoint(caret.startContainer, caret.startOffset) === 0);
+  if (!line) return;
+  if (bullet) line.selectNode(bullet);
+  const box = document.createElement('div');
+  box.append(line.cloneContents());
+  const previous = box.querySelector('.li');
+  let html;
+  if (previous) {
+    previous.querySelector('.bul')?.remove();
+    html = previous.innerHTML || ZW;
+  } else {
+    html = `<span class="li" data-new-bullet>${bulHTML}${box.innerHTML || ZW}</span>`;
+  }
+  const sel = getSelection();
+  sel.removeAllRanges();
+  sel.addRange(line);
+  document.execCommand('insertHTML', false, html);
+  const inserted = note.querySelector('[data-new-bullet]');
+  if (inserted) {
+    inserted.removeAttribute('data-new-bullet');
+    const range = document.createRange();
+    range.selectNodeContents(inserted);
+    range.collapse(false);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+}
+
+function syncFormats(note) {
+  const toolbar = note.closest('.note-wrap')?.querySelector('.memo-formats');
+  if (!toolbar || !selectionIn(note)) return;
+  const anchor = getSelection().anchorNode;
+  const element = anchor.nodeType === Node.ELEMENT_NODE ? anchor : anchor.parentElement;
+  $$('[data-format]', toolbar).forEach((button) => {
+    const cmd = button.dataset.format;
+    const pressed = cmd === 'highlight' ? !!element.closest('mark') : cmd === 'bullet' ? !!liOf(note) : document.queryCommandState(cmd);
+    button.setAttribute('aria-pressed', String(pressed));
+  });
+}
+
+function applyFormat(note, cmd) {
+  if (cmd === 'highlight') toggleMark(note);
+  else if (cmd === 'bullet') toggleBullet(note);
+  else document.execCommand(cmd);
+  syncFormats(note);
+}
 
 // ───────────────────────── 형광펜 (메모 글씨): 선택 부분을 <mark>로 감싸거나, 이미 형광펜 안이면 풂
 function toggleMark(note) {
@@ -289,7 +387,8 @@ function caretRect(ed, { range, mode }) {
 }
 
 function adjChar(r, dir) {
-  const n = r.startContainer, o = r.startOffset;
+  const n = dir < 0 ? r.startContainer : r.endContainer;
+  const o = dir < 0 ? r.startOffset : r.endOffset;
   const edge = (c) => {
     if (!c) return '';
     if (c.nodeName === 'BR') return '\n';
@@ -320,13 +419,141 @@ function insertChip(ed, { range, mode }, frag) {
   refreshEmpty(ed);
 }
 
+// @ 뒤의 입력만 단어 칩으로 바꾼다. 후보를 고르기 전에는 일반 메모 글자다.
+let picker = null;
+
+function pickerRange(note) {
+  const caret = selectionIn(note);
+  if (!caret?.collapsed || caret.startContainer.nodeType !== Node.TEXT_NODE) return null;
+  const node = caret.startContainer;
+  const match = node.data.slice(0, caret.startOffset).match(/(?:^|[\s([{\u200B])@([^\s@<>]*)$/u);
+  if (!match) return null;
+  const range = caret.cloneRange();
+  range.setStart(node, caret.startOffset - match[1].length - 1);
+  const preceding = adjChar(range, -1);
+  if (preceding && !/[\s([{\u200B]/u.test(preceding)) return null;
+  return { range, query: match[1].normalize('NFC').toLowerCase() };
+}
+
+function closePicker() {
+  if (!picker) return;
+  picker.panel.remove();
+  picker.note.removeAttribute('aria-controls');
+  picker.note.removeAttribute('aria-activedescendant');
+  picker = null;
+}
+
+function positionPicker() {
+  if (!picker) return;
+  const { note, panel, range } = picker;
+  if (!note.isConnected || document.activeElement !== note) return closePicker();
+  const caret = range.cloneRange();
+  caret.collapse(false);
+  const { x, top, h } = caretRect(note, { range: caret, mode: 'inline' });
+  if (top + h < 0 || top > innerHeight) return closePicker();
+  const left = Math.max(8, Math.min(x, innerWidth - panel.offsetWidth - 8));
+  const below = top + h + 5;
+  const y = below + panel.offsetHeight <= innerHeight - 8 ? below : Math.max(8, top - panel.offsetHeight - 5);
+  Object.assign(panel.style, { left: `${left}px`, top: `${y}px` });
+}
+
+function selectPickerWord(index) {
+  if (!picker?.choices.length) return;
+  picker.index = (index + picker.choices.length) % picker.choices.length;
+  const options = $$('[role="option"]', picker.panel);
+  options.forEach((option, i) => option.setAttribute('aria-selected', String(i === picker.index)));
+  const selected = options[picker.index];
+  picker.note.setAttribute('aria-activedescendant', selected.id);
+  selected.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+function updatePicker(note) {
+  const typed = pickerRange(note);
+  const sent = note.closest('.sent');
+  if (!typed || !sent) return closePicker();
+  if (picker && picker.note !== note) closePicker();
+  if (!picker) {
+    const panel = document.createElement('div');
+    panel.id = 'memo-word-options';
+    panel.className = 'memo-words';
+    panel.setAttribute('role', 'listbox');
+    panel.setAttribute('aria-label', '현재 문장의 단어');
+    note.closest('.note-wrap').append(panel);
+    note.setAttribute('aria-controls', panel.id);
+    picker = { note, panel };
+  }
+  picker.range = typed.range;
+  if (picker.query !== typed.query || picker.sid !== sent.dataset.id) {
+    const words = $$('.hi .w[data-i]', sent).map((word) => ({
+      text: wordText(word), idx: Number(word.dataset.i),
+      gloss: word.classList.contains('hasgl') ? $('.gt', word).textContent : '',
+    }));
+    const choices = words.filter(({ text, gloss }) => [text, gloss].some((value) => value.normalize('NFC').toLowerCase().includes(typed.query)));
+    Object.assign(picker, { choices, query: typed.query, sid: sent.dataset.id, index: 0 });
+    picker.panel.innerHTML = choices.length ? choices.map(({ text, idx, gloss }, i) => {
+      const repeated = words.some((word) => word.idx !== idx && word.text === text);
+      return `<button type="button" id="memo-word-${i}" role="option" aria-selected="false" tabindex="-1" data-word-choice="${i}">
+        <span lang="hi">${esc(text)}</span>${gloss ? `<small>${esc(gloss)}</small>` : ''}${repeated ? `<small class="word-position">${idx + 1}번째</small>` : ''}</button>`;
+    }).join('') : '<small class="no-words" role="status">일치하는 단어가 없어요.</small>';
+    note.removeAttribute('aria-activedescendant');
+    positionPicker();
+    if (choices.length) selectPickerWord(0);
+  } else {
+    positionPicker();
+  }
+}
+
+function insertPickerWord(index) {
+  const word = picker?.choices[index];
+  if (!word) return;
+  const { note, range, sid } = picker;
+  closePicker();
+  insertChip(note, { range, mode: 'inline' }, { text: word.text, sid, idxs: [word.idx] });
+}
+
 // ───────────────────────── 단어 선택
 // sel: { sid, idxs:Set, anchor } — 한 문장 안에서만
 let sel = null;
 let root;
+let pinnedChip = null;
+let pinnedSource = null;
 
 const wordText = (w) => w.querySelector('.wt').firstChild.textContent;
 const sentOf = (sid) => $(`.sent[data-id="${sid}"]`, root);
+
+function chipReference(chip) {
+  const [sid, list] = chip.dataset.ref.split(':');
+  return { sid: Number(sid), idxs: list.split(',').map(Number) };
+}
+
+export function refreshMemoLinks() {
+  const previous = pinnedSource;
+  if (!pinnedChip?.isConnected) pinnedChip = null;
+  pinnedSource = pinnedChip ? chipReference(pinnedChip) : null;
+  for (const sid of new Set([previous?.sid, pinnedSource?.sid])) {
+    if (sid == null) continue;
+    const sent = sentOf(sid);
+    if (sent) drawBand($('.hi', sent), sid === pinnedSource?.sid ? pinnedSource.idxs : [], 'ref');
+  }
+  const source = pinnedSource || sel;
+  const indices = new Set(source?.idxs);
+  const notes = new Map();
+  for (const chip of $$('.sent .note .mchip', root)) {
+    const reference = chipReference(chip);
+    const linked = source?.sid === reference.sid && reference.idxs.some((idx) => indices.has(idx));
+    chip.classList.toggle('memo-linked', linked);
+    if (linked) {
+      const note = chip.closest('.note');
+      if (!notes.has(note)) notes.set(note, []);
+      notes.get(note).push(chip);
+    }
+  }
+  if (typeof Highlight === 'undefined' || !CSS.highlights) return;
+  const lines = [...notes].flatMap(([note, chips]) =>
+    noteLineRanges(note).filter((line) => chips.some((chip) => line.intersectsNode(chip))));
+  if (lines.length) CSS.highlights.set('memo-reference', new Highlight(...lines));
+  else CSS.highlights.delete('memo-reference');
+}
 
 /** 선택한 단어들 → 칩 글자. 이어진 단어는 공백, 떨어진 단어는 " … " */
 function fragmentOf(sid, idxs) {
@@ -346,7 +573,8 @@ function fragmentOf(sid, idxs) {
 export function reapplySelection() {
   $$('.sent .hi .w.picked', root).forEach((w) => w.classList.remove('picked'));
   $$('.sent .hi > svg.bd-sel', root).forEach((b) => b.remove());
-  $$('.memo-ins', root).forEach((b) => { b.parentElement.classList.remove('has-ins'); b.remove(); });
+  $$('.memo-ins', root).forEach((b) => { b.closest('.note-wrap').classList.remove('has-ins'); b.remove(); });
+  refreshMemoLinks();
   emitSelect();
   if (!sel) return;
   const s = sentOf(sel.sid);
@@ -359,7 +587,7 @@ export function reapplySelection() {
   b.type = 'button';
   b.className = 'memo-ins';
   b.textContent = sel.idxs.size > 1 ? `${sel.idxs.size}개 메모에 넣기` : '메모에 넣기';
-  wrap.append(b);
+  $('.note-tools', wrap).append(b);
   wrap.classList.add('has-ins');
 }
 
@@ -425,12 +653,14 @@ function startMarquee(e, hi) {
 
 export function clearSelection() {
   sel = null;
+  pinnedChip = null;
   reapplySelection();
 }
 
 /** 줄 간격·위치가 바뀌어 다시 그릴 때: 이 문장에 선택이 있으면 띠도 다시 */
 export function refreshSelBand(hi, sid) {
   drawBand(hi, sel && sel.sid === sid ? [...sel.idxs] : [], 'sel');
+  if (pinnedSource?.sid === sid) drawBand(hi, pinnedSource.idxs, 'ref');
 }
 
 function selectWord(w, mode) {
@@ -568,17 +798,33 @@ export function initMemo({ root: r, scroller, onDragStart, onLinkPreview, onLink
   caretEl.className = 'drop-caret';
   caretEl.hidden = true;
   document.body.appendChild(caretEl);
+  let toolbarSelection = null;
+  let composing = false;
 
   // 드래그 직후의 click은 무시 / "메모에 넣기" 버튼
   root.addEventListener('click', (e) => {
     if (suppressClick) { e.stopImmediatePropagation(); e.preventDefault(); return; }
     if (e.target.closest('.memo-ins')) insertSelection();
+    const option = e.target.closest('[data-word-choice]');
+    if (option) insertPickerWord(Number(option.dataset.wordChoice));
+    const format = e.target.closest('.memo-formats button');
+    if (format) {
+      const note = $('.note', format.closest('.note-wrap'));
+      const range = selectionIn(note) || (toolbarSelection?.note === note && toolbarSelection.range);
+      note.focus({ preventScroll: true });
+      if (range && note.contains(range.startContainer) && note.contains(range.endContainer)) {
+        const selection = getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
+      applyFormat(note, format.dataset.format);
+    }
   }, true);
 
   // 단어·칩·버튼을 눌러도 메모의 포커스와 커서가 그대로 남게
   root.addEventListener('mousedown', (e) => {
-    if (e.target.closest('.sent .hi .w, .note .mchip, .memo-ins')) e.preventDefault();
-    else if (sel && !e.target.closest('.note, #pop')) clearSelection(); // 빈 곳 클릭 → 선택 해제
+    if (e.target.closest('.sent .hi .w, .note .mchip, .memo-ins, .memo-formats button, .memo-words button')) e.preventDefault();
+    else if ((sel || pinnedChip) && !e.target.closest('.note-wrap, #pop')) clearSelection(); // 빈 곳 클릭 → 선택 해제
   });
 
   root.addEventListener('pointerdown', (e) => {
@@ -643,8 +889,16 @@ export function initMemo({ root: r, scroller, onDragStart, onLinkPreview, onLink
       if (!drag.started) {
         endDrag();
         // 그냥 클릭: 단어는 선택 (Ctrl = 추가/해제, Shift = 범위), 칩은 클릭한 쪽(앞/뒤)에 커서
-        if (w) selectWord(w, mods.ctrl ? 'toggle' : mods.shift ? 'range' : 'single');
-        else caretBeside(chip, sx);
+        if (w) {
+          closePicker();
+          pinnedChip = null;
+          selectWord(w, mods.ctrl ? 'toggle' : mods.shift ? 'range' : 'single');
+        } else {
+          closePicker();
+          pinnedChip = pinnedChip === chip ? null : chip;
+          caretBeside(chip, sx);
+          refreshMemoLinks();
+        }
         return;
       }
       suppressClick = true;
@@ -681,23 +935,64 @@ export function initMemo({ root: r, scroller, onDragStart, onLinkPreview, onLink
   window.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     if (drag?.started) cancelDrag();
-    else if (sel) clearSelection();
+    else if (sel || pinnedChip) clearSelection();
   });
 
   // 메모 안: Enter는 줄바꿈, 붙여넣기는 일반 텍스트로
   root.addEventListener('keydown', (e) => {
     if (!e.target.classList?.contains('note')) return;
-    if (e.key === 'Backspace' && !e.isComposing && listBackspace(e.target)) { e.preventDefault(); return; }
+    if (composing || e.isComposing || e.keyCode === 229) return;
+    if (picker?.note === e.target) {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closePicker(); return; }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && picker.choices.length) {
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          selectPickerWord(picker.index + (e.key === 'ArrowDown' ? 1 : -1));
+          return;
+        }
+        if (e.key === 'Enter') { e.preventDefault(); insertPickerWord(picker.index); return; }
+      }
+    }
+    if (e.key === 'Backspace' && listBackspace(e.target)) { e.preventDefault(); return; }
     if (undoAuto(e)) return;
-    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); if (!e.shiftKey && listEnter(e.target)) return; document.execCommand('insertLineBreak'); }
+    if (e.key === 'Enter') { e.preventDefault(); if (!e.shiftKey && listEnter(e.target)) return; document.execCommand('insertLineBreak'); }
     // 글씨 서식 (한글 자판이어도 되게 e.code로)
     if ((e.ctrlKey || e.metaKey) && !e.altKey) {
       const cmd = !e.shiftKey && { KeyB: 'bold', KeyI: 'italic', KeyU: 'underline' }[e.code];
-      if (cmd) { e.preventDefault(); document.execCommand(cmd); }
-      else if (e.shiftKey && e.code === 'KeyH') { e.preventDefault(); toggleMark(e.target); }
+      if (cmd) { e.preventDefault(); applyFormat(e.target, cmd); }
+      else if (e.shiftKey && e.code === 'KeyH') { e.preventDefault(); applyFormat(e.target, 'highlight'); }
     }
   });
-  root.addEventListener('input', (e) => { if (e.target.classList?.contains('note')) autoFormat(e.target, e); });
+  root.addEventListener('input', (e) => {
+    const note = e.target;
+    if (!note.classList?.contains('note')) return;
+    autoFormat(note, e);
+    if (!composing && !e.isComposing) updatePicker(note);
+    if (pinnedChip || sel) refreshMemoLinks();
+  });
+  root.addEventListener('compositionstart', (e) => { if (e.target.matches('.note')) composing = true; });
+  root.addEventListener('compositionend', (e) => {
+    if (!e.target.matches('.note')) return;
+    composing = false;
+    if (document.activeElement === e.target) updatePicker(e.target);
+  });
+  root.addEventListener('focusout', (e) => {
+    if (!e.target.matches('.note')) return;
+    composing = false;
+    if (picker?.note === e.target) closePicker();
+  });
+  document.addEventListener('selectionchange', () => {
+    const note = document.activeElement;
+    if (!note?.matches('.note')) return;
+    const range = selectionIn(note);
+    if (range) {
+      toolbarSelection = { note, range: range.cloneRange() };
+      syncFormats(note);
+    }
+    if (picker?.note === note && !composing) updatePicker(note);
+  });
+  scroller.addEventListener('scroll', positionPicker, { passive: true });
+  window.addEventListener('resize', positionPicker);
   root.addEventListener('mousedown', () => { lastAuto = null; });
   root.addEventListener('paste', (e) => {
     if (!e.target.closest?.('.note')) return;
@@ -718,11 +1013,12 @@ export function initMemo({ root: r, scroller, onDragStart, onLinkPreview, onLink
     hoverChip = chip;
     $$('.sent .hi > svg.bd-hov', root).forEach((b) => b.remove());
     if (!chip) return;
-    const [sid, list] = chip.dataset.ref.split(':');
+    const { sid, idxs } = chipReference(chip);
     const s = sentOf(sid);
-    if (s) drawBand($('.hi', s), list.split(',').map(Number), 'hov');
+    if (s) drawBand($('.hi', s), idxs, 'hov');
   };
   root.addEventListener('mouseover', (e) => syncHover(e.target.closest('.note .mchip')));
+  root.addEventListener('mouseleave', () => syncHover(null));
   root.addEventListener('input', () => { if (hoverChip && !hoverChip.isConnected) syncHover(null); });
 }
 

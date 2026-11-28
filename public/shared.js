@@ -55,7 +55,7 @@ export const esc = (s) =>
 export const tagList = (s) => String(s ?? '').split(',').map((t) => t.trim()).filter(Boolean);
 
 /** 힌디어 문장을 단어 span으로 렌더링 (성별 배지 + 뜻 + 태그) */
-export function renderHindi(hi, anns = [], { showAnn = true } = {}) {
+export function renderHindi(hi, anns = [], { showAnn = true, showTags = true, showNoteDots = true } = {}) {
   const map = new Map((anns || []).map((a) => [a.idx, a]));
   return tokenize(hi)
     .map((t) => {
@@ -64,14 +64,15 @@ export function renderHindi(hi, anns = [], { showAnn = true } = {}) {
       const a = showAnn ? map.get(t.idx) : null;
       const cls = ['w'];
       if (a?.gloss) cls.push('hasgl');
-      if (a?.note) cls.push('hasnote');
+      const hasNote = showNoteDots && !!a?.note;
+      if (hasNote) cls.push('hasnote');
       const badge = a?.gender ? `<span class="g g-${a.gender}">${a.gender}</span>` : '';
-      // 뜻 줄(단어 아래): 뜻 · 태그(작은 테두리 꼬리표) · 메모 표시 점 — 글자 위·옆은 마트라와 겹침
-      const tags = tagList(a?.tags).map((x) => `<i class="tg">${esc(x)}</i>`).join('');
+      // 뜻 줄(단어 아래): 뜻 · 태그 · 메모 표시 점 — 글자 위·옆은 마트라와 겹침
+      const tags = showTags ? tagList(a?.tags).map((x) => `<i class="tg">${esc(x)}</i>`).join('') : '';
       // 뜻이 있으면 태그는 그 아래 줄(.tgs), 뜻이 없으면 뜻 자리에
-      const nd = a?.note ? '<i class="nd"></i>' : '';
+      const nd = hasNote ? '<i class="nd"></i>' : '';
       // .gt = 뜻 글자(길면 … 로 자름), 메모 점은 가운데 맞춤에 안 들어가게 따로
-      const gloss = !(a?.gloss || a?.note || tags) ? ''
+      const gloss = !(a?.gloss || hasNote || tags) ? ''
         : a.gloss ? `<span class="gl"><span class="gt">${esc(a.gloss)}</span>${nd}${tags ? `<span class="tgs">${tags}</span>` : ''}</span>`
         : tags ? `<span class="gl"><span class="gt">${tags}</span>${nd}</span>`
         : `<span class="gl">${nd}</span>`;

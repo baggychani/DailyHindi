@@ -2,7 +2,7 @@ import { wordsOf, parsePaste, renderHindi, esc, fmtDate, weekday, todayStr, note
 import { renderRoman, romanizeWord } from './roman.js';
 import { initMemo, serializeNote, refreshEmpty, reapplySelection, clearSelection, refreshSelBand } from './memo.js';
 import { drawLinks, linkWords } from './links.js';
-import { drawMarks, hasMark, drawBand } from './marks.js';
+import { drawMarks, hasMark, drawBand, applyBreakSpace, drawGaps } from './marks.js';
 import { parseCode, toCode, promptFor, planApply } from './dhcode.js';
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -364,13 +364,33 @@ function drawSent(sid, extra = {}) {
   const s = findSent(sid);
   const hi = $(`.sent[data-id="${sid}"] .hi`, main);
   if (!s || !hi) return;
+  applyBreakSpace(hi, s.breaks || []); // 빗금 자리를 먼저 벌려야 화살표·펜이 맞는 위치에
   drawLinks(hi, s.links || [], {
     selected: lkSel?.sid === s.id ? lkSel.id : null, fresh: lkFresh,
     phrases: s.phrases || [], marks: s.marks || [], phSel: phState?.sid === s.id ? phState.id : null, ...extra,
   });
-  drawMarks(hi, s.marks || []); // 화살표가 줄 간격을 바꾼 뒤에 잼
+  drawMarks(hi, s.marks || [], s.breaks || []); // 화살표가 줄 간격을 바꾼 뒤에 잼
+  drawGaps(hi, s.breaks || []);
   refreshSelBand(hi, s.id);     // 선택 띠는 펜 표시보다 아래 층이라 펜 표시 다음에
 }
+
+// 끊어 읽기: 단어 사이를 누르면 / → // → 없음
+main.addEventListener('click', async (e) => {
+  const g = e.target.closest?.('.sent .hi .gap');
+  if (!g) return;
+  const sid = Number(g.closest('.sent').dataset.id), after = Number(g.dataset.after);
+  const s = findSent(sid);
+  if (!s) return;
+  const cur = (s.breaks || []).find((b) => b.after === after)?.level || 0;
+  const next = (cur + 1) % 3;
+  const list = (s.breaks || []).filter((b) => b.after !== after);
+  if (next) list.push({ after, level: next });
+  s.breaks = list.sort((a, b) => a.after - b.after); // 바로 그려 보이고, 서버 값으로 맞춤
+  drawSent(sid);
+  const r = await api('PUT', `/api/sentences/${sid}/breaks`, { breaks: s.breaks });
+  s.breaks = r.breaks;
+  drawSent(sid);
+});
 function drawAllLinks() { for (const s of state.day?.sentences || []) drawSent(s.id); }
 
 // 창 크기·글꼴 로딩으로 줄바꿈이 바뀌면 다시 그림
@@ -1158,6 +1178,7 @@ function codeRefHTML() {
       [hc('circle'), `동그라미 (이어진 단어). ${hc('circle "सुबह की चाय"')}`],
       [hc('link'), `화살표. 방향 <code>-&gt;</code> <code>&lt;-</code> <code>&lt;-&gt;</code> <code>--</code>. ${hc('link मुझे -> पसंद label="주어"')}`],
       [hc('memo'), `문장 메모. 한 줄은 ${hc('memo "…"')}, 여러 줄은 <code>memo """</code> 와 <code>"""</code> 사이`],
+      [hc('cut'), `끊어 읽기. 문장(또는 일부)에 <code>/</code> 나 <code>//</code> 를 끼워 씀. ${hc('cut "मुझे सुबह की चाय / बहुत पसंद है"')}`],
       [hc('pron'), `로마자 발음 고치기 (그 단어가 나오는 모든 문장). ${hc('pron चाय chaay')}`],
     ])}
     ${helpSec('단어 가리키기', [
@@ -1187,6 +1208,8 @@ ul "पसंद है"
 circle बहुत
 # 화살표
 link मुझे -> पसंद label="주어"
+# 끊어 읽기
+cut "मुझे सुबह की चाय / बहुत पसंद है"
 memo """
 {मुझे + पसंद है}: '나에게 마음에 들다' 구조
 2번 문장의 {2:चाय}와 비교
@@ -1232,6 +1255,10 @@ function renderHelp() {
         ['이어진 단어 선택', '도구 막대 "구 뜻" → 여러 단어 묶음에 뜻·메모'],
         ['자리', '단어 뜻이 없으면 단어 뜻 자리에, 있으면 그 아래 줄에 괄호와 함께'],
         ['구 뜻 클릭', '고치기 · 지우기. 뜻과 메모를 다 비우면 구도 지워짐'],
+      ])}
+      ${sec('끊어 읽기', [
+        ['단어 사이 누르기', '마우스를 올리면 흐린 빗금. 누를 때마다 / → // → 없음'],
+        ['PDF', '펜 표시를 넣으면 같이 나옴'],
       ])}
       ${sec('연결 화살표', [
         ['단어를 다른 단어 위에 놓기', '같은 문장 안에서 끌어다 놓으면 화살표. 여러 단어를 선택해서 끌면 그 묶음에서 출발'],

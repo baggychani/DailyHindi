@@ -245,6 +245,18 @@ h1.title { font-size: 40px; font-weight: 700; letter-spacing: -0.025em; line-hei
 .mk-circle { stroke-width: 1.5; }
 .mk-st { fill: none; stroke: var(--text); stroke-width: 1.7; stroke-linecap: round; opacity: 0.75; }
 .w.mk-struck .wt { color: var(--muted); }
+/* 끊어 읽기 빗금 ( / , // ): 빗금 자리만큼 단어 뒤를 벌림 */
+.mk-brk { fill: none; stroke: var(--pen); stroke-width: 1.8; stroke-linecap: round; }
+.w.brk1 { margin-right: 3px; }
+.w.brk2 { margin-right: 8px; }
+/* 단어 사이 클릭 자리: 올리면 흐린 빗금, 누르면 / → // → 없음 */
+.gap-layer { position: absolute; left: 0; top: 0; width: 0; height: 0; z-index: 1; }
+.gap { position: absolute; width: 10px; cursor: pointer; }
+.gap[data-level="0"]:hover::after {
+  content: ''; position: absolute; left: 50%; top: 20%; bottom: 14%; border-left: 1.8px solid var(--pen);
+  opacity: 0.35; transform: skewX(-14deg); border-radius: 1px;
+}
+body.is-dragging .gap-layer, body.is-marquee .gap-layer { display: none; }
 
 /* 구 뜻 (links.js가 그림): 단어 뜻 자리 또는 그 아래 층. └─┘ 괄호로 묶음 */
 .ph-layer { position: absolute; left: 0; top: 0; width: 0; height: 0; overflow: visible; }

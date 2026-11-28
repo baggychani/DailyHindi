@@ -33,14 +33,8 @@ function loop(l, t, r, b) {
   return d;
 }
 
-/**
- * hi: 힌디어 문장 요소(.hi), marks: [{kind, color, a, b}]
- */
-export function drawMarks(hi, marks = []) {
-  hi.querySelectorAll(':scope > svg.mk-layer').forEach((e) => e.remove());
-  hi.querySelectorAll('.w.mk-struck').forEach((w) => w.classList.remove('mk-struck'));
-  if (!marks.length) return;
-
+/** 단어 글자 상자 (화면 확대·PDF 미리보기 축소를 되돌린 CSS 픽셀, .hi 기준) */
+function rectFn(hi) {
   const box = hi.getBoundingClientRect();
   const W = parseFloat(getComputedStyle(hi).width) || box.width;
   const k = box.width / W || 1;
@@ -50,6 +44,70 @@ export function drawMarks(hi, marks = []) {
     const r = wt.getBoundingClientRect();
     return { l: (r.left - box.left) / k, r: (r.right - box.left) / k, t: (r.top - box.top) / k, b: (r.bottom - box.top) / k };
   };
+  return { W, rect };
+}
+
+// ───────────────────────── 끊어 읽기 ( / , // )
+// breaks: [{ after, level }] — after번 단어 뒤에 빗금. level 2는 두 줄(//)
+
+/** 빗금이 들어갈 자리만큼 단어 뒤를 벌림 (줄 간격·화살표를 재기 전에 불러야 함) */
+export function applyBreakSpace(hi, breaks = []) {
+  hi.querySelectorAll('.w.brk1, .w.brk2').forEach((w) => w.classList.remove('brk1', 'brk2'));
+  for (const b of breaks) hi.querySelector(`.w[data-i="${b.after}"]`)?.classList.add(`brk${b.level === 2 ? 2 : 1}`);
+}
+
+/** after번 단어와 다음 단어 사이 x (다음 단어가 다음 줄이면 이 단어 바로 뒤) */
+function gapX(rect, after) {
+  const a = rect(after), b = rect(after + 1);
+  if (!a) return null;
+  const same = b && Math.abs(a.t - b.t) < 6;
+  return { x: same ? (a.r + b.l) / 2 : a.r + 5, a };
+}
+
+/** 단어 사이 빗금 그리기 (글자 위 층) */
+function drawBreaks(hi, layer, rect, breaks) {
+  for (const b of breaks) {
+    const g = gapX(rect, b.after);
+    if (!g) continue;
+    const h = g.a.b - g.a.t, y1 = g.a.t + h * 0.2, y2 = g.a.b - h * 0.14, dx = (y2 - y1) * 0.26;
+    const xs = b.level === 2 ? [g.x - 2.6, g.x + 2.6] : [g.x];
+    for (const x of xs) el('path', { class: 'mk-brk', d: `M${f(x + dx / 2)} ${f(y1)}L${f(x - dx / 2)} ${f(y2)}` }, layer);
+  }
+}
+
+/**
+ * 앱 화면 전용: 단어 사이마다 보이지 않는 클릭 자리 (마우스를 올리면 흐린 빗금, 누르면 / → // → 없음)
+ */
+export function drawGaps(hi, breaks = []) {
+  hi.querySelector(':scope > .gap-layer')?.remove();
+  const n = hi.querySelectorAll('.w[data-i]').length;
+  if (n < 2) return;
+  const { rect } = rectFn(hi);
+  const lv = new Map(breaks.map((b) => [b.after, b.level]));
+  const layer = document.createElement('div');
+  layer.className = 'gap-layer';
+  for (let i = 0; i < n - 1; i++) {
+    const g = gapX(rect, i);
+    if (!g) continue;
+    const d = document.createElement('div');
+    d.className = 'gap';
+    d.dataset.after = i;
+    d.dataset.level = lv.get(i) || 0;
+    Object.assign(d.style, { left: `${f(g.x - 5)}px`, top: `${f(g.a.t)}px`, height: `${f(g.a.b - g.a.t)}px` });
+    layer.appendChild(d);
+  }
+  hi.appendChild(layer);
+}
+
+/**
+ * hi: 힌디어 문장 요소(.hi), marks: [{kind, color, a, b}], breaks: 끊어 읽기 [{after, level}]
+ */
+export function drawMarks(hi, marks = [], breaks = []) {
+  hi.querySelectorAll(':scope > svg.mk-layer').forEach((e) => e.remove());
+  hi.querySelectorAll('.w.mk-struck').forEach((w) => w.classList.remove('mk-struck'));
+  if (!marks.length && !breaks.length) return;
+
+  const { W, rect } = rectFn(hi);
   /** 구간 a..b → 줄마다 하나씩 사각형 */
   const segments = (a, b) => {
     const out = [];
@@ -88,6 +146,7 @@ export function drawMarks(hi, marks = []) {
     }
     if (m.kind === 'strike') for (let i = m.a; i <= m.b; i++) hi.querySelector(`.w[data-i="${i}"]`)?.classList.add('mk-struck');
   }
+  drawBreaks(hi, over, rect, breaks);
 }
 
 /**

@@ -62,6 +62,10 @@ function openDb() {
   if (!db.prepare(`PRAGMA table_info(words)`).all().some((c) => c.name === 'lemma')) {
     db.exec(`ALTER TABLE words ADD COLUMN lemma TEXT NOT NULL DEFAULT ''`);
   }
+  // 마이그레이션: 끊어 읽기 표시 칸. "3:1,7:2" = 3번 단어 뒤 /, 7번 단어 뒤 //
+  if (!db.prepare(`PRAGMA table_info(sentences)`).all().some((c) => c.name === 'breaks')) {
+    db.exec(`ALTER TABLE sentences ADD COLUMN breaks TEXT NOT NULL DEFAULT ''`);
+  }
   // 마이그레이션: 태그 칸 (쉼표로 이은 짧은 꼬리표. 예: 사격,복수)
   if (!db.prepare(`PRAGMA table_info(words)`).all().some((c) => c.name === 'tags')) {
     db.exec(`ALTER TABLE words ADD COLUMN tags TEXT NOT NULL DEFAULT ''`);
@@ -163,6 +167,8 @@ function openDb() {
       WHERE p.surface = ? AND p.id <> ? AND (p.gloss <> '' OR p.note <> '')
       ORDER BY s.date DESC, p.updated_at DESC LIMIT 6`),
     total: db.prepare(`SELECT COUNT(*) AS c FROM sentences`),
+    breaksGet: db.prepare(`SELECT breaks FROM sentences WHERE id = ?`),
+    breaksSet: db.prepare(`UPDATE sentences SET breaks = ? WHERE id = ?`),
     tagsAll: db.prepare(`SELECT tags FROM words WHERE tags <> ''`),
     totalWords: db.prepare(`SELECT COUNT(DISTINCT CASE WHEN lemma <> '' THEN lemma ELSE surface END) AS c FROM words`),
   };
@@ -186,7 +192,23 @@ const marksOf = (sid) => Q.marks.all(sid).map((m) => ({ id: m.id, kind: m.kind, 
 const linksOf = (sid) => Q.links.all(sid).map((l) => ({ id: l.id, a: idxList(l.a), b: idxList(l.b), dir: l.dir, label: l.label }));
 const phrasesOf = (sid) => Q.phrases.all(sid).map((p) => ({ ...p }));
 /** 문장 하나에 딸린 것 전부 (단어 표시 · 화살표 · 펜 · 구) */
-const extrasOf = (sid) => ({ words: Q.words.all(sid).map((w) => ({ ...w })), links: linksOf(sid), marks: marksOf(sid), phrases: phrasesOf(sid) });
+/** 끊어 읽기: 저장 "3:1,7:2" ↔ [{ after: 3, level: 1 }, …] (after = 그 단어 뒤, level 1 = /, 2 = //) */
+const parseBreaks = (str) => String(str || '').split(',').filter(Boolean)
+  .map((x) => { const [a, l] = x.split(':').map(Number); return { after: a, level: l === 2 ? 2 : 1 }; })
+  .filter((b) => Number.isInteger(b.after) && b.after >= 0);
+const breaksOf = (sid) => parseBreaks(Q.breaksGet.get(sid)?.breaks);
+/** 단어 수 n인 문장에 맞게 정리해서 저장 (마지막 단어 뒤는 의미 없어서 뺌) */
+function saveBreaks(sid, list, n) {
+  const m = new Map();
+  for (const b of list || []) {
+    const a = Number(b.after), l = Number(b.level) === 2 ? 2 : 1;
+    if (Number.isInteger(a) && a >= 0 && a < n - 1) m.set(a, l);
+  }
+  Q.breaksSet.run([...m].sort((x, y) => x[0] - y[0]).map(([a, l]) => `${a}:${l}`).join(','), sid);
+}
+const extrasOf = (sid) => ({
+  words: Q.words.all(sid).map((w) => ({ ...w })), links: linksOf(sid), marks: marksOf(sid), phrases: phrasesOf(sid), breaks: breaksOf(sid),
+});
 /** 구간 a..b의 글자 (공백으로 이음) */
 const spanText = (hi, a, b) => wordsOf(hi).filter((t) => t.idx >= a && t.idx <= b).map((t) => t.text).join(' ');
 
@@ -430,7 +452,7 @@ route('PATCH', '/api/sentences/:id', ({ id }, body) => {
       .run(next.ko, next.hi, next.note, id);
     if (next.hi !== s.hi) {
       const sid = Number(id), map = wordMap(s.hi, next.hi);
-      remapWords(sid, map); remapLinks(sid, map); remapMarks(sid, map); remapPhrases(sid, map); fixChips(sid, map);
+      remapWords(sid, map); remapLinks(sid, map); remapMarks(sid, map); remapPhrases(sid, map); remapBreaks(sid, map, s.hi, next.hi); fixChips(sid, map);
     }
   });
   const fresh = Q.get.get(id);
@@ -439,6 +461,16 @@ route('PATCH', '/api/sentences/:id', ({ id }, body) => {
 
 // ── 구 뜻
 /** 힌디어 문장이 수정되면 구도 같은 단어를 따라감. 구 안의 단어가 모두 그대로 이어질 때만 유지 */
+/** 끊어 읽기: 양옆 두 단어가 다 남아 있고 순서가 그대로면 유지 (사이에 단어가 끼면 그 앞 단어 뒤에) */
+function remapBreaks(sid, map, oldHi, newHi) {
+  const out = [];
+  for (const b of breaksOf(sid)) {
+    const x = map.get(b.after), y = map.get(b.after + 1);
+    if (x != null && y != null && y > x) out.push({ after: y - 1, level: b.level });
+  }
+  saveBreaks(sid, out, wordsOf(newHi).length);
+}
+
 function remapPhrases(sid, map) {
   const all = Q.phrases.all(sid);
   const up = db.prepare(`UPDATE phrases SET a = ?, b = ? WHERE id = ?`);
@@ -510,6 +542,7 @@ function applyBlock(b) {
     const id = dup ? dup.id : Number(Q.linkAdd.run(sid, a, bb).lastInsertRowid);
     db.prepare(`UPDATE links SET dir = ?, label = ? WHERE id = ?`).run(l.dir, l.label, id);
   }
+  saveBreaks(sid, b.breaks, toks.length);
   const note = b.memo ?? '';
   if (note !== s.note) db.prepare(`UPDATE sentences SET note = ?, updated_at = datetime('now','localtime') WHERE id = ?`).run(note, sid);
   for (const p of b.pron) p.rom ? Q.pronSet.run(p.surface, p.rom) : Q.pronDel.run(p.surface);
@@ -525,6 +558,13 @@ route('POST', '/api/day/:date/code', ({ date }, body) => {
   tx(() => { for (const b of blocks) applyBlock(b); });
   log(`code applied ${date}: ${blocks.map((b) => b.no).join(',')}`);
   return getDay(date);
+});
+
+route('PUT', '/api/sentences/:id/breaks', ({ id }, body) => {
+  const s = Q.get.get(id);
+  if (!s) throw httpErr(404, 'not found');
+  saveBreaks(Number(id), Array.isArray(body.breaks) ? body.breaks : [], wordsOf(s.hi).length);
+  return { breaks: breaksOf(Number(id)) };
 });
 
 route('GET', '/api/phrase-lookup', (_, __, url) => ({

@@ -9,6 +9,7 @@
 //   link 단어들 -> 단어들 label="주어"     화살표 ->  <-  <->  --
 //   memo "한 줄"  또는  memo """ … """   메모. 안의 {단어}는 칩, {2:단어}는 2번 문장 단어 칩
 //   pron 단어 로마자                       로마자 발음 고치기 (그 단어가 나오는 모든 문장)
+//   cut "मुझे सुबह की चाय / बहुत पसंद है"    끊어 읽기. 문장(또는 일부)에 / 나 // 를 끼워 씀
 //
 // 단어 가리키기
 //   चाय        글자 그대로 (같은 단어가 여러 번이면 첫 번째)   है#2  두 번째 है
@@ -26,7 +27,7 @@ const KEYS = { g: 'g', gender: 'g', 성별: 'g', gloss: 'gloss', 뜻: 'gloss', n
 const CMDS = {
   sentence: 'sentence', 문장: 'sentence', word: 'word', 단어: 'word', phrase: 'phrase', 구: 'phrase',
   hl: 'hl', 형광펜: 'hl', ul: 'ul', 밑줄: 'ul', circle: 'circle', 동그라미: 'circle', strike: 'strike', 취소선: 'strike',
-  link: 'link', 화살표: 'link', memo: 'memo', 메모: 'memo', pron: 'pron', 발음: 'pron',
+  link: 'link', 화살표: 'link', memo: 'memo', 메모: 'memo', pron: 'pron', 발음: 'pron', cut: 'cut', 끊기: 'cut',
 };
 
 const norm = (s) => String(s).normalize('NFC').replace(/[‌‍]/g, '');
@@ -170,7 +171,7 @@ export function parseCode(code, sentences, opt = {}) {
   const errors = [], warnings = [];
   const blocks = new Map(); // sid → block
   const blockOf = (S) => {
-    if (!blocks.has(S.id)) blocks.set(S.id, { sid: S.id, no: S.no, words: new Map(), phrases: new Map(), marks: [], links: [], memo: null, pron: new Map() });
+    if (!blocks.has(S.id)) blocks.set(S.id, { sid: S.id, no: S.no, words: new Map(), phrases: new Map(), marks: [], links: [], memo: null, pron: new Map(), breaks: new Map() });
     return blocks.get(S.id);
   };
   const SKIP = {};
@@ -212,6 +213,32 @@ export function parseCode(code, sentences, opt = {}) {
       }
       if (!cur) fail(ctx.length ? '어느 문장인지 먼저 sentence 번호 줄을 써 주세요' : '문장이 없어요');
       const S = cur, B = blockOf(S);
+
+      if (cmd === 'cut') {
+        // 문장 글자에 / 또는 // 를 끼워 쓴 것 → 어느 단어 뒤인지 찾음. 따옴표는 있어도 없어도 됨
+        let text = rest, occ = 1;
+        if (rest.startsWith('"')) {
+          const t = lex(rest);
+          if (t[0]?.t !== 'q' || t.length > 1) fail('cut "…/…" 형식이 맞지 않아요');
+          text = t[0].v; occ = t[0].occ || 1;
+        }
+        const words = [], marks = [];
+        for (const part of text.replace(/\/+/g, (m) => ` ${m} `).split(/\s+/).filter(Boolean)) {
+          if (/^\/+$/.test(part)) {
+            if (part.length > 2) fail('빗금은 / 또는 // 만 써요');
+            if (!words.length) fail('/ 앞에 단어가 있어야 해요');
+            marks.push({ k: words.length - 1, level: part.length });
+          } else for (const t of wordsOf(part)) words.push(norm(t.text));
+        }
+        if (!marks.length) fail('/ 나 // 가 없어요');
+        const a = findSeq(S.W, words, occ);
+        if (a < 0) fail(`"${text.replace(/\s*\/+\s*/g, ' ').trim()}": ${S.no}번 문장에 없어요`);
+        for (const m of marks) {
+          if (a + m.k >= S.W.length - 1) fail('문장 마지막 단어 뒤에는 / 를 넣을 수 없어요');
+          B.breaks.set(a + m.k, m.level);
+        }
+        continue;
+      }
 
       if (cmd === 'memo') {
         let text;
@@ -322,6 +349,7 @@ export function parseCode(code, sentences, opt = {}) {
   return {
     blocks: [...blocks.values()].map((b) => ({
       ...b, words: [...b.words.values()], phrases: [...b.phrases.values()], pron: [...b.pron].map(([surface, rom]) => ({ surface, rom })),
+      breaks: [...b.breaks].sort((x, y) => x[0] - y[0]).map(([after, level]) => ({ after, level })),
     })),
     errors, warnings,
   };
@@ -344,10 +372,11 @@ function canon(x) {
     phrases: x.phrases.map((p) => `${p.a}-${p.b}|${p.gloss || ''}|${p.note || ''}`).sort(),
     pen: [...[...pen].map(([k, c]) => `${k}${c}`), ...[...circles].map((c) => `o${c}`)].sort(),
     links: x.links.map((l) => `${l.a.join(',')}>${l.b.join(',')}|${l.dir}|${l.label || ''}`).sort(),
+    breaks: (x.breaks || []).map((b) => `${b.after}:${b.level}`).sort(),
     memo: String(x.note || '').trim() ? [String(x.note).trim()] : [],
   };
 }
-const KIND_NAME = { words: '단어', phrases: '구', pen: '펜', links: '화살표', memo: '메모' };
+const KIND_NAME = { words: '단어', phrases: '구', pen: '펜', links: '화살표', breaks: '끊기', memo: '메모' };
 
 /**
  * 문장마다 [{ no, sid, changed, parts: [{name, before, after}] }] — 바뀐 종류만, 개수로
@@ -358,11 +387,11 @@ export function planApply(sentences, blocks, pron = {}) {
     const s = sentences.find((x) => x.id === b.sid);
     const before = canon({
       words: (s.words || []).filter((w) => w.gender || w.gloss || w.note || tagList(w.tags).length), phrases: s.phrases || [],
-      marks: s.marks || [], links: s.links || [], note: s.note,
+      marks: s.marks || [], links: s.links || [], breaks: s.breaks || [], note: s.note,
     });
     const after = canon({
       words: b.words.filter((w) => w.gender || w.gloss || w.note || w.tags?.length), phrases: b.phrases.filter((p) => p.gloss || p.note),
-      marks: b.marks, links: b.links, note: b.memo ?? '',
+      marks: b.marks, links: b.links, breaks: b.breaks, note: b.memo ?? '',
     });
     const parts = Object.keys(KIND_NAME)
       .filter((k) => before[k].join('\n') !== after[k].join('\n'))
@@ -432,6 +461,10 @@ export function toCode(sentences, only = null, opt = {}) {
       L.push(`${m.kind} ${w.group(idxs)}${m.kind === 'hl' && m.color && m.color !== 'y' ? ` color=${m.color}` : ''}`);
     }
     for (const l of s.links || []) L.push(`link ${w.group(l.a)} ${ARROW[l.dir] || '->'} ${w.group(l.b)}${l.label ? ` label=${quote(l.label)}` : ''}`);
+    if (s.breaks?.length) {
+      const lv = new Map(s.breaks.map((b) => [b.after, b.level]));
+      L.push(`cut ${quote(w.raw.map((t, i) => (lv.has(i) ? `${t} ${'/'.repeat(lv.get(i))}` : t)).join(' '))}`);
+    }
     if (opt.pron) {
       const seen = new Set();
       for (const t of w.raw) if (opt.pron[t] && !seen.has(t)) { seen.add(t); L.push(`pron ${SAFE(t) ? t : quote(t)} ${opt.pron[t]}`); }
@@ -463,6 +496,7 @@ link 단어들 -> 단어들 label="라벨"             화살표. 방향은 -> <
 memo """
 여러 줄 메모. {단어} 는 원문 단어 칩, {3:단어} 는 3번 문장의 단어 칩
 """
+cut "단어 단어 / 단어 // 단어"                 끊어 읽기. 문장(또는 일부)에 / (작게) 나 // (크게)를 끼워 씀
 pron 단어 로마자                              로마자 발음이 틀렸을 때만
 
 ## 단어 가리키기
@@ -486,6 +520,8 @@ ul "पसंद है"
 circle बहुत
 # 화살표
 link मुझे -> पसंद label="주어"
+# 끊어 읽기
+cut "मुझे सुबह की चाय / बहुत पसंद है"
 memo """
 {मुझे + पसंद है}: '나에게 마음에 들다' 구조
 2번 문장의 {2:चाय}와 비교

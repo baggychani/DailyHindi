@@ -1,7 +1,7 @@
 import { renderHindi, esc, fmtDate, noteToHTML, noteToPlain } from './shared.js';
 import { renderRoman } from './roman.js';
 import { drawLinks } from './links.js';
-import { drawMarks } from './marks.js';
+import { drawMarks, applyBreakSpace } from './marks.js';
 
 const P = new URLSearchParams(location.search);
 const o = {
@@ -61,8 +61,9 @@ const drawAll = (root) => {
   for (const hi of root.querySelectorAll('.hi[data-sid]')) {
     const s = byId.get(hi.dataset.sid);
     // 구 뜻은 단어 뜻(ann)을 켰을 때만. 화살표와 줄 간격을 함께 정하므로 같은 함수로
+    if (o.marks) applyBreakSpace(hi, s?.breaks || []); // 빗금 자리를 먼저 벌림
     drawLinks(hi, o.links ? s?.links || [] : [], { base: 14, phrases: o.ann ? s?.phrases || [] : [], marks: o.marks ? s?.marks || [] : [] });
-    if (o.marks) drawMarks(hi, s?.marks || []);
+    if (o.marks) drawMarks(hi, s?.marks || [], s?.breaks || []);
   }
 };
 drawAll(measure);

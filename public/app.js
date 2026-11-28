@@ -340,7 +340,7 @@ function renderDay() {
   main.innerHTML = `
     <div class="page">
       <div class="crumb">Day ${d.dayNo}${range}</div>
-      <h1 class="title">${fmtDate(d.date, 'long')}</h1>
+      <h1 class="title">${fmtDate(d.date, 'short')} <span class="title-wd">${weekday(d.date)}요일</span></h1>
       <div class="meta">
         <span>${d.date.replaceAll('-', '. ')}</span><span class="dot"></span><span>${n}문장</span>
         <span class="dayarrows">
@@ -1682,7 +1682,6 @@ function renderHelp() {
   };
   main.innerHTML = `
     <div class="page help">
-      <div class="crumb">사용법</div>
       <h1 class="title">사용법</h1>
       <div class="htabs">${HELP_TABS.map(([v, l]) => `<button data-tab="${v}" class="${v === tab ? 'on' : ''}">${l}</button>`).join('')}</div>
       <div class="hbody">${body[tab]()}</div>
@@ -1700,8 +1699,10 @@ function renderHelp() {
 
 
 // ───────────────────────── vocab
-const vocabUI = { q: '', g: 'all', tag: '', sort: 'recent', open: new Set() };
+const vocabUI = { q: '', gs: [], tag: '', sort: 'recent', open: new Set() };
 try { Object.assign(vocabUI, JSON.parse(localStorage.getItem('vocab-ui') || '{}'), { open: new Set() }); } catch {}
+if (!Array.isArray(vocabUI.gs)) vocabUI.gs = [];
+delete vocabUI.g; // 예전 저장값 (전체/하나만)
 
 const badge = (g) => `<span class="g g-${g}">${g}</span>`;
 
@@ -1710,13 +1711,12 @@ async function renderVocab(my) {
   if (stale(my)) return;
   const items = data.items;
   const nph = items.filter((i) => i.phrase).length;
-  if (vocabUI.g === 'ph' && !nph) vocabUI.g = 'all';
+  if (!nph) vocabUI.gs = vocabUI.gs.filter((g) => g !== 'ph');
   const allTags = [...new Set(items.flatMap((i) => i.tags || []))].sort((a, b) => a.localeCompare(b, 'ko'));
   if (vocabUI.tag && !allTags.includes(vocabUI.tag)) vocabUI.tag = '';
-  const chip = (v, label) => `<button class="chip ${vocabUI.g === v ? 'on' : ''}" data-vg="${v}">${label}</button>`;
+  const chip = (v, label) => `<button class="chip ${vocabUI.gs.includes(v) ? 'on' : ''}" data-vg="${v}" aria-pressed="${vocabUI.gs.includes(v)}">${label}</button>`;
   main.innerHTML = `
     <div class="page wide">
-      <div class="crumb">단어장</div>
       <h1 class="title">단어장</h1>
       <div class="meta">
         <span>단어 ${items.length - nph}개</span><span class="dot"></span><span>구 ${nph}개</span>
@@ -1727,7 +1727,7 @@ async function renderVocab(my) {
           <svg viewBox="0 0 16 16" width="14" height="14"><circle cx="7" cy="7" r="4.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.4 10.4 14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
           <input id="vq" type="search" placeholder="검색" value="${esc(vocabUI.q)}" autocomplete="off" />
         </label>
-        <div class="chips">${chip('all', '전체')}${chip('m', `${badge('m')} 남성`)}${chip('f', `${badge('f')} 여성`)}${chip('none', '성별 없음')}${nph ? chip('ph', '구') : ''}</div>
+        <div class="chips">${chip('m', `${badge('m')} 남성`)}${chip('f', `${badge('f')} 여성`)}${chip('none', '성별 없음')}${nph ? chip('ph', '구') : ''}</div>
         <span class="sp"></span>
         ${allTags.length ? `<select id="vtag" class="sel"><option value="">모든 태그</option>${allTags.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join('')}</select>` : ''}
         <select id="vsort" class="sel">
@@ -1746,15 +1746,13 @@ async function renderVocab(my) {
 
   $('#vsort').value = vocabUI.sort;
   if ($('#vtag')) $('#vtag').value = vocabUI.tag;
-  const save = () => { try { localStorage.setItem('vocab-ui', JSON.stringify({ q: vocabUI.q, g: vocabUI.g, tag: vocabUI.tag, sort: vocabUI.sort })); } catch {} };
+  const save = () => { try { localStorage.setItem('vocab-ui', JSON.stringify({ q: vocabUI.q, gs: vocabUI.gs, tag: vocabUI.tag, sort: vocabUI.sort })); } catch {} };
 
   const draw = () => {
     const q = vocabUI.q.trim().toLowerCase();
     let list = items.filter((it) => {
-      if (vocabUI.g === 'm' && !it.genders.includes('m')) return false;
-      if (vocabUI.g === 'f' && !it.genders.includes('f')) return false;
-      if (vocabUI.g === 'none' && (it.genders.length || it.phrase)) return false;
-      if (vocabUI.g === 'ph' && !it.phrase) return false;
+      const kinds = { m: it.genders.includes('m'), f: it.genders.includes('f'), none: !it.genders.length && !it.phrase, ph: !!it.phrase };
+      if (vocabUI.gs.length && !vocabUI.gs.some((g) => kinds[g])) return false;
       if (vocabUI.tag && !(it.tags || []).includes(vocabUI.tag)) return false;
       if (!q) return true;
       return [it.key, ...it.forms, ...it.glosses, ...it.notes, ...(it.tags || [])].some((s) => s.toLowerCase().includes(q));
@@ -1777,8 +1775,10 @@ async function renderVocab(my) {
   $('.vbar .chips').addEventListener('click', (e) => {
     const c = e.target.closest('[data-vg]');
     if (!c) return;
-    vocabUI.g = c.dataset.vg;
-    $$('.vbar .chip').forEach((x) => x.classList.toggle('on', x === c));
+    const g = c.dataset.vg, on = !vocabUI.gs.includes(g);
+    vocabUI.gs = on ? [...vocabUI.gs, g] : vocabUI.gs.filter((x) => x !== g);
+    c.classList.toggle('on', on);
+    c.setAttribute('aria-pressed', on);
     save(); draw();
   });
   $('#vlist').addEventListener('click', (e) => {

@@ -15,13 +15,17 @@ let phState = null; // 열려 있는 구 뜻 팝업 { sid, id, gloss, note }
 
 // ───────────────────────── api
 async function api(method, url, body) {
+  // 아직 안 보낸 메모가 있으면 먼저 보냄 → 이 요청(문장 이동·다른 날 열기 등)이 옛 메모를 돌려받지 않게
+  flushNotes();
   let r;
   const file = body instanceof Blob || body instanceof ArrayBuffer; // 파일 그대로 보내기 (불러오기)
+  const json = body && !file ? JSON.stringify(body) : null;
   try {
     r = await fetch(url, {
       method,
       headers: body ? { 'content-type': file ? 'application/octet-stream' : 'application/json' } : {},
-      body: body ? (file ? body : JSON.stringify(body)) : undefined,
+      body: body ? (file ? body : json) : undefined,
+      keepalive: !!json && json.length < 60000, // 창을 닫는 순간 보낸 저장도 끝까지 가게
     });
   } catch (e) {
     $('#offline').hidden = false;
@@ -64,36 +68,44 @@ function parseRoute() {
   if (h.startsWith('/search')) return { name: 'search', q: new URLSearchParams(h.split('?')[1] || '').get('q') || '' };
   if (h.startsWith('/vocab')) return { name: 'vocab' };
   if (h.startsWith('/help')) return { name: 'help' };
-  const m = h.match(/^\/day\/(\d{4}-\d{2}-\d{2})(?:\?focus=(\d+)-(\d+))?/);
-  return { name: 'day', date: m ? m[1] : todayStr(), focus: m?.[2] ? { sid: Number(m[2]), idx: Number(m[3]) } : null };
+  // focus=문장-단어 (단어 팝업) 또는 문장-시작-끝 (구 뜻 팝업)
+  const m = h.match(/^\/day\/(\d{4}-\d{2}-\d{2})(?:\?focus=(\d+)-(\d+)(?:-(\d+))?)?/);
+  return { name: 'day', date: m ? m[1] : todayStr(), focus: m?.[2] ? { sid: Number(m[2]), idx: Number(m[3]), b: m[4] != null ? Number(m[4]) : null } : null };
 }
 
+// 화면 이동 순번: 느린 응답이 나중에 도착해도 이미 다른 화면으로 넘어갔으면 그리지 않음
+let navSeq = 0;
+const stale = (my) => my !== navSeq;
+
 async function go() {
+  const my = ++navSeq;
   closePop();
+  closePhrase();
   clearSelection();
   state.route = parseRoute();
   if (state.route.name === 'help') {
     renderHelp();
   } else if (state.route.name === 'search') {
     $('#q').value = state.route.q;
-    await renderSearch(state.route.q);
+    await renderSearch(state.route.q, my);
   } else if (state.route.name === 'vocab') {
-    await renderVocab();
+    await renderVocab(my);
   } else {
     // 미래 날짜는 열 수 없음 (미리 채워 넣기 금지) → 오늘로
     if (state.route.date > todayStr()) { location.replace(`#/day/${todayStr()}`); return; }
-    await openDay(state.route.date);
+    if (!(await openDay(state.route.date, my))) return;
     if (state.route.focus) focusWord(state.route.focus);
   }
   renderSide();
 }
 
-/** 단어장에서 넘어왔을 때: 해당 단어로 스크롤하고 팝업 열기 */
-function focusWord({ sid, idx }) {
+/** 단어장에서 넘어왔을 때: 해당 단어로 스크롤하고 팝업 열기 (b가 있으면 그 구의 구 뜻 팝업) */
+function focusWord({ sid, idx, b }) {
   const el = $(`.sent[data-id="${sid}"] .w[data-i="${idx}"]`, main);
   if (!el) return;
   el.scrollIntoView({ block: 'center' });
-  setTimeout(() => openPop(sid, idx, el), 180);
+  const p = b != null ? findSent(sid)?.phrases?.find((x) => x.a === idx && x.b === b) : null;
+  setTimeout(() => (p ? openPhrase(sid, p.id) : openPop(sid, idx, el)), 180);
 }
 window.addEventListener('hashchange', go);
 
@@ -250,9 +262,12 @@ const doSearch = debounce((q) => {
 $('#q').addEventListener('input', (e) => doSearch(e.target.value));
 
 // ───────────────────────── day page
-async function openDay(date) {
-  state.day = await api('GET', `/api/day/${date}`);
+async function openDay(date, my) {
+  const day = await api('GET', `/api/day/${date}`);
+  if (stale(my)) return false;
+  state.day = day;
   renderDay();
+  return true;
 }
 
 const findSent = (id) => state.day?.sentences.find((s) => s.id === Number(id));
@@ -669,21 +684,41 @@ function bindPaste() {
   ta.focus();
 }
 
-const noteSavers = new Map(); // 문장별 debounce (여러 메모를 빠르게 오가도 안 섞이게)
+// 메모 저장: 문장별로 따로 기다렸다가 저장 (여러 메모를 빠르게 오가도 안 섞이게)
+// 다른 날로 넘어가거나 화면이 다시 그려져도 마지막으로 친 내용은 저장됨 (메모 칸이 화면에서 빠져도 글은 남아 있음)
+const noteSavers = new Map(); // sid → { node, pending, run }
 function saveNote(sid, el) {
-  if (!noteSavers.has(sid)) {
-    noteSavers.set(sid, debounce(async (node) => {
+  let sv = noteSavers.get(sid);
+  if (!sv) {
+    sv = { node: null, pending: false };
+    sv.run = debounce(async () => {
+      if (!sv.pending || !sv.node) return;
+      sv.pending = false;
+      const text = serializeNote(sv.node);
       const s = findSent(sid);
-      const text = serializeNote(node);
-      if (!s || s.note === text) return;
-      s.note = text;
+      if (s?.note === text) return;
+      if (s) s.note = text;
       await api('PATCH', `/api/sentences/${sid}`, { note: text });
-      const sv = $('#saving');
-      if (sv) { sv.textContent = '저장됨'; setTimeout(() => (sv.textContent = ''), 1200); }
-    }, 500));
+      const st = $('#saving');
+      if (st) { st.textContent = '저장됨'; setTimeout(() => (st.textContent = ''), 1200); }
+    }, 500);
+    noteSavers.set(sid, sv);
   }
-  noteSavers.get(sid)(el);
+  sv.node = el;
+  sv.pending = true;
+  sv.run();
 }
+function flushNotes() {
+  for (const sv of noteSavers.values()) if (sv.pending) sv.run.flush();
+}
+// 창을 닫거나 숨길 때: 기다리던 저장을 바로 보냄
+// 구 뜻 팝업은 닫을 때처럼 저장 (뜻·메모가 비었으면 구도 지움 → 빈 괄호가 남지 않게)
+const flushAll = () => {
+  flushNotes(); saveWordSoon.flush(); saveRomSoon.flush();
+  if (phState) { savePhraseSoon.cancel(); savePhrase({ ...phState }, false); }
+};
+addEventListener('pagehide', flushAll);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushAll(); });
 
 initMemo({
   root: main, scroller: main,
@@ -803,6 +838,7 @@ async function openPop(sid, idx, el) {
   const romAuto = romanizeWord(tok.text);
   const romNow = state.day.pron?.[tok.text] || romAuto;
   popState = { sid, idx, surface: tok.text, gender: a.gender, gloss: a.gloss || '', note: a.note || '', tags: tagList(a.tags).join(', '), lemma: a.lemma || '', rom: romNow, romStart: romNow, romAuto };
+  popState.savedKey = wordKey(popState);
   el.classList.add('active');
 
   pop.innerHTML = `
@@ -885,7 +921,10 @@ async function openPop(sid, idx, el) {
   placePop(el);
 }
 
+/** el: 팝업 기준 단어. 저장 등으로 문장이 다시 그려져 el이 화면에서 빠졌으면 지금 단어를 다시 찾음 */
 function placePop(el) {
+  if (!el?.isConnected && popState) el = $(`.sent[data-id="${popState.sid}"] .hi .w[data-i="${popState.idx}"]`, main);
+  if (!el?.isConnected) return;
   const r = el.getBoundingClientRect();
   const pw = pop.offsetWidth, ph = pop.offsetHeight;
   let left = Math.min(Math.max(12, r.left + r.width / 2 - pw / 2), innerWidth - pw - 12);
@@ -905,9 +944,14 @@ function setGender(g) {
   saveWordSoon.flush();
 }
 
+// 팝업에서 실제로 바뀐 게 있을 때만 저장 (열고 닫기만 하면 저장·다시 그리기·최근 표시 시각 갱신 없음)
+const wordKey = (p) => JSON.stringify([p.gender || null, p.gloss.trim(), p.note.trim(), tagList(p.tags)]);
 const saveWordSoon = debounce(async () => {
   if (!popState) return;
   const p = { ...popState };
+  const key = wordKey(p);
+  if (key === p.savedKey) return;
+  popState.savedKey = key;
   const r = await api('PUT', `/api/sentences/${p.sid}/words/${p.idx}`, { gender: p.gender, gloss: p.gloss, note: p.note, tags: tagList(p.tags) });
   const s = findSent(p.sid);
   if (s) { s.words = r.words; rerenderHi(p.sid); }
@@ -1066,8 +1110,9 @@ main.addEventListener('mouseover', (e) => {
 });
 
 // ───────────────────────── search
-async function renderSearch(q) {
+async function renderSearch(q, my) {
   const { items } = await api('GET', `/api/search?q=${encodeURIComponent(q)}`);
+  if (stale(my)) return;
   const hl = (t) => {
     const e = esc(t);
     if (!q) return e;
@@ -1254,8 +1299,9 @@ try { Object.assign(vocabUI, JSON.parse(localStorage.getItem('vocab-ui') || '{}'
 
 const badge = (g) => `<span class="g g-${g}">${g}</span>`;
 
-async function renderVocab() {
+async function renderVocab(my) {
   const data = await api('GET', '/api/vocab');
+  if (stale(my)) return;
   const items = data.items;
   const nm = items.filter((i) => i.genders.includes('m')).length;
   const nf = items.filter((i) => i.genders.includes('f')).length;
@@ -1334,7 +1380,7 @@ async function renderVocab() {
   });
   $('#vlist').addEventListener('click', (e) => {
     const occ = e.target.closest('.vocc');
-    if (occ) { location.hash = `/day/${occ.dataset.date}?focus=${occ.dataset.sid}-${occ.dataset.idx}`; return; }
+    if (occ) { location.hash = `/day/${occ.dataset.date}?focus=${occ.dataset.sid}-${occ.dataset.idx}${occ.dataset.b ? `-${occ.dataset.b}` : ''}`; return; }
     const row = e.target.closest('.vrow');
     if (!row) return;
     const k = row.dataset.key;
@@ -1353,7 +1399,7 @@ function vrowHTML(it, sentences) {
     const tmp = document.createElement('p');
     tmp.innerHTML = renderHindi(s.hi, s.words);
     for (let i = idx; i <= (b ?? idx); i++) $(`.w[data-i="${i}"]`, tmp)?.classList.add('hl');
-    return `<div class="vocc" data-date="${s.date}" data-sid="${sid}" data-idx="${idx}" title="이 문장으로 이동">
+    return `<div class="vocc" data-date="${s.date}" data-sid="${sid}" data-idx="${idx}"${b != null ? ` data-b="${b}"` : ''} title="이 문장으로 이동">
       <div class="d">${fmtDate(s.date, 'short')} · ${s.pos}번 <span class="go">문장으로 →</span></div>
       <p class="hi" lang="hi">${tmp.innerHTML}</p>
       <p class="ko">${esc(s.ko)}</p></div>`;
@@ -1382,6 +1428,7 @@ const loadOpts = () => { try { return { ...DEFAULT_OPTS, ...JSON.parse(localStor
 const saveOpts = (o) => { try { localStorage.setItem('pdf-opts', JSON.stringify(o)); } catch {} };
 
 function openPdfModal() {
+  flushNotes(); // 방금 친 메모까지 PDF에 들어가게
   closePop();
   const o = loadOpts();
   const chips = (key, list) => `<div class="chips">${list.map(([v, l]) => `<button class="chip ${o[key] === v ? 'on' : ''}" data-k="${key}" data-v="${v}">${l}</button>`).join('')}</div>`;
@@ -1485,6 +1532,7 @@ let undoCode = null;
 const AI_ICON = `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M6.5 1.8l1.1 3.1 3.1 1.1-3.1 1.1-1.1 3.1-1.1-3.1-3.1-1.1 3.1-1.1zM12 9.2l.6 1.7 1.7.6-1.7.6-.6 1.7-.6-1.7-1.7-.6 1.7-.6z" fill="currentColor"/></svg>`;
 
 function openCodeModal(sid) {
+  flushNotes(); // 방금 친 메모까지 코드에 들어가게
   closePop();
   closePhrase();
   hidePenBar();

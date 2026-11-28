@@ -1,5 +1,5 @@
 // 단어 선택 · 메모 칸(칩 편집기) · 끌어다 넣기
-import { chipHTML, chipMarkup } from './shared.js';
+import { chipHTML, chipMarkup, chipLabel } from './shared.js';
 import { drawBand } from './marks.js';
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -581,7 +581,7 @@ function editChip(chip, scroller) {
     if (done) return;
     done = true;
     scroller.removeEventListener('scroll', onScroll);
-    const text = inp.value.replace(/\s+/g, ' ').trim();
+    const text = chipLabel(inp.value);
     inp.remove();
     chip.classList.remove('is-editing');
     if (!chip.isConnected) return;

@@ -78,7 +78,9 @@ export function renderHindi(hi, anns = [], { showAnn = true } = {}) {
 // ── 메모 속 단어 칩: 저장 형식 [[글자|문장id:단어idx,단어idx…]]
 //    여러 단어면 이어진 단어는 공백, 떨어진 단어는 " … " 로 이은 글자 (예: अगर … तो)
 export const CHIP_RE = /\[\[([^\]|\n]+)\|(\d+):([\d,]+)\]\]/g;
-export const chipMarkup = (w, sid, idx) => `[[${w}|${sid}:${idx}]]`;
+// 칩 글자에 [ ] | 줄바꿈이 들어가면 저장 형식이 깨지므로 뺌 (칩 글자를 직접 고칠 때 등)
+export const chipLabel = (w) => String(w ?? '').replace(/[[\]|\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+export const chipMarkup = (w, sid, idx) => `[[${chipLabel(w) || '…'}|${sid}:${idx}]]`;
 export const noteToPlain = (n) => String(n ?? '').replace(CHIP_RE, '$1');
 export const chipHTML = (w, sid, idx, extra = '') =>
   `<span class="mchip" contenteditable="false" lang="hi" data-w="${esc(w)}" data-ref="${sid}:${idx}"${extra}>${esc(w)}</span>`;

@@ -488,7 +488,7 @@ function drawSent(sid, extra = {}) {
   // 빗금 자리를 먼저 벌려야 화살표·펜이 맞는 위치에 (오래 올린 단어 사이도 벌림)
   const motion = breakMotions.get(hi);
   applyBreakSpace(hi, s.breaks || [], brkHov?.sid === s.id ? brkHov.after : null,
-    motion && { after: motion.after, amount: breakAmount(motion) });
+    motion && { after: motion.after, amount: breakAmount(motion) }, s.marks || []);
   drawLinks(hi, s.links || [], {
     selected: lkSel?.sid === s.id ? lkSel.id : null, fresh: lkFresh,
     phrases: s.phrases || [], marks: s.marks || [], phSel: phState?.sid === s.id ? phState.id : null, ...extra,
@@ -696,7 +696,7 @@ document.addEventListener('keydown', (e) => {
 main.addEventListener('scroll', () => closeLinkMenu(), { passive: true });
 
 // ───────────────────────── 펜 도구 막대
-// 단어를 선택하면 그 위에 뜸: 형광펜 4색 · 밑줄 · 동그라미 · 취소선 · 지우기
+// 단어를 선택하면 그 위에 뜸: 형광펜 4색 · 밑줄 · 동그라미 · 절 괄호 · 취소선 · 지우기
 // 이미 다 칠해진 표시를 다시 누르면 지움. 선택은 그대로 남아서 여러 표시를 겹쳐 줄 수 있음
 const PEN_COLORS = [['y', '노랑'], ['g', '초록'], ['p', '분홍'], ['o', '주황']];
 const penBar = document.createElement('div');
@@ -707,6 +707,7 @@ penBar.innerHTML = `
   <span class="pb-sep"></span>
   <button data-pen="ul" title="밑줄"><svg viewBox="0 0 20 20" width="18" height="18"><path d="M6 4v5.5a4 4 0 0 0 8 0V4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M4.5 16.5h11" stroke="var(--pen)" stroke-width="1.8" stroke-linecap="round"/></svg></button>
   <button data-pen="circle" title="동그라미"><svg viewBox="0 0 20 20" width="18" height="18"><path d="M13.8 4.6C12.6 3.9 11.3 3.6 10 3.6 5.9 3.6 3 6.4 3 10s2.9 6.4 7 6.4 7-2.8 7-6.4c0-1.8-.7-3.2-2-4.4-.9-.8-2.3-1.4-3.6-1.6" fill="none" stroke="var(--pen)" stroke-width="1.6" stroke-linecap="round"/></svg></button>
+  <button data-pen="clause" title="절 괄호"><svg viewBox="0 0 20 20" width="18" height="18"><path d="M7 4H4.5v12H7M13 4h2.5v12H13" fill="none" stroke="var(--pen)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.5 10h3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-dasharray="0.1 2.4"/></svg></button>
   <button data-pen="strike" title="취소선"><svg viewBox="0 0 20 20" width="18" height="18"><path d="M13.5 6c-.6-1.3-1.9-2-3.6-2-2 0-3.4 1.1-3.4 2.6 0 3.3 7.2 2 7.2 5.8 0 1.6-1.5 2.9-3.7 2.9-1.9 0-3.3-.8-3.9-2.3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M3.5 10h13" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
   <span class="pb-sep"></span>
   <button data-pen="phrase" class="pb-txt" title="구 뜻">구 뜻</button>
@@ -1465,6 +1466,7 @@ function codeRefHTML() {
       [hc('hl'), `형광펜. <code>color=</code> y 노랑 · g 초록 · p 분홍 · o 주황 (없으면 노랑). ${hc('hl "सुबह की चाय" color=g')}`],
       [hc('ul') + ' ' + hc('strike'), `밑줄 · 취소선. ${hc('ul पसंद..है')}`],
       [hc('circle'), `동그라미 (이어진 단어). ${hc('circle "सुबह की चाय"')}`],
+      [hc('clause'), `절 괄호 [ ] (이어진 단어, 안에 또 넣을 수 있음). ${hc('clause "सुबह की चाय"')}`],
       [hc('link'), `화살표. 방향 <code>-&gt;</code> <code>&lt;-</code> <code>&lt;-&gt;</code> <code>--</code>. ${hc('link मुझे -> पसंद label="주어"')}`],
       [hc('memo'), `문장 메모. 한 줄은 ${hc('memo "…"')}, 여러 줄은 <code>memo """</code> 와 <code>"""</code> 사이. 글씨: <code>**굵게**</code> <code>*기울임*</code> <code>__밑줄__</code> <code>==형광펜==</code>, 줄 맨 앞 <code>- </code> 글머리, <code>-&gt;</code> 화살표, <code>cf.</code> <code>ex.</code> 강조 (그대로 쓰려면 앞에 <code>\\</code>)`],
       [hc('cut'), `끊어 읽기. 문장(또는 일부)에 <code>/</code> 를 끼워 씀. ${hc('cut "मुझे सुबह की चाय / बहुत पसंद है"')}`],
@@ -1537,7 +1539,7 @@ function renderHelp() {
       ])}`,
     mark: () => `
       ${sec('펜 표시', [
-        ['단어 선택', '위에 도구 막대: 형광펜 4색 · 밑줄 · 동그라미 · 취소선 · 지우기'],
+        ['단어 선택', '위에 도구 막대: 형광펜 4색 · 밑줄 · 동그라미 · 절 괄호 · 취소선 · 지우기'],
         ['같은 버튼 다시', '그 표시 지우기 (선택은 그대로라 여러 표시를 겹칠 수 있음)'],
       ])}
       ${sec('구 뜻', [

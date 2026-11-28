@@ -243,6 +243,7 @@ h1.title { font-size: 40px; font-weight: 700; letter-spacing: -0.025em; line-hei
 .mk-hl-o { fill: var(--hl-o); stroke: var(--hl-o); }
 .mk-ul, .mk-circle { fill: none; stroke: var(--pen); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .mk-circle { stroke-width: 1.5; }
+.mk-cl { fill: none; stroke: var(--pen); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .mk-st { fill: none; stroke: var(--text); stroke-width: 1.7; stroke-linecap: round; opacity: 0.75; }
 .w.mk-struck .wt { color: var(--muted); }
 /* 끊어 읽기 빗금 ( / ): marks.js가 같은 줄 뒷단어를 --brk-w만큼 옮김 (줄바꿈은 그대로) */

@@ -70,6 +70,7 @@ html, body { margin: 0; background: #fff; color: var(--ink); font-family: var(--
 .mk-ul, .mk-circle { fill: none; stroke: #d6453d; stroke-width: 1.2; stroke-linecap: round; stroke-linejoin: round; }
 .mk-st { fill: none; stroke: var(--ink); stroke-width: 1.2; stroke-linecap: round; opacity: .75; }
 .w.mk-struck .wt { color: var(--muted); }
+.mk-cl { fill: none; stroke: #d6453d; stroke-width: 1.1; stroke-linecap: round; stroke-linejoin: round; }
 .mk-brk { fill: none; stroke: #d6453d; stroke-width: 1.2; stroke-linecap: round; }
 .hi { --brk-w: 6px; }
 .hi > .p { position: relative; }

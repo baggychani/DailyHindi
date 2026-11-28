@@ -75,7 +75,7 @@ async function build() {
     for (const hi of root.querySelectorAll('.hi[data-sid]')) {
       const s = byId.get(hi.dataset.sid);
       if (o.ann) fitGloss(hi); // 긴 뜻만큼 단어 사이 벌리기
-      if (o.marks) applyBreakSpace(hi, s.breaks);
+      if (o.marks) applyBreakSpace(hi, s.breaks, null, null, s.marks);
       drawLinks(hi, o.links ? s.links : [], { base: 14, phrases: o.ann ? s.phrases : [], marks: o.marks ? s.marks : [] });
       if (o.marks) drawMarks(hi, s.marks, s.breaks);
     }

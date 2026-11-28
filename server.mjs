@@ -94,18 +94,37 @@ function openDb() {
     CREATE INDEX IF NOT EXISTS idx_links_sent ON links(sentence_id);
   `);
 
-  // 펜 표시: 형광펜(hl, 색 y g p o) · 밑줄(ul) · 동그라미(circle) · 취소선(strike). 단어 idx a..b 연속 구간
+  // 펜 표시: 형광펜(hl, 색 y g p o) · 밑줄(ul) · 동그라미(circle) · 취소선(strike) · 절 괄호(clause). 단어 idx a..b 연속 구간
   db.exec(`
     CREATE TABLE IF NOT EXISTS marks (
       id          INTEGER PRIMARY KEY AUTOINCREMENT,
       sentence_id INTEGER NOT NULL REFERENCES sentences(id) ON DELETE CASCADE,
-      kind        TEXT NOT NULL CHECK (kind IN ('hl','ul','circle','strike')),
+      kind        TEXT NOT NULL CHECK (kind IN ('hl','ul','circle','strike','clause')),
       color       TEXT NOT NULL DEFAULT '',
       a           INTEGER NOT NULL,
       b           INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_marks_sent ON marks(sentence_id);
   `);
+  // 예전 DB: kind 목록에 clause가 없으면 표를 새로 만들어 옮김 (CHECK는 고칠 수 없어서)
+  if (!String(db.prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'marks'`).get()?.sql).includes("'clause'")) {
+    db.exec(`
+      BEGIN;
+      ALTER TABLE marks RENAME TO marks_old;
+      CREATE TABLE marks (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        sentence_id INTEGER NOT NULL REFERENCES sentences(id) ON DELETE CASCADE,
+        kind        TEXT NOT NULL CHECK (kind IN ('hl','ul','circle','strike','clause')),
+        color       TEXT NOT NULL DEFAULT '',
+        a           INTEGER NOT NULL,
+        b           INTEGER NOT NULL
+      );
+      INSERT INTO marks (id, sentence_id, kind, color, a, b) SELECT id, sentence_id, kind, color, a, b FROM marks_old;
+      DROP TABLE marks_old;
+      CREATE INDEX IF NOT EXISTS idx_marks_sent ON marks(sentence_id);
+      COMMIT;
+    `);
+  }
 
   // 구(여러 단어 묶음)의 뜻: 단어 idx a..b 연속 구간. 단어장에도 "구"로 모임
   db.exec(`
@@ -635,6 +654,7 @@ function applyBlock(b) {
   }
   for (const m of b.marks) {
     if (m.kind === 'circle') setCircles(sid, m.idxs, true);
+    else if (m.kind === 'clause') setClauses(sid, m.idxs, true);
     else setWordMarks(sid, m.kind, m.idxs, m.kind === 'hl' ? m.color : '');
   }
   for (const l of b.links) {
@@ -736,7 +756,14 @@ function setCircles(sid, idxs, on) {
     if (on) Q.markAdd.run(sid, 'circle', '', a, b);
   }
 }
-/** 힌디어 문장이 수정되면 펜 표시도 같은 단어를 따라감 (동그라미는 구간이 그대로 이어질 때만 유지) */
+/** 절 괄호: 구간마다 하나. 같은 구간이 있으면 지우고(on=false) 없으면 넣음. 다른 절 안에 겹쳐 넣을 수 있음 */
+function setClauses(sid, idxs, on) {
+  for (const [a, b] of runsOf(idxs)) {
+    for (const m of Q.marksKind.all(sid, 'clause')) if (m.a === a && m.b === b) Q.markDel.run(m.id);
+    if (on) Q.markAdd.run(sid, 'clause', '', a, b);
+  }
+}
+/** 힌디어 문장이 수정되면 펜 표시도 같은 단어를 따라감 (동그라미·절 괄호는 구간이 그대로 이어질 때만 유지) */
 function remapMarks(sid, map) {
   const all = Q.marks.all(sid);
   Q.marksDelAll.run(sid);
@@ -745,11 +772,11 @@ function remapMarks(sid, map) {
     for (const m of all) if (m.kind === kind) for (let i = m.a; i <= m.b; i++) if (map.has(i)) cur.set(map.get(i), m.color);
     saveRuns(sid, kind, cur);
   }
-  for (const m of all) if (m.kind === 'circle' && map.has(m.a) && map.has(m.b) && map.get(m.b) - map.get(m.a) === m.b - m.a)
-    Q.markAdd.run(sid, 'circle', '', map.get(m.a), map.get(m.b));
+  for (const m of all) if ((m.kind === 'circle' || m.kind === 'clause') && map.has(m.a) && map.has(m.b) && map.get(m.b) - map.get(m.a) === m.b - m.a)
+    Q.markAdd.run(sid, m.kind, '', map.get(m.a), map.get(m.b));
 }
 
-// body: { kind: hl|ul|circle|strike|clear, color, idxs, on }
+// body: { kind: hl|ul|circle|strike|clause|clear, color, idxs, on }
 route('POST', '/api/sentences/:id/marks', ({ id }, body) => {
   const s = Q.get.get(id);
   if (!s) throw httpErr(404, 'not found');
@@ -758,8 +785,14 @@ route('POST', '/api/sentences/:id/marks', ({ id }, body) => {
   if (!idxs.length) throw httpErr(400, '단어를 먼저 선택하세요.');
   const on = body.on !== false;
   tx(() => {
-    if (body.kind === 'clear') { for (const k of ['hl', 'ul', 'strike']) setWordMarks(sid, k, idxs, null); setCircles(sid, idxs, false); }
+    if (body.kind === 'clear') {
+      for (const k of ['hl', 'ul', 'strike']) setWordMarks(sid, k, idxs, null);
+      setCircles(sid, idxs, false);
+      const sel = new Set(idxs); // 선택한 단어가 하나라도 걸친 절 괄호도 지움
+      for (const m of Q.marksKind.all(sid, 'clause')) for (let i = m.a; i <= m.b; i++) if (sel.has(i)) { Q.markDel.run(m.id); break; }
+    }
     else if (body.kind === 'circle') setCircles(sid, idxs, on);
+    else if (body.kind === 'clause') setClauses(sid, idxs, on);
     else if (body.kind === 'hl') setWordMarks(sid, 'hl', idxs, on ? (HL_COLORS.has(body.color) ? body.color : 'y') : null);
     else if (body.kind === 'ul' || body.kind === 'strike') setWordMarks(sid, body.kind, idxs, on ? '' : null);
     else throw httpErr(400, 'bad kind');

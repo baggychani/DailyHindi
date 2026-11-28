@@ -5,7 +5,7 @@
 //   sentence 2                          이 아래는 2번 문장 (문장 하나만 고칠 때는 생략 가능)
 //   word चाय g=f gloss="차" tag="…" note="…"  단어 성별·뜻·태그·메모 (g=- 는 성별 지우기, 태그는 쉼표로 여러 개)
 //   phrase "पसंद है" gloss="좋아하다"       구 뜻
-//   hl 단어들 color=y|g|p|o · ul 단어들 · strike 단어들 · circle "이어진 단어"
+//   hl 단어들 color=y|g|p|o · ul 단어들 · strike 단어들 · circle "이어진 단어" · clause "이어진 단어" (절 괄호)
 //   link 단어들 -> 단어들 label="주어"     화살표 ->  <-  <->  --
 //   memo "한 줄"  또는  memo """ … """   메모. 안의 {단어}는 칩, {2:단어}는 2번 문장 단어 칩
 //                                         글씨: **굵게** *기울임* __밑줄__ ==형광펜==
@@ -21,14 +21,14 @@
 
 import { wordsOf, chipMarkup, CHIP_RE, tagList } from './shared.js';
 
-export const KIND_LABEL = { hl: '형광펜', ul: '밑줄', circle: '동그라미', strike: '취소선' };
+export const KIND_LABEL = { hl: '형광펜', ul: '밑줄', circle: '동그라미', strike: '취소선', clause: '절 괄호' };
 const COLORS = { y: 'y', g: 'g', p: 'p', o: 'o', yellow: 'y', green: 'g', pink: 'p', orange: 'o', 노랑: 'y', 초록: 'g', 분홍: 'p', 주황: 'o' };
 const DIRS = { '->': 'fwd', '<-': 'back', '<->': 'both', '--': 'none' };
 const ARROW = Object.fromEntries(Object.entries(DIRS).map(([k, v]) => [v, k]));
 const KEYS = { g: 'g', gender: 'g', 성별: 'g', gloss: 'gloss', 뜻: 'gloss', note: 'note', 메모: 'note', color: 'color', c: 'color', 색: 'color', label: 'label', 라벨: 'label', rom: 'rom', tag: 'tag', tags: 'tag', 태그: 'tag' };
 const CMDS = {
   sentence: 'sentence', 문장: 'sentence', word: 'word', 단어: 'word', phrase: 'phrase', 구: 'phrase',
-  hl: 'hl', 형광펜: 'hl', ul: 'ul', 밑줄: 'ul', circle: 'circle', 동그라미: 'circle', strike: 'strike', 취소선: 'strike',
+  hl: 'hl', 형광펜: 'hl', ul: 'ul', 밑줄: 'ul', circle: 'circle', 동그라미: 'circle', strike: 'strike', 취소선: 'strike', clause: 'clause', 절: 'clause',
   link: 'link', 화살표: 'link', memo: 'memo', 메모: 'memo', pron: 'pron', 발음: 'pron', cut: 'cut', 끊기: 'cut',
 };
 
@@ -345,6 +345,7 @@ export function parseCode(code, sentences, opt = {}) {
       } else {
         // 펜 표시
         if (cmd === 'circle' && !contiguous(r.idxs)) fail('circle은 이어진 단어에만 써요. 따로 두르려면 줄을 나눠 주세요');
+        if (cmd === 'clause' && !contiguous(r.idxs)) fail('clause는 이어진 단어에만 써요. 절마다 줄을 나눠 주세요');
         let color = '';
         if (cmd === 'hl') {
           color = COLORS[(kv.color || 'y').toLowerCase()];
@@ -376,6 +377,7 @@ function canon(x) {
   for (const m of x.marks) {
     const idxs = m.idxs || range(m.a, m.b);
     if (m.kind === 'circle') circles.add(`${idxs[0]}-${idxs[idxs.length - 1]}`);
+    else if (m.kind === 'clause') circles.add(`c${idxs[0]}-${idxs[idxs.length - 1]}`);
     else for (const i of idxs) pen.set(`${m.kind}${i}`, m.color || '');
   }
   return {
@@ -504,6 +506,7 @@ phrase "단어 단어" gloss="뜻" note="설명"      이어진 여러 단어(�
 hl 단어들 color=y                             형광펜 (y 노랑, g 초록, p 분홍, o 주황)
 ul 단어들                                     밑줄
 circle "이어진 단어"                          동그라미
+clause "이어진 단어"                          절 괄호 [ ] (관계절·종속절 등. 안에 또 넣을 수 있음)
 strike 단어들                                 취소선
 link 단어들 -> 단어들 label="라벨"             화살표. 방향은 -> <- <-> -- 중 하나
 memo """

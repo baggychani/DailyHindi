@@ -5,7 +5,7 @@
 // 형광펜 끝은 살짝 비스듬, 밑줄은 곧은 선, 동그라미는 끝이 겹치게 한 바퀴 조금 더
 
 const NS = 'http://www.w3.org/2000/svg';
-const ORDER = { hl: 0, ul: 1, circle: 2, strike: 3 };
+const ORDER = { hl: 0, ul: 1, circle: 2, strike: 3, clause: 4 };
 
 function el(tag, attrs, parent) {
   const e = document.createElementNS(NS, tag);
@@ -83,13 +83,15 @@ export function fitGloss(hi) {
  * 빗금 자리만큼 같은 줄 뒷단어를 옮김 (화살표·펜·구 뜻을 그리기 전에 불러야 함)
  * hover: 마우스를 오래 올린 단어 사이 (빗금이 있는 것처럼 벌림)
  * motion: 애니메이션 중인 빗금 자리와 벌어진 비율(0~1)
+ * marks: 절 괄호 [ ] 자리도 같은 방식으로 벌림 (여는 괄호는 첫 단어 앞, 닫는 괄호는 끝 단어 뒤. 빗금과 겹치면 더 벌림)
  */
-export function applyBreakSpace(hi, breaks = [], hover = null, motion = null) {
+export function applyBreakSpace(hi, breaks = [], hover = null, motion = null, marks = []) {
   const items = [...hi.querySelectorAll(':scope > .w, :scope > .p')];
   for (const e of items) e.style.left = '';
   const cut = new Map(breaks.map((b) => [b.after, 1]));
   if (hover != null) cut.set(hover, 1);
   if (motion) cut.set(motion.after, motion.amount);
+  for (const m of marks) if (m.kind === 'clause') for (const k of [m.a - 1, m.b]) cut.set(k, (cut.get(k) || 0) + 1);
   if (!cut.size) return;
   const { W, px } = rectFn(hi);
   const bw = parseFloat(getComputedStyle(hi).getPropertyValue('--brk-w')) || 8;
@@ -104,7 +106,7 @@ export function applyBreakSpace(hi, breaks = [], hover = null, motion = null) {
   }
   for (const ln of lines) {
     const has = new Set(ln.map((x) => x.i).filter((i) => i != null));
-    const cs = [...cut].filter(([a]) => has.has(a) && has.has(a + 1));
+    const cs = [...cut].filter(([a]) => has.has(a + 1) && (a === -1 || has.has(a)));
     const total = cs.reduce((sum, [, amount]) => sum + amount, 0);
     if (!total) continue;
     const right = Math.max(...ln.map((x) => x.r));
@@ -132,6 +134,22 @@ function gapOf(hi, rect, px, after) {
   const bl = b && (badge ? Math.min(b.l, px(badge.getBoundingClientRect()).l) : b.l);
   const same = b && Math.abs(a.t - b.t) < 6 && bl > l;
   return same ? { l, r: bl, x: (l + bl) / 2, a } : { l, r: l + 10, x: l + 5, a };
+}
+
+/** 절 괄호 [ ]: 여는 괄호는 첫 단어(성별 배지 포함) 앞, 닫는 괄호는 끝 단어(붙은 문장부호 포함) 뒤. 줄이 바뀌어도 양 끝에만 */
+function drawClauses(hi, layer, rect, px, marks) {
+  for (const m of marks) {
+    if (m.kind !== 'clause') continue;
+    const a = rect(m.a), b = gapOf(hi, rect, px, m.b);
+    if (!a || !b) continue;
+    const badge = hi.querySelector(`.w[data-i="${m.a}"] > .g`);
+    const xl = (badge ? Math.min(a.l, px(badge.getBoundingClientRect()).l) : a.l) - 3, xr = b.l + 3;
+    const br = (q, x, dir) => {
+      const h = q.b - q.t, y1 = q.t + h * 0.06, y2 = q.b + h * 0.02, w = 3.2 * dir;
+      return `M${f(x + w)} ${f(y1)}L${f(x)} ${f(y1)}L${f(x)} ${f(y2)}L${f(x + w)} ${f(y2)}`;
+    };
+    el('path', { class: 'mk-cl', d: br(a, xl, 1) + br(b.a, xr, -1) }, layer);
+  }
 }
 
 /** 단어 사이 빗금 그리기 (글자 위 층) */
@@ -221,6 +239,7 @@ export function drawMarks(hi, marks = [], breaks = []) {
     if (m.kind === 'strike') for (let i = m.a; i <= m.b; i++) hi.querySelector(`.w[data-i="${i}"]`)?.classList.add('mk-struck');
   }
   drawBreaks(hi, over, rect, px, breaks);
+  drawClauses(hi, over, rect, px, marks);
 }
 
 /**
@@ -255,9 +274,9 @@ export function drawBand(hi, idxs, kind) {
 /** 선택한 단어들에 이 표시가 이미 다 있는지 (도구 막대 버튼 켜짐 표시 · 다시 누르면 지우기) */
 export function hasMark(marks = [], idxs = [], kind, color) {
   if (!idxs.length) return false;
-  if (kind === 'circle') {
+  if (kind === 'circle' || kind === 'clause') {
     const a = Math.min(...idxs), b = Math.max(...idxs);
-    return b - a + 1 === new Set(idxs).size && marks.some((m) => m.kind === 'circle' && m.a === a && m.b === b);
+    return b - a + 1 === new Set(idxs).size && marks.some((m) => m.kind === kind && m.a === a && m.b === b);
   }
   return idxs.every((i) => marks.some((m) => m.kind === kind && (color == null || m.color === color) && m.a <= i && i <= m.b));
 }

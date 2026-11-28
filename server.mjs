@@ -81,6 +81,19 @@ function openDb() {
     CREATE INDEX IF NOT EXISTS idx_links_sent ON links(sentence_id);
   `);
 
+  // 펜 표시: 형광펜(hl, 색 y g p o) · 밑줄(ul) · 동그라미(circle) · 취소선(strike). 단어 idx a..b 연속 구간
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS marks (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      sentence_id INTEGER NOT NULL REFERENCES sentences(id) ON DELETE CASCADE,
+      kind        TEXT NOT NULL CHECK (kind IN ('hl','ul','circle','strike')),
+      color       TEXT NOT NULL DEFAULT '',
+      a           INTEGER NOT NULL,
+      b           INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_marks_sent ON marks(sentence_id);
+  `);
+
   Q = {
     pronAll: db.prepare(`SELECT surface, rom FROM pron`),
     pronSet: db.prepare(`INSERT INTO pron (surface, rom) VALUES (?, ?) ON CONFLICT (surface) DO UPDATE SET rom = excluded.rom`),
@@ -112,6 +125,12 @@ function openDb() {
     linkGet: db.prepare(`SELECT * FROM links WHERE id = ?`),
     linkAdd: db.prepare(`INSERT INTO links (sentence_id, a, b) VALUES (?, ?, ?)`),
     linkDel: db.prepare(`DELETE FROM links WHERE id = ?`),
+    marks: db.prepare(`SELECT id, kind, color, a, b FROM marks WHERE sentence_id = ? ORDER BY a, id`),
+    marksKind: db.prepare(`SELECT id, color, a, b FROM marks WHERE sentence_id = ? AND kind = ? ORDER BY a`),
+    marksDelKind: db.prepare(`DELETE FROM marks WHERE sentence_id = ? AND kind = ?`),
+    marksDelAll: db.prepare(`DELETE FROM marks WHERE sentence_id = ?`),
+    markAdd: db.prepare(`INSERT INTO marks (sentence_id, kind, color, a, b) VALUES (?, ?, ?, ?, ?)`),
+    markDel: db.prepare(`DELETE FROM marks WHERE id = ?`),
     total: db.prepare(`SELECT COUNT(*) AS c FROM sentences`),
     totalWords: db.prepare(`SELECT COUNT(DISTINCT CASE WHEN lemma <> '' THEN lemma ELSE surface END) AS c FROM words`),
   };
@@ -127,10 +146,11 @@ function renumber(date) {
 }
 
 const idxList = (s) => String(s).split(',').filter(Boolean).map(Number);
+const marksOf = (sid) => Q.marks.all(sid).map((m) => ({ id: m.id, kind: m.kind, color: m.color, a: m.a, b: m.b }));
 const linksOf = (sid) => Q.links.all(sid).map((l) => ({ id: l.id, a: idxList(l.a), b: idxList(l.b), dir: l.dir, label: l.label }));
 
 function getDay(date) {
-  const sentences = Q.sents.all(date).map((s) => ({ ...s, words: Q.words.all(s.id).map((w) => ({ ...w })), links: linksOf(s.id) }));
+  const sentences = Q.sents.all(date).map((s) => ({ ...s, words: Q.words.all(s.id).map((w) => ({ ...w })), links: linksOf(s.id), marks: marksOf(s.id) }));
   return {
     date,
     pron: pronMap(),
@@ -360,10 +380,83 @@ route('PATCH', '/api/sentences/:id', ({ id }, body) => {
     for (const k of ['ko', 'hi', 'note']) if (typeof body[k] === 'string') next[k] = body[k];
     db.prepare(`UPDATE sentences SET ko = ?, hi = ?, note = ?, updated_at = datetime('now','localtime') WHERE id = ?`)
       .run(next.ko, next.hi, next.note, id);
-    if (next.hi !== s.hi) { remapWords(Number(id), next.hi); remapLinks(Number(id), s.hi, next.hi); fixChips(Number(id), s.hi, next.hi); }
+    if (next.hi !== s.hi) { remapWords(Number(id), next.hi); remapLinks(Number(id), s.hi, next.hi); remapMarks(Number(id), s.hi, next.hi); fixChips(Number(id), s.hi, next.hi); }
   });
   const fresh = Q.get.get(id);
-  return { ...fresh, words: Q.words.all(id).map((w) => ({ ...w })), links: linksOf(Number(id)) };
+  return { ...fresh, words: Q.words.all(id).map((w) => ({ ...w })), links: linksOf(Number(id)), marks: marksOf(Number(id)) };
+});
+
+// ── 펜 표시
+const HL_COLORS = new Set(['y', 'g', 'p', 'o']);
+/** 단어 idx 목록 → 연속 구간 [[a,b], …] */
+const runsOf = (idxs) => {
+  const out = [];
+  for (const i of [...new Set(idxs)].sort((x, y) => x - y)) {
+    const r = out[out.length - 1];
+    if (r && i === r[1] + 1) r[1] = i; else out.push([i, i]);
+  }
+  return out;
+};
+/** 형광펜·밑줄·취소선: 단어별로 칠하거나(color) 지우고(null) 같은 색 연속 구간으로 다시 묶어 저장 */
+function setWordMarks(sid, kind, idxs, color) {
+  const cur = new Map();
+  for (const m of Q.marksKind.all(sid, kind)) for (let i = m.a; i <= m.b; i++) cur.set(i, m.color);
+  for (const i of idxs) color == null ? cur.delete(i) : cur.set(i, color);
+  Q.marksDelKind.run(sid, kind);
+  saveRuns(sid, kind, cur);
+}
+function saveRuns(sid, kind, cur) {
+  let run = null;
+  const flush = () => { if (run) Q.markAdd.run(sid, kind, run.c, run.a, run.b); };
+  for (const i of [...cur.keys()].sort((x, y) => x - y)) {
+    const c = cur.get(i);
+    if (run && i === run.b + 1 && c === run.c) run.b = i;
+    else { flush(); run = { a: i, b: i, c }; }
+  }
+  flush();
+}
+/** 동그라미: 구간마다 하나. 겹치는 동그라미는 지우고 새로 (on=false면 지우기만) */
+function setCircles(sid, idxs, on) {
+  for (const [a, b] of runsOf(idxs)) {
+    for (const m of Q.marksKind.all(sid, 'circle')) if (m.a <= b && a <= m.b) Q.markDel.run(m.id);
+    if (on) Q.markAdd.run(sid, 'circle', '', a, b);
+  }
+}
+/** 힌디어 문장이 수정되면 펜 표시도 같은 단어를 따라감 (동그라미는 구간이 그대로 이어질 때만 유지) */
+function remapMarks(sid, oldHi, newHi) {
+  const oldW = wordsOf(oldHi), toks = wordsOf(newHi), used = new Set(), map = new Map();
+  for (const w of oldW) {
+    let best = -1, bd = Infinity;
+    for (const t of toks) if (t.text === w.text && !used.has(t.idx) && Math.abs(t.idx - w.idx) < bd) { bd = Math.abs(t.idx - w.idx); best = t.idx; }
+    if (best >= 0) { used.add(best); map.set(w.idx, best); }
+  }
+  const all = Q.marks.all(sid);
+  Q.marksDelAll.run(sid);
+  for (const kind of ['hl', 'ul', 'strike']) {
+    const cur = new Map();
+    for (const m of all) if (m.kind === kind) for (let i = m.a; i <= m.b; i++) if (map.has(i)) cur.set(map.get(i), m.color);
+    saveRuns(sid, kind, cur);
+  }
+  for (const m of all) if (m.kind === 'circle' && map.has(m.a) && map.has(m.b) && map.get(m.b) - map.get(m.a) === m.b - m.a)
+    Q.markAdd.run(sid, 'circle', '', map.get(m.a), map.get(m.b));
+}
+
+// body: { kind: hl|ul|circle|strike|clear, color, idxs, on }
+route('POST', '/api/sentences/:id/marks', ({ id }, body) => {
+  const s = Q.get.get(id);
+  if (!s) throw httpErr(404, 'not found');
+  const sid = Number(id), n = wordsOf(s.hi).length;
+  const idxs = [...new Set((Array.isArray(body.idxs) ? body.idxs : []).map(Number))].filter((i) => Number.isInteger(i) && i >= 0 && i < n);
+  if (!idxs.length) throw httpErr(400, '단어를 먼저 선택하세요.');
+  const on = body.on !== false;
+  tx(() => {
+    if (body.kind === 'clear') { for (const k of ['hl', 'ul', 'strike']) setWordMarks(sid, k, idxs, null); setCircles(sid, idxs, false); }
+    else if (body.kind === 'circle') setCircles(sid, idxs, on);
+    else if (body.kind === 'hl') setWordMarks(sid, 'hl', idxs, on ? (HL_COLORS.has(body.color) ? body.color : 'y') : null);
+    else if (body.kind === 'ul' || body.kind === 'strike') setWordMarks(sid, body.kind, idxs, on ? '' : null);
+    else throw httpErr(400, 'bad kind');
+  });
+  return { marks: marksOf(sid) };
 });
 
 // ── 연결 화살표
@@ -497,7 +590,7 @@ route('POST', '/api/open-folder', () => { openPath(PDF_DIR); return { ok: true }
 
 route('GET', '/api/export', () => {
   const all = db.prepare(`SELECT * FROM sentences ORDER BY date, pos`).all()
-    .map((s) => ({ ...s, words: Q.words.all(s.id).map((w) => ({ ...w })), links: linksOf(s.id) }));
+    .map((s) => ({ ...s, words: Q.words.all(s.id).map((w) => ({ ...w })), links: linksOf(s.id), marks: marksOf(s.id) }));
   return { exported_at: new Date().toISOString(), sentences: all };
 });
 

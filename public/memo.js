@@ -1,5 +1,6 @@
 // 단어 선택 · 메모 칸(칩 편집기) · 끌어다 넣기
 import { chipHTML, chipMarkup } from './shared.js';
+import { drawBand } from './marks.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -163,11 +164,14 @@ function fragmentOf(sid, idxs) {
 /** 선택 표시 + 그 문장 메모 칸 오른쪽 위에 작은 "메모에 넣기" 버튼 */
 export function reapplySelection() {
   $$('.sent .hi .w.picked', root).forEach((w) => w.classList.remove('picked'));
+  $$('.sent .hi > svg.bd-sel', root).forEach((b) => b.remove());
   $$('.memo-ins', root).forEach((b) => { b.parentElement.classList.remove('has-ins'); b.remove(); });
+  emitSelect();
   if (!sel) return;
   const s = sentOf(sel.sid);
-  if (!s || !$('.hi', s)) { sel = null; return; }
-  for (const i of sel.idxs) $(`.hi .w[data-i="${i}"]`, s)?.classList.add('picked');
+  if (!s || !$('.hi', s)) { sel = null; emitSelect(); return; }
+  for (const i of sel.idxs) $(`.hi .w[data-i="${i}"]`, s)?.classList.add('picked'); // 표시는 띠로, 클래스는 끌기 대상 찾기용
+  drawBand($('.hi', s), [...sel.idxs], 'sel');
   const wrap = $('.note-wrap', s);
   if (!wrap) return;
   const b = document.createElement('button');
@@ -178,9 +182,74 @@ export function reapplySelection() {
   wrap.classList.add('has-ins');
 }
 
+/** 선택이 바뀌면 앱에 알림 (펜 도구 막대). 끌거나 영역 선택 중에는 null */
+function emitSelect() {
+  hooks.onSelect?.(sel && !drag?.started && !marquee ? { sid: sel.sid, idxs: [...sel.idxs].sort((a, b) => a - b) } : null);
+}
+
+// ───────────────────────── 영역 선택 (러버밴드)
+// 힌디어 문장의 빈 곳에서 끌면 사각형이 생기고, 사각형에 걸친 단어가 바로바로 선택됨. 한 문장 안에서만.
+// Ctrl·Shift를 누른 채 시작하면 기존 선택에 더함
+let marquee = false;
+
+function startMarquee(e, hi) {
+  const sid = Number(hi.closest('.sent').dataset.id);
+  const add = e.ctrlKey || e.metaKey || e.shiftKey;
+  const base = add && sel && sel.sid === sid ? [...sel.idxs] : [];
+  const sx = e.clientX, sy = e.clientY;
+  let box = null;
+
+  const move = (ev) => {
+    if (!marquee) {
+      if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < 5) return;
+      marquee = true;
+      hooks.onDragStart?.();
+      box = document.createElement('div');
+      box.className = 'marquee';
+      document.body.appendChild(box);
+      document.body.classList.add('is-marquee');
+    }
+    ev.preventDefault();
+    // 사각형은 이 문장 영역 안으로만 (조금 여유)
+    const area = hi.getBoundingClientRect();
+    const cx = Math.min(Math.max(ev.clientX, area.left - 12), area.right + 12);
+    const cy = Math.min(Math.max(ev.clientY, area.top - 12), area.bottom + 12);
+    const r = { l: Math.min(sx, cx), r: Math.max(sx, cx), t: Math.min(sy, cy), b: Math.max(sy, cy) };
+    Object.assign(box.style, { transform: `translate(${r.l}px, ${r.t}px)`, width: `${r.r - r.l}px`, height: `${r.b - r.t}px` });
+    // 사각형에 조금이라도 걸친 단어 (스크롤해도 맞게 매번 다시 잼)
+    const hit = new Set(base);
+    for (const w of $$('.w[data-i]', hi)) {
+      const q = w.getBoundingClientRect();
+      if (q.right > r.l && q.left < r.r && q.bottom > r.t && q.top < r.b) hit.add(Number(w.dataset.i));
+    }
+    sel = hit.size ? { sid, idxs: hit, anchor: Math.max(...hit) } : null;
+    reapplySelection();
+  };
+  const up = () => {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', up);
+    window.removeEventListener('pointercancel', up);
+    if (!marquee) return; // 그냥 클릭 → 빈 곳 클릭(선택 해제)으로 처리됨
+    marquee = false;
+    box?.remove();
+    document.body.classList.remove('is-marquee');
+    suppressClick = true;
+    setTimeout(() => (suppressClick = false), 0);
+    reapplySelection(); // 끝나면 펜 도구 막대
+  };
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', up);
+  window.addEventListener('pointercancel', up);
+}
+
 export function clearSelection() {
   sel = null;
   reapplySelection();
+}
+
+/** 줄 간격·위치가 바뀌어 다시 그릴 때: 이 문장에 선택이 있으면 띠도 다시 */
+export function refreshSelBand(hi, sid) {
+  drawBand(hi, sel && sel.sid === sid ? [...sel.idxs] : [], 'sel');
 }
 
 function selectWord(w, mode) {
@@ -270,7 +339,9 @@ function endDrag() {
   document.body.classList.remove('is-dragging');
   caretEl.hidden = true;
   scrollVel = 0;
+  const was = drag.started;
   drag = null;
+  if (was) emitSelect(); // 끌기를 취소해서 선택이 남았으면 도구 막대 다시
 }
 
 function cancelDrag() {
@@ -309,9 +380,9 @@ function insertSelection() {
   flyTo(g, c.x, c.top, () => insertChip(t.ed, t.drop, frag));
 }
 
-export function initMemo({ root: r, scroller, onDragStart, onLinkPreview, onLink }) {
+export function initMemo({ root: r, scroller, onDragStart, onLinkPreview, onLink, onSelect }) {
   root = r;
-  hooks = { onLinkPreview, onLink };
+  hooks = { onLinkPreview, onLink, onSelect, onDragStart };
   caretEl = document.createElement('div');
   caretEl.className = 'drop-caret';
   caretEl.hidden = true;
@@ -330,9 +401,12 @@ export function initMemo({ root: r, scroller, onDragStart, onLinkPreview, onLink
   });
 
   root.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0 || drag) return;
+    if (e.button !== 0 || drag || marquee) return;
     const w = e.target.closest('.sent .hi .w');
     const chip = e.target.closest('.note .mchip');
+    // 힌디어 문장의 빈 곳(단어·화살표 밖)에서 시작 → 영역 선택
+    const hiEl = !w && !e.target.closest('.lk') ? e.target.closest('.sent .hi') : null;
+    if (hiEl) { startMarquee(e, hiEl); return; }
     if (!w && !chip) return;
 
     const sx = e.clientX, sy = e.clientY;
@@ -451,11 +525,11 @@ export function initMemo({ root: r, scroller, onDragStart, onLinkPreview, onLink
   const syncHover = (chip) => {
     if (chip === hoverChip) return;
     hoverChip = chip;
-    $$('.w.xhl', root).forEach((w) => w.classList.remove('xhl'));
+    $$('.sent .hi > svg.bd-hov', root).forEach((b) => b.remove());
     if (!chip) return;
     const [sid, list] = chip.dataset.ref.split(':');
     const s = sentOf(sid);
-    if (s) list.split(',').forEach((i) => $(`.hi .w[data-i="${i}"]`, s)?.classList.add('xhl'));
+    if (s) drawBand($('.hi', s), list.split(',').map(Number), 'hov');
   };
   root.addEventListener('mouseover', (e) => syncHover(e.target.closest('.note .mchip')));
   root.addEventListener('input', () => { if (hoverChip && !hoverChip.isConnected) syncHover(null); });

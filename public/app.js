@@ -1,7 +1,8 @@
 import { wordsOf, parsePaste, renderHindi, esc, fmtDate, weekday, todayStr, noteToHTML, noteToPlain } from './shared.js';
 import { renderRoman, romanizeWord } from './roman.js';
-import { initMemo, serializeNote, refreshEmpty, reapplySelection, clearSelection } from './memo.js';
+import { initMemo, serializeNote, refreshEmpty, reapplySelection, clearSelection, refreshSelBand } from './memo.js';
 import { drawLinks, linkWords } from './links.js';
+import { drawMarks, hasMark, drawBand } from './marks.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -333,6 +334,8 @@ function drawSent(sid, extra = {}) {
   const hi = $(`.sent[data-id="${sid}"] .hi`, main);
   if (!s || !hi) return;
   drawLinks(hi, s.links || [], { selected: lkSel?.sid === s.id ? lkSel.id : null, fresh: lkFresh, ...extra });
+  drawMarks(hi, s.marks || []); // 화살표가 줄 간격을 바꾼 뒤에 잼
+  refreshSelBand(hi, s.id);     // 선택 띠는 펜 표시보다 아래 층이라 펜 표시 다음에
 }
 function drawAllLinks() { for (const s of state.day?.sentences || []) drawSent(s.id); }
 
@@ -376,6 +379,7 @@ let lkFlush = null; // 라벨 입력 중이던 것 저장
 
 function openLinkMenu(sid, id, x, y) {
   closePop();
+  hidePenBar();
   lkFlush?.();
   const l = findSent(sid)?.links?.find((k) => k.id === id);
   if (!l) return;
@@ -426,6 +430,7 @@ function closeLinkMenu() {
   const was = lkSel;
   lkSel = null;
   if (was) drawSent(was.sid);
+  if (penSel) showPenBar(penSel);
 }
 
 main.addEventListener('click', (e) => {
@@ -449,17 +454,86 @@ document.addEventListener('keydown', (e) => {
 });
 main.addEventListener('scroll', () => closeLinkMenu(), { passive: true });
 
+// ───────────────────────── 펜 도구 막대
+// 단어를 선택하면 그 위에 뜸: 형광펜 4색 · 밑줄 · 동그라미 · 취소선 · 지우기
+// 이미 다 칠해진 표시를 다시 누르면 지움. 선택은 그대로 남아서 여러 표시를 겹쳐 줄 수 있음
+const PEN_COLORS = [['y', '노랑'], ['g', '초록'], ['p', '분홍'], ['o', '주황']];
+const penBar = document.createElement('div');
+penBar.className = 'penbar';
+penBar.hidden = true;
+penBar.innerHTML = `
+  ${PEN_COLORS.map(([c, t]) => `<button data-pen="hl" data-c="${c}" title="형광펜 ${t}"><i class="sw sw-${c}"></i></button>`).join('')}
+  <span class="pb-sep"></span>
+  <button data-pen="ul" title="밑줄"><svg viewBox="0 0 20 20" width="18" height="18"><path d="M6 4v5.5a4 4 0 0 0 8 0V4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M4.5 16.5h11" stroke="var(--pen)" stroke-width="1.8" stroke-linecap="round"/></svg></button>
+  <button data-pen="circle" title="동그라미"><svg viewBox="0 0 20 20" width="18" height="18"><path d="M13.8 4.6C12.6 3.9 11.3 3.6 10 3.6 5.9 3.6 3 6.4 3 10s2.9 6.4 7 6.4 7-2.8 7-6.4c0-1.8-.7-3.2-2-4.4-.9-.8-2.3-1.4-3.6-1.6" fill="none" stroke="var(--pen)" stroke-width="1.6" stroke-linecap="round"/></svg></button>
+  <button data-pen="strike" title="취소선"><svg viewBox="0 0 20 20" width="18" height="18"><path d="M13.5 6c-.6-1.3-1.9-2-3.6-2-2 0-3.4 1.1-3.4 2.6 0 3.3 7.2 2 7.2 5.8 0 1.6-1.5 2.9-3.7 2.9-1.9 0-3.3-.8-3.9-2.3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M3.5 10h13" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
+  <span class="pb-sep"></span>
+  <button data-pen="clear" title="표시 지우기"><svg viewBox="0 0 20 20" width="18" height="18"><path d="M8.2 15.5 3.9 11.2a1.4 1.4 0 0 1 0-2l5.5-5.5a1.4 1.4 0 0 1 2 0l4.3 4.3a1.4 1.4 0 0 1 0 2l-6 6M7 7l6.2 6.2M8.2 15.5H16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>`;
+document.body.appendChild(penBar);
+let penSel = null; // { sid, idxs }
+
+function showPenBar(selInfo) {
+  penSel = selInfo;
+  if (!selInfo || popState || !lkMenu.hidden) { penBar.hidden = true; return; }
+  syncPenBar();
+  placePenBar();
+}
+function hidePenBar() { penBar.hidden = true; }
+
+function syncPenBar() {
+  const s = penSel && findSent(penSel.sid);
+  if (!s) return;
+  const marks = s.marks || [];
+  $$('button', penBar).forEach((b) => {
+    const k = b.dataset.pen;
+    b.classList.toggle('on', k !== 'clear' && hasMark(marks, penSel.idxs, k, k === 'hl' ? b.dataset.c : undefined));
+  });
+}
+
+/** 선택한 단어들 위(첫 줄 기준) 가운데. 위에 자리가 없으면 아래 */
+function placePenBar() {
+  const sent = $(`.sent[data-id="${penSel.sid}"]`, main);
+  const rs = penSel.idxs.map((i) => $(`.hi .w[data-i="${i}"]`, sent)?.getBoundingClientRect()).filter(Boolean);
+  if (!rs.length) return hidePenBar();
+  const first = rs.filter((r) => Math.abs(r.top - rs[0].top) < 6);
+  const l = Math.min(...first.map((r) => r.left)), r = Math.max(...first.map((r) => r.right));
+  penBar.hidden = false;
+  const bw = penBar.offsetWidth, bh = penBar.offsetHeight;
+  const mb = main.getBoundingClientRect();
+  let top = rs[0].top - bh - 12;
+  if (top < mb.top + 8) top = Math.max(...rs.map((x) => x.bottom)) + 24; // 뜻 아래로
+  const left = Math.min(Math.max(mb.left + 8, (l + r) / 2 - bw / 2), innerWidth - bw - 12);
+  Object.assign(penBar.style, { left: `${left}px`, top: `${top}px` });
+}
+
+penBar.addEventListener('mousedown', (e) => e.preventDefault()); // 메모 커서·선택 유지
+penBar.addEventListener('click', async (e) => {
+  const b = e.target.closest('button[data-pen]');
+  if (!b || !penSel) return;
+  const s = findSent(penSel.sid);
+  if (!s) return;
+  const kind = b.dataset.pen, color = b.dataset.c;
+  const on = kind === 'clear' ? false : !b.classList.contains('on');
+  const r = await api('POST', `/api/sentences/${s.id}/marks`, { kind, color, idxs: penSel.idxs, on });
+  s.marks = r.marks;
+  drawSent(s.id);
+  syncPenBar();
+});
+main.addEventListener('scroll', () => { if (!penBar.hidden) placePenBar(); }, { passive: true });
+window.addEventListener('resize', () => { if (!penBar.hidden) placePenBar(); });
+
 // 화살표에 마우스 → 양 끝 단어 강조
 let lkHover = null;
 main.addEventListener('mouseover', (e) => {
   const g = e.target.closest?.('.lk:not(.pv)') || null;
   if (g === lkHover) return;
   lkHover = g;
-  $$('.w.lkhl', main).forEach((w) => w.classList.remove('lkhl'));
+  $$('.sent .hi > svg.bd-lka, .sent .hi > svg.bd-lkb', main).forEach((b) => b.remove());
   if (!g) return;
   const sent = g.closest('.sent');
   const l = findSent(sent.dataset.id)?.links?.find((k) => k.id === Number(g.dataset.id));
-  if (l) linkWords(l).forEach((i) => $(`.hi .w[data-i="${i}"]`, sent)?.classList.add('lkhl'));
+  // 양 끝을 따로 강조 (출발 묶음 / 도착 묶음이 붙어 있어도 한 띠로 합쳐지지 않게)
+  if (l) { drawBand($('.hi', sent), l.a, 'lka'); drawBand($('.hi', sent), l.b, 'lkb'); }
 });
 
 /** 메모 속 칩 중 다른 문장에서 온 것에 출처 표시 (같은 날이면 문장 번호, 다른 날이면 날짜) */
@@ -571,9 +645,10 @@ function saveNote(sid, el) {
 
 initMemo({
   root: main, scroller: main,
-  onDragStart: () => { closePop(); closeLinkMenu(); },
+  onDragStart: () => { closePop(); closeLinkMenu(); hidePenBar(); },
   onLinkPreview: (sid, pv) => drawSent(sid, { preview: pv, fixLk: true }),
   onLink: (sid, a, b) => createLink(sid, a, b),
+  onSelect: (info) => showPenBar(info),
 });
 
 main.addEventListener('input', (e) => {
@@ -670,6 +745,7 @@ let popState = null;
 
 async function openPop(sid, idx, el) {
   closePop();
+  hidePenBar();
   const s = findSent(sid);
   const tok = wordsOf(s.hi).find((t) => t.idx === idx);
   if (!tok) return;
@@ -783,6 +859,7 @@ function closePop() {
   popState = null;
   pop.hidden = true;
   $$('.w.active').forEach((w) => w.classList.remove('active'));
+  if (penSel) showPenBar(penSel); // 선택이 남아 있으면 도구 막대 다시
 }
 
 document.addEventListener('mousedown', (e) => {
@@ -844,6 +921,7 @@ function renderHelp() {
         ['클릭', '단어 하나 선택'],
         [k('Ctrl+클릭'), '선택에 추가 / 빼기 (떨어진 단어도 가능)'],
         [k('Shift+클릭'), '마지막으로 고른 단어부터 여기까지 범위 선택'],
+        ['빈 곳에서 끌기', '사각형에 걸친 단어 한꺼번에 선택 (한 문장 안). ' + k('Ctrl') + ' · ' + k('Shift') + '를 누르고 시작하면 추가'],
         [k('Esc') + ' · 빈 곳 클릭', '선택 해제'],
       ])}
       ${sec('성별 · 뜻 · 메모', [
@@ -860,6 +938,10 @@ function renderHelp() {
         ['"메모에 넣기"', '단어를 선택하면 그 문장 메모 칸 오른쪽 위에 나타남. 그 메모에 커서가 있으면 커서 자리, 없으면 메모 끝'],
         ['여러 단어', '이어진 단어는 한 칩으로, 떨어진 단어는 <span lang="hi" style="font-family:var(--hi)">अगर … तो</span> 처럼 … 로 이어짐'],
         [k('Esc'), '끌던 중 취소'],
+      ])}
+      ${sec('펜 표시', [
+        ['단어 선택', '위에 도구 막대: 형광펜 4색 · 밑줄 · 동그라미 · 취소선 · 지우기'],
+        ['같은 버튼 다시', '그 표시 지우기 (선택은 그대로라 여러 표시를 겹칠 수 있음)'],
       ])}
       ${sec('연결 화살표', [
         ['단어를 다른 단어 위에 놓기', '같은 문장 안에서 끌어다 놓으면 화살표. 여러 단어를 선택해서 끌면 그 묶음에서 출발'],
@@ -1005,7 +1087,7 @@ function vrowHTML(it, sentences) {
 }
 
 // ───────────────────────── PDF modal
-const DEFAULT_OPTS = { mode: 'both', ann: '1', rom: '1', notes: '1', links: '1', layout: 'flow', lines: '6', rule: 'line', gap: '9', size: '16' };
+const DEFAULT_OPTS = { mode: 'both', ann: '1', rom: '1', notes: '1', links: '1', marks: '1', layout: 'flow', lines: '6', rule: 'line', gap: '9', size: '16' };
 const loadOpts = () => { try { return { ...DEFAULT_OPTS, ...JSON.parse(localStorage.getItem('pdf-opts') || '{}') }; } catch { return { ...DEFAULT_OPTS }; } };
 const saveOpts = (o) => { try { localStorage.setItem('pdf-opts', JSON.stringify(o)); } catch {} };
 
@@ -1036,6 +1118,7 @@ function openPdfModal() {
           ${chips('rule', [['line', '줄'], ['dot', '점선'], ['grid', '모눈'], ['blank', '빈칸']])}</div>
         <div class="opt">
           <label class="chk"><input type="checkbox" data-k="ann" ${o.ann === '1' ? 'checked' : ''}> 단어 표시 (성별·뜻) 넣기</label>
+          <label class="chk"><input type="checkbox" data-k="marks" ${o.marks === '1' ? 'checked' : ''}> 펜 표시 (형광펜·밑줄 등) 넣기</label>
           <label class="chk"><input type="checkbox" data-k="links" ${o.links === '1' ? 'checked' : ''}> 연결 화살표 넣기</label>
           <label class="chk"><input type="checkbox" data-k="rom" ${o.rom === '1' ? 'checked' : ''}> 로마자 발음 넣기</label>
           <label class="chk"><input type="checkbox" data-k="notes" ${o.notes === '1' ? 'checked' : ''}> 앱에 적은 메모 넣기</label>

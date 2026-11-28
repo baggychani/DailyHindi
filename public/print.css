@@ -58,6 +58,19 @@ html, body { margin: 0; background: #fff; color: var(--ink); font-family: var(--
 .lk-dot { fill: #8f8d86; }
 .lk-lbg { fill: #fff; }
 .lk-lt { font: 500 7.5pt var(--ui); fill: var(--muted); }
+
+/* 펜 표시 */
+.mk-layer { position: absolute; left: 0; top: 0; overflow: visible; }
+.mk-under { z-index: -1; }
+.mk-over { z-index: 1; }
+.mk-hl { stroke-width: 2; stroke-linejoin: round; }
+.mk-hl-y { fill: rgba(255, 212, 0, .42); stroke: rgba(255, 212, 0, .42); }
+.mk-hl-g { fill: rgba(82, 196, 104, .3); stroke: rgba(82, 196, 104, .3); }
+.mk-hl-p { fill: rgba(245, 105, 155, .28); stroke: rgba(245, 105, 155, .28); }
+.mk-hl-o { fill: rgba(255, 146, 43, .32); stroke: rgba(255, 146, 43, .32); }
+.mk-ul, .mk-circle { fill: none; stroke: #d6453d; stroke-width: 1.2; stroke-linecap: round; stroke-linejoin: round; }
+.mk-st { fill: none; stroke: var(--ink); stroke-width: 1.2; stroke-linecap: round; opacity: .75; }
+.w.mk-struck .wt { color: var(--muted); }
 .rom { margin: .3mm 0 0; font-size: 9.5pt; line-height: 1.55; color: var(--muted); letter-spacing: .01em; }
 .ans .rom { font-size: 8.5pt; margin: 0 0 1mm; }
 .ko { margin: 2.2mm 0 0; font-size: 10pt; line-height: 1.65; color: var(--muted); }

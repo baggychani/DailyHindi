@@ -1,6 +1,7 @@
 import { renderHindi, esc, fmtDate, noteToHTML, noteToPlain } from './shared.js';
 import { renderRoman } from './roman.js';
 import { drawLinks } from './links.js';
+import { drawMarks } from './marks.js';
 
 const P = new URLSearchParams(location.search);
 const o = {
@@ -10,6 +11,7 @@ const o = {
   rom: P.get('rom') !== '0',
   notes: P.get('notes') !== '0',
   links: P.get('links') !== '0',
+  marks: P.get('marks') !== '0',
   layout: P.get('layout') || 'flow',  // flow | half | full
   lines: Number(P.get('lines') || 6),
   rule: P.get('rule') || 'line',      // line | dot | grid | blank
@@ -56,8 +58,11 @@ await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
 // 연결 화살표: 아치 높이만큼 줄 간격이 넓어지므로 그린 뒤에 높이를 잰다
 const byId = new Map(d.sentences.map((s) => [String(s.id), s]));
 const drawAll = (root) => {
-  if (!o.links) return;
-  for (const hi of root.querySelectorAll('.hi[data-sid]')) drawLinks(hi, byId.get(hi.dataset.sid)?.links || [], { base: 14 });
+  for (const hi of root.querySelectorAll('.hi[data-sid]')) {
+    const s = byId.get(hi.dataset.sid);
+    if (o.links) drawLinks(hi, s?.links || [], { base: 14 });
+    if (o.marks) drawMarks(hi, s?.marks || []);
+  }
 };
 drawAll(measure);
 const textH = [...measure.children].map((el) => el.getBoundingClientRect().height / MM);

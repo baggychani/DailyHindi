@@ -1,0 +1,88 @@
+// 표시 코드(dhcode)와 공용 함수(shared) 테스트 — 서버 없이 돌아감
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { toCode, parseCode, planApply } from '../public/dhcode.js';
+import { tokenize, wordsOf, parsePaste, noteToHTML, noteToPlain, lastOpenStr, remapNoteChips } from '../public/shared.js';
+
+const HI = 'उलटे, करने को इतने सारे काम हैं कि किसी एक काम पर भी ध्यान लगाना मुश्किल है।';
+const full = () => ({
+  id: 99, hi: HI, ko: '',
+  words: [{ idx: 0, gender: 'm', gloss: '오히려', note: '메모', tags: '부사,강조' }],
+  phrases: [{ id: 1, a: 9, b: 12, gloss: '어느 한 일에', note: '- 글머리 **굵게**', tags: '후치사구' }],
+  marks: [
+    { kind: 'clause', color: '', a: 8, b: 14 }, { kind: 'circle', color: '', a: 2, b: 3 }, { kind: 'strike', color: '', a: 5, b: 5 },
+    { kind: 'hl', color: 'g', a: 4, b: 6 }, { kind: 'ul', color: '', a: 0, b: 0 },
+  ],
+  links: [
+    { a: [13], b: [9, 10, 11, 12], dir: 'fwd', label: '초점', aPh: false, bPh: true, style: 'dash' },
+    { a: [9, 10, 11, 12], b: [15], dir: 'both', label: '', aPh: true, bPh: false, style: '' },
+    { a: [0], b: [1], dir: 'none', label: '', aPh: false, bPh: false, style: '' },
+  ],
+  breaks: [{ after: 7, level: 1 }],
+  note: '- 첫 줄 **굵게** *기울임* __밑줄__ ==형광==\n\\- 그대로 \\-> 그대로 \\cf. 그대로\nex. [[ध्यान|99:14]] -> 집중',
+});
+
+test('표시 코드: 모든 표시가 코드로 갔다가 그대로 돌아옴', () => {
+  const s = full();
+  const code = toCode([s], null, { full: true });
+  const { blocks, errors } = parseCode(code, [s]);
+  assert.deepEqual(errors, []);
+  const [plan] = planApply([s], blocks);
+  assert.equal(plan.changed, false, JSON.stringify(plan.parts));
+  assert.equal(blocks[0].memo, s.note);
+  assert.match(code, /to=phrase style=dash label="초점"/);
+  assert.match(code, /from=phrase/);
+  assert.match(code, /phrase "एक काम पर भी" gloss="어느 한 일에" tag="후치사구"/);
+});
+
+test('표시 코드: 틀린 줄은 줄 번호와 함께 알려 줌', () => {
+  const s = full();
+  const bad = (line) => parseCode(`sentence 1\n${line}`, [s]).errors[0];
+  assert.equal(bad('link उलटे -> करने to=phrase').line, 2); // 한 단어에 to=phrase
+  assert.ok(bad('link उलटे -> करने style=wavy'));
+  assert.ok(bad('clause "उलटे को"'));               // 이어지지 않은 절
+  assert.ok(bad('phrase "उलटे करने"'));              // 뜻·태그·메모 없음
+  assert.ok(bad('cut "उलटे // करने"'));              // 빗금 두 개
+  assert.ok(bad('word 없는단어 gloss="x"'));
+});
+
+test('표시 코드: 바꾼 것만 바뀜으로 잡힘', () => {
+  const s = full();
+  const code = toCode([s], null, { full: true }).replace('gloss="오히려"', 'gloss="반대로"');
+  const [plan] = planApply([s], parseCode(code, [s]).blocks);
+  assert.equal(plan.changed, true);
+  assert.deepEqual(plan.parts.map((p) => p.name), ['단어']);
+});
+
+test('토큰: 구두점은 단어에서 떨어지고 단어 번호는 이어짐', () => {
+  const t = tokenize('उलटे, करने।');
+  assert.deepEqual(t.filter((x) => x.type === 'word').map((x) => [x.idx, x.text]), [[0, 'उलटे'], [1, 'करने']]);
+  assert.equal(wordsOf(HI).length, 17);
+});
+
+test('붙여넣기: 탭 줄과 한국어/힌디어 번갈아 쓴 줄 모두', () => {
+  assert.deepEqual(parsePaste('안녕\tनमस्ते'), [{ ko: '안녕', hi: 'नमस्ते' }]);
+  assert.deepEqual(parsePaste('안녕\nनमस्ते\n고마워\nधन्यवाद'), [{ ko: '안녕', hi: 'नमस्ते' }, { ko: '고마워', hi: 'धन्यवाद' }]);
+});
+
+test('메모 표시: 자동 서식·글씨 서식·escape·HTML 막기', () => {
+  const h = noteToHTML('- a **b** cf. x -> y\n\\- c \\-> d <script>');
+  assert.match(h, /^<span class="li"><span class="bul"/);
+  assert.match(h, /<b>b<\/b>/);
+  assert.match(h, /class="cfx"/);
+  assert.match(h, /class="arr"/);
+  assert.match(h, /- c -&gt; d &lt;script&gt;/);
+  assert.ok(!h.includes('<script>'));
+  assert.equal(noteToPlain('- a ==b== 2*3*4'), '• a b 2*3*4');
+});
+
+test('메모 칩: 단어 위치가 바뀌면 따라가고, 없어지면 글자로', () => {
+  const n = 'x [[गया|5:2]] y [[था|5:3]] z [[और|6:1]]';
+  assert.equal(remapNoteChips(n, 5, new Map([[2, 4]])), 'x [[गया|5:4]] y था z [[और|6:1]]');
+});
+
+test('밤 9시부터 다음 날까지 열림', () => {
+  assert.equal(lastOpenStr(new Date(2026, 10, 29, 20, 59)), '2026-11-29');
+  assert.equal(lastOpenStr(new Date(2026, 10, 29, 21, 0)), '2026-11-30');
+  assert.equal(lastOpenStr(new Date(2026, 11, 31, 23, 0)), '2027-01-01');
+});

@@ -1,0 +1,111 @@
+// 서버 API 테스트 — 임시 폴더의 빈 DB로 서버를 따로 띄움 (진짜 data/ 는 안 건드림)
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { todayStr } from '../public/shared.js';
+
+const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const PORT = 5300 + Math.floor(Math.random() * 600);
+const B = `http://127.0.0.1:${PORT}`;
+const DATE = todayStr();
+let dir, proc;
+
+const call = async (method, url, body, headers = {}) => {
+  const r = await fetch(B + url, {
+    method, headers: { 'content-type': 'application/json', ...headers },
+    body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
+  });
+  const text = await r.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch {}
+  return { status: r.status, json, text };
+};
+const ok = async (...a) => {
+  const r = await call(...a);
+  assert.equal(r.status, 200, `${a[0]} ${a[1]} → ${r.status} ${r.text}`);
+  return r.json;
+};
+
+before(async () => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dailyhindi-test-'));
+  proc = spawn(process.execPath, ['--no-warnings', 'server.mjs'], {
+    cwd: ROOT, env: { ...process.env, PORT: String(PORT), DAILYHINDI_DATA: dir }, stdio: 'ignore',
+  });
+  for (let i = 0; i < 100; i++) {
+    try { if ((await fetch(B + '/api/ping')).ok) return; } catch {}
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error('test server did not start');
+});
+after(() => {
+  proc?.kill();
+  try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+});
+
+let sid;
+test('문장 넣기 · 미래 날짜 막기', async () => {
+  const d = await ok('POST', `/api/day/${DATE}/import`, { text: '한국어\tमुझे चाय बहुत पसंद है।' });
+  sid = d.sentences[0].id;
+  assert.equal(d.sentences[0].hi, 'मुझे चाय बहुत पसंद है।');
+  const far = new Date(); far.setDate(far.getDate() + 3);
+  assert.equal((await call('POST', `/api/day/${todayStr(far)}/import`, { text: 'a\tनमस्ते' })).status, 400);
+});
+
+test('단어 표시 · 다른 창에서 바뀐 단어는 덮어쓰지 않음', async () => {
+  const empty = [null, '', '', []];
+  const r = await ok('PUT', `/api/sentences/${sid}/words/1`, { gender: 'f', gloss: '차', tags: ['명사'], before: empty });
+  assert.equal(r.words[0].gloss, '차');
+  assert.equal((await call('PUT', `/api/sentences/${sid}/words/1`, { gloss: '덮어쓰기', before: empty })).status, 409);
+  await ok('PUT', `/api/sentences/${sid}/words/1`, { gender: 'f', gloss: '차!', tags: ['명사'], before: ['f', '차', '', ['명사']] });
+});
+
+test('구 · 구 태그 · 구로 가는 점선 화살표', async () => {
+  const { id } = await ok('POST', `/api/sentences/${sid}/phrases`, { a: 2, b: 4 });
+  const p = await ok('PATCH', `/api/phrases/${id}`, { gloss: '매우 좋아하다', tags: '숙어, 동사구' });
+  assert.equal(p.phrases[0].tags, '숙어,동사구');
+  const l = await ok('POST', `/api/sentences/${sid}/links`, { a: [0], b: [2, 3, 4], bPh: true });
+  const r = await ok('PATCH', `/api/links/${l.id}`, { style: 'dash', label: '주어' });
+  assert.deepEqual(r.links[0], { id: l.id, a: [0], b: [2, 3, 4], dir: 'fwd', label: '주어', aPh: false, bPh: true, style: 'dash' });
+  // 양 끝이 겹치면 안 됨
+  assert.equal((await call('POST', `/api/sentences/${sid}/links`, { a: [2], b: [2, 3] })).status, 400);
+});
+
+test('문장을 고치면 표시가 같은 단어를 따라감', async () => {
+  const r = await ok('PATCH', `/api/sentences/${sid}`, { hi: 'अब मुझे चाय बहुत पसंद है।' });
+  assert.equal(r.words.find((w) => w.gloss === '차!').idx, 2);
+  assert.deepEqual([r.phrases[0].a, r.phrases[0].b], [3, 5]);
+  assert.deepEqual([r.links[0].a, r.links[0].b], [[1], [3, 4, 5]]);
+});
+
+test('표시 코드 적용 · 되돌리기', async () => {
+  const d = await ok('GET', `/api/day/${DATE}`);
+  const source = d.sentences.map((s) => [s.id, s.hi]);
+  const code = 'sentence 1\nword अब gloss="지금"\nclause "चाय बहुत"\nlink अब -> "चाय बहुत पसंद" to=phrase';
+  const r = await ok('POST', `/api/day/${DATE}/code`, { code, source });
+  const s = r.sentences[0];
+  assert.deepEqual(s.words.map((w) => w.gloss), ['지금']); // 코드에 없는 표시는 지워짐
+  assert.equal(s.marks[0].kind, 'clause');
+  assert.equal(s.links[0].bPh, true);
+  const u = await ok('POST', `/api/day/${DATE}/code/undo`, { token: r.undoToken });
+  assert.equal(u.sentences[0].words.find((w) => w.idx === 2).gloss, '차!');
+});
+
+test('검색: 메모 칩 속 번호는 안 걸림', async () => {
+  await ok('PATCH', `/api/sentences/${sid}`, { note: `칩 [[चाय|${sid}:2]] 설명` });
+  assert.equal((await ok('GET', `/api/search?q=${encodeURIComponent(`${sid}:2`)}`)).items.length, 0);
+  assert.equal((await ok('GET', `/api/search?q=${encodeURIComponent('설명')}`)).items.length, 1);
+});
+
+test('보안: 다른 사이트 요청 · 잘못된 Host · 이상한 요청', async () => {
+  assert.equal((await call('GET', '/api/backup', undefined, { 'sec-fetch-site': 'cross-site' })).status, 403);
+  assert.equal((await call('POST', `/api/sentences/${sid}/move`, { dir: 1 }, { origin: 'https://evil.example' })).status, 403);
+  assert.equal((await call('PATCH', '/api/phrases/1', 'null')).status, 400);
+  assert.equal((await call('POST', `/api/day/${DATE}/import`, { text: 'x'.repeat(3 * 1024 * 1024) })).status, 413);
+  assert.equal((await ok('GET', '/api/ping')).ok, true); // 큰 요청 뒤에도 정상
+  assert.equal((await call('GET', '/../server.mjs')).status, 404);
+});
+

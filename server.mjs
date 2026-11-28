@@ -11,8 +11,9 @@ import { parseCode } from './public/dhcode.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUB = path.join(ROOT, 'public');
-const DATA = path.join(ROOT, 'data');
-const PDF_DIR = path.join(ROOT, 'pdf');
+// DAILYHINDI_DATA: 다른 데이터 폴더로 실행 (자동 테스트가 진짜 데이터를 건드리지 않게)
+const DATA = process.env.DAILYHINDI_DATA ? path.resolve(process.env.DAILYHINDI_DATA) : path.join(ROOT, 'data');
+const PDF_DIR = process.env.DAILYHINDI_DATA ? path.join(DATA, 'pdf') : path.join(ROOT, 'pdf');
 const PORT = Number(process.env.PORT || 5178);
 const IDLE_MS = 45 * 60 * 1000; // 앱 창이 닫히고 45분 지나면 서버 자동 종료
 

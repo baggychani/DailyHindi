@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { wordsOf, parsePaste, todayStr, remapNoteChips, tagList } from './public/shared.js';
+import { wordsOf, parsePaste, todayStr, lastOpenStr, remapNoteChips, tagList } from './public/shared.js';
 import { parseCode } from './public/dhcode.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -514,7 +514,7 @@ route('GET', '/api/day/:date', ({ date }) => {
 
 route('POST', '/api/day/:date/import', ({ date }, body) => {
   if (!isDate(date)) throw httpErr(400, 'bad date');
-  if (date > todayStr()) throw httpErr(400, '미래 날짜에는 문장을 넣을 수 없어요.');
+  if (date > lastOpenStr()) throw httpErr(400, '미래 날짜에는 문장을 넣을 수 없어요.');
   const rows = parsePaste(body.text).filter((r) => r.ko || r.hi);
   if (!rows.length) throw httpErr(400, '붙여넣은 문장이 없어요.');
   tx(() => {

@@ -1,4 +1,4 @@
-import { wordsOf, parsePaste, renderHindi, esc, fmtDate, weekday, todayStr, noteToHTML, noteToPlain, tagList, remapNoteChips } from './shared.js';
+import { VERSION, lastOpenStr, wordsOf, parsePaste, renderHindi, esc, fmtDate, weekday, todayStr, noteToHTML, noteToPlain, tagList, remapNoteChips } from './shared.js';
 import { renderRoman, romanizeWord } from './roman.js';
 import { initMemo, serializeNote, refreshEmpty, reapplySelection, clearSelection, refreshSelBand } from './memo.js';
 import { drawLinks, linkWords } from './links.js';
@@ -104,8 +104,8 @@ async function go() {
     main.scrollTop = 0;
     await renderSaved(my);
   } else {
-    // 미래 날짜는 열 수 없음 (미리 채워 넣기 금지) → 오늘로
-    if (state.route.date > todayStr()) { location.replace(`#/day/${todayStr()}`); return; }
+    // 미래 날짜는 열 수 없음 (미리 채워 넣기 금지, 밤 9시부터는 다음 날만 미리) → 오늘로
+    if (state.route.date > lastOpenStr()) { location.replace(`#/day/${todayStr()}`); return; }
     const date = state.route.date;
     await saving;
     if (!dayViewCurrent(my, date) || !(await openDay(date, my))) return;
@@ -173,7 +173,7 @@ function renderSide() {
   if (s) {
     $('#foot').innerHTML = streakHTML(s) + `
       <div class="links"><a data-act="folder">PDF 폴더</a><a data-act="backup" title="파일 하나(.db)로 내려받기">백업</a><a data-act="restore" title="백업 파일로 바꾸기">불러오기</a></div>
-      <div class="by">© 2026 Bae Gichan</div>`;
+      <div class="by">© 2026 Bae Gichan · v${VERSION}</div>`;
     if (state.ignite) { state.ignite = false; $('#foot .streak')?.classList.add('ignite'); }
   }
 }
@@ -218,13 +218,13 @@ $('#goSaved').addEventListener('click', () => (location.hash = '/saved'));
 $('#goHelp').addEventListener('click', () => (location.hash = '/help'));
 // 날짜 고르기: 오늘까지만 (앱을 켜 둔 채 날이 바뀔 수 있으니 열 때마다 다시 정함)
 const datePick = $('#datePick');
-const syncDateMax = () => { datePick.max = todayStr(); };
+const syncDateMax = () => { datePick.max = lastOpenStr(); };
 syncDateMax();
 for (const ev of ['focus', 'pointerdown', 'click']) datePick.addEventListener(ev, syncDateMax);
 datePick.addEventListener('change', (e) => {
   const v = e.target.value;
   if (!v) return;
-  if (v > todayStr()) { e.target.value = ''; toast('미래 날짜는 열 수 없어요'); return; }
+  if (v > lastOpenStr()) { e.target.value = ''; toast('미래 날짜는 열 수 없어요'); return; }
   location.hash = `/day/${v}`;
 });
 $('#foot').addEventListener('click', async (e) => {
@@ -323,7 +323,7 @@ function renderDay() {
         <span>${d.date.replaceAll('-', '. ')}</span><span class="dot"></span><span>${n}문장</span>
         <span class="dayarrows">
           <button class="ibtn" data-act="prev" title="이전 날">‹</button>
-          <button class="ibtn" data-act="next" title="다음 날" ${d.date >= todayStr() ? 'disabled' : ''}>›</button>
+          <button class="ibtn" data-act="next" title="다음 날" ${d.date >= lastOpenStr() ? 'disabled' : ''}>›</button>
         </span>
         <span class="saving" id="saving"></span>
         ${n ? `<button class="metabtn ${romOn() ? 'on' : ''}" data-act="rom" title="로마자 발음 보이기 / 숨기기">로마자</button>` : ''}
@@ -1605,7 +1605,7 @@ function renderHelp() {
       <h1 class="title">사용법</h1>
       <div class="htabs">${HELP_TABS.map(([v, l]) => `<button data-tab="${v}" class="${v === tab ? 'on' : ''}">${l}</button>`).join('')}</div>
       <div class="hbody">${body[tab]()}</div>
-      <div class="credit"><span class="cn">Daily<i>Hindi</i></span><span>made by Bae Gichan · 2026</span></div>
+      <div class="credit"><span class="cn">Daily<i>Hindi</i></span><span>made by Bae Gichan · 2026 · v${VERSION}</span></div>
     </div>`;
   $('.htabs', main).addEventListener('click', (e) => {
     const b = e.target.closest('[data-tab]');

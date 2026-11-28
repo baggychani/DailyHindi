@@ -36,8 +36,8 @@ function autoFormat(note, e) {
   const t = node.nodeValue.slice(0, off);
   const before = (n) => t[t.length - n - 1] ?? ''; // 바꿀 글자 바로 앞 글자
   let literal = '', html = '';
-  if (e.data === ' ' && t.endsWith('- ') && lineStartAt(node, off - 2)) { literal = '- '; html = bulHTML; }
-  else if (/^[>-]$/.test(e.data) && /(?:->|=>|<-)$/.test(t) && before(2) !== '\\') { literal = t.slice(-2); html = arrHTML(literal); }
+  if (e.data === ' ' && t.endsWith('- ') && lineStartAt(node, off - 2) && !node.parentElement.closest('.li')) { makeBullet(note, node, off); return; }
+  if (/^[>-]$/.test(e.data) && /(?:->|=>|<-)$/.test(t) && before(2) !== '\\') { literal = t.slice(-2); html = arrHTML(literal); }
   else if (e.data === '.' && /(?:cf|ex)\.$/i.test(t) && !/[A-Za-z0-9\\]/.test(before(3))) { literal = t.slice(-3); html = cfxHTML(literal); }
   if (!html) return;
   const r = document.createRange();
@@ -48,7 +48,111 @@ function autoFormat(note, e) {
   document.execCommand('insertHTML', false, html.replace('<span ', '<span data-auto="1" '));
   const el = note.querySelector('[data-auto]');
   el?.removeAttribute('data-auto');
+  if (el) caretAfter(el);
   lastAuto = el ? { el, literal } : null;
+}
+
+// 칸 안에서 못 고치는 span(→, cf.) 바로 뒤나 글머리 바로 뒤에는 브라우저가 커서를 못 둬서,
+// 보이지 않는 글자(\u200B)를 하나 두고 그 뒤에 커서. 저장할 때는 뺌
+const ZW = '\u200B';
+function caretIn(node, off) {
+  const r = document.createRange();
+  r.setStart(node, off);
+  r.collapse(true);
+  const sel = getSelection();
+  sel.removeAllRanges();
+  sel.addRange(r);
+}
+function caretAfter(el) {
+  let t = el.nextSibling;
+  if (t?.nodeType !== 3) { t = document.createTextNode(ZW); el.after(t); }
+  else if (!t.nodeValue.startsWith(ZW)) t.nodeValue = ZW + t.nodeValue;
+  caretIn(t, 1);
+}
+const liOf = (note) => {
+  const sel = getSelection();
+  if (!sel.rangeCount) return null;
+  const n = sel.getRangeAt(0).startContainer;
+  const li = (n.nodeType === 1 ? n : n.parentElement)?.closest('.li');
+  return li && note.contains(li) ? li : null;
+};
+const liBlank = (frag) => !frag.textContent.replace(/[•\u200B\s]/g, '') && !frag.querySelector?.('.mchip');
+
+/** "- " 를 글머리로: 그 줄의 나머지 글까지 .li 하나로 감쌈 */
+function makeBullet(note, node, off) {
+  const r = document.createRange();
+  r.setStart(node, off - 2);
+  r.setEnd(node, off);
+  r.deleteContents();
+  // 줄 끝(다음 줄바꿈)까지 옮겨 담기
+  const end = document.createRange();
+  end.setStart(node, off - 2);
+  let last = node, p = node.parentNode;
+  const nl = node.nodeValue.indexOf('\n', off - 2);
+  if (nl >= 0) end.setEnd(node, nl);
+  else {
+    while (last.nextSibling && last.nextSibling.nodeName !== 'BR' && !(last.nextSibling.nodeType === 3 && last.nextSibling.nodeValue.includes('\n'))) last = last.nextSibling;
+    const nx = last.nextSibling;
+    if (nx?.nodeType === 3) end.setEnd(nx, nx.nodeValue.indexOf('\n'));
+    else end.setEndAfter(last);
+  }
+  const rest = end.extractContents();
+  const li = document.createElement('span');
+  li.className = 'li';
+  li.innerHTML = bulHTML;
+  const z = document.createTextNode(ZW);
+  li.append(z, rest);
+  end.insertNode(li);
+  caretIn(z, 1);
+  lastAuto = { el: li, literal: '- ' };
+  note.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+/** 글머리 안 Enter: 글이 있으면 다음 글머리, 빈 글머리면 글머리 끝내기 */
+function listEnter(note) {
+  const li = liOf(note);
+  if (!li) return false;
+  const sel = getSelection(), r = sel.getRangeAt(0);
+  if (!r.collapsed) r.deleteContents();
+  if (liBlank(li)) {
+    const t = document.createTextNode(ZW);
+    li.replaceWith(t);
+    caretIn(t, 1);
+  } else {
+    const tail = document.createRange();
+    tail.setStart(r.startContainer, r.startOffset);
+    tail.setEnd(li, li.childNodes.length);
+    const rest = tail.extractContents();
+    const nli = document.createElement('span');
+    nli.className = 'li';
+    nli.innerHTML = bulHTML;
+    const z = document.createTextNode(ZW);
+    nli.append(z, rest);
+    li.after(document.createElement('br'), nli);
+    caretIn(z, 1);
+  }
+  note.dispatchEvent(new Event('input', { bubbles: true }));
+  return true;
+}
+
+/** 글머리 바로 뒤(글 시작)에서 Backspace: 글머리만 빼고 글은 그대로 (방금 바뀐 거면 "- " 로 되돌림) */
+function listBackspace(note) {
+  const li = liOf(note);
+  if (!li) return false;
+  const r = getSelection().getRangeAt(0);
+  if (!r.collapsed) return false;
+  const head = document.createRange();
+  head.setStart(li, 0);
+  head.setEnd(r.startContainer, r.startOffset);
+  if (!liBlank(head.cloneContents())) return false;
+  const literal = lastAuto?.el === li ? '- ' : '';
+  li.querySelector(':scope > .bul')?.remove();
+  const t = document.createTextNode(literal || ZW);
+  li.replaceWith(t, ...li.childNodes);
+  caretIn(t, t.nodeValue.length);
+  lastAuto = null;
+  note.dispatchEvent(new Event('input', { bubbles: true }));
+  return true;
 }
 /** 방금 바뀐 자동 서식 바로 뒤에서 Backspace → 쓴 글자로 되돌림 */
 function undoAuto(e) {
@@ -99,7 +203,7 @@ export function serializeNote(el) {
   // 자동 서식이 아닌 그냥 글자로 쓴 "- " "->" "cf." 는 \ 를 붙여 저장 (다시 열어도 글자 그대로)
   out = out.replace(/(^|\n)- /g, '$1\\- ').replace(/->|<-|=>/g, '\\$&').replace(/(^|[^A-Za-z0-9\\])((?:cf|ex)\.)/gi, '$1\\$2')
     .replace(/\uE000/g, '- ').replace(/\uE001/g, '->').replace(/\uE002/g, '<-').replace(/\uE003/g, '=>').replace(/\uE005/g, '.');
-  return out.replace(/ /g, ' ').replace(/\s+$/, '');
+  return out.replace(/\u200B/g, '').replace(/ /g, ' ').replace(/\s+$/, '');
 }
 
 const isEmpty = (ed) => !ed.textContent.trim() && !ed.querySelector('.mchip');
@@ -583,8 +687,9 @@ export function initMemo({ root: r, scroller, onDragStart, onLinkPreview, onLink
   // 메모 안: Enter는 줄바꿈, 붙여넣기는 일반 텍스트로
   root.addEventListener('keydown', (e) => {
     if (!e.target.classList?.contains('note')) return;
+    if (e.key === 'Backspace' && !e.isComposing && listBackspace(e.target)) { e.preventDefault(); return; }
     if (undoAuto(e)) return;
-    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); document.execCommand('insertLineBreak'); }
+    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); if (!e.shiftKey && listEnter(e.target)) return; document.execCommand('insertLineBreak'); }
     // 글씨 서식 (한글 자판이어도 되게 e.code로)
     if ((e.ctrlKey || e.metaKey) && !e.altKey) {
       const cmd = !e.shiftKey && { KeyB: 'bold', KeyI: 'italic', KeyU: 'underline' }[e.code];

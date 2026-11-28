@@ -129,7 +129,9 @@ export function noteToHTML(n) {
     .replace(/(^|\n)- /g, (_, a) => a + put(bulHTML))
     .replace(/->|<-|=>/g, (k) => put(arrHTML(k)))
     .replace(/(^|[^A-Za-z0-9])((?:cf|ex)\.)/gi, (_, a, k) => a + put(cfxHTML(k)));
-  return fmt(esc(s), (tag, x) => `<${tag}>${x}</${tag}>`).replace(/\u0003(\d+)\u0004/g, (_, i) => toks[i]);
+  const html = fmt(esc(s), (tag, x) => `<${tag}>${x}</${tag}>`).replace(/\u0003(\d+)\u0004/g, (_, i) => toks[i]);
+  // 글머리 줄은 줄 전체를 .li로 감쌈 → 길어서 넘어간 둘째 줄도 글머리 뒤 글자에 맞춰 들여쓰기
+  return html.split('\n').map((ln) => (ln.startsWith(bulHTML) ? `<span class="li">${ln}</span>` : ln)).join('\n');
 }
 
 const WD = ['일', '월', '화', '수', '목', '금', '토'];
@@ -141,6 +143,16 @@ export function fmtDate(d, style = 'long') {
   return `${m}월 ${dd}일`;
 }
 export const weekday = (d) => { const [y, m, dd] = d.split('-').map(Number); return WD[new Date(y, m - 1, dd).getDay()]; };
+
+export const VERSION = '0.0.0'; // 출시 전
+
+/** 열 수 있는 마지막 날짜: 보통 오늘, 밤 9시(21시)부터는 다음 날 하루만 미리 */
+export const OPEN_EARLY_HOUR = 21;
+export function lastOpenStr(n = new Date()) {
+  const d = new Date(n);
+  if (d.getHours() >= OPEN_EARLY_HOUR) d.setDate(d.getDate() + 1);
+  return todayStr(d);
+}
 
 export function todayStr(n = new Date()) {
   return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;

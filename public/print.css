@@ -108,6 +108,9 @@ html, body { margin: 0; background: #fff; color: var(--ink); font-family: var(--
 .tgs { display: block; margin: .8mm auto 0; }
 .nt b { font-weight: 650; }
 .nt .bul { margin-right: .35em; color: var(--muted); }
+.nt .li { display: inline-block; width: 100%; padding-left: 1.2em; text-indent: -1.2em; vertical-align: top; }
+.nt .li .bul { display: inline-block; width: 1.2em; margin: 0; text-indent: 0; }
+.nt .li .mchip, .nt .li .cfx, .nt .li .arr { text-indent: 0; }
 .nt .cfx { font-weight: 700; color: #e8590c; }
 .nt mark { background: rgba(255, 212, 0, .38); color: inherit; border-radius: .5mm; padding: 0 .3mm; }
 

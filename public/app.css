@@ -492,6 +492,12 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
 .note mark { background: var(--hl-y); color: inherit; border-radius: 2px; padding: 0 1px; }
 /* 메모 자동 서식: 글머리 · cf. ex. */
 .note .bul, .vnotes .bul { margin-right: .35em; color: var(--muted); }
+.note .li { display: inline-block; width: 100%; padding-left: 1.2em; text-indent: -1.2em; vertical-align: top; }
+.note .li .bul { display: inline-block; width: 1.2em; margin: 0; text-indent: 0; }
+.note .li .mchip, .note .li .cfx, .note .li .arr { text-indent: 0; }
+.vnotes .li { display: inline-block; width: 100%; padding-left: 1.2em; text-indent: -1.2em; vertical-align: top; }
+.vnotes .li .bul { display: inline-block; width: 1.2em; margin: 0; text-indent: 0; }
+.vnotes .li .mchip, .vnotes .li .cfx, .vnotes .li .arr { text-indent: 0; }
 .note .cfx, .vnotes .cfx { font-weight: 700; color: #e8590c; }
 .vgl .tg { margin-left: 5px; vertical-align: 1px; }
 .vgl .tg:first-child { margin-left: 0; }

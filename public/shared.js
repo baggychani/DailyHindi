@@ -50,7 +50,10 @@ export function parsePaste(text = '') {
 export const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-/** 힌디어 문장을 단어 span으로 렌더링 (성별 배지 + 뜻) */
+/** 저장된 태그 "사격,복수" → ['사격', '복수'] */
+export const tagList = (s) => String(s ?? '').split(',').map((t) => t.trim()).filter(Boolean);
+
+/** 힌디어 문장을 단어 span으로 렌더링 (성별 배지 + 뜻 + 태그) */
 export function renderHindi(hi, anns = [], { showAnn = true } = {}) {
   const map = new Map((anns || []).map((a) => [a.idx, a]));
   return tokenize(hi)
@@ -62,9 +65,10 @@ export function renderHindi(hi, anns = [], { showAnn = true } = {}) {
       if (a?.gloss) cls.push('hasgl');
       if (a?.note) cls.push('hasnote');
       const badge = a?.gender ? `<span class="g g-${a.gender}">${a.gender}</span>` : '';
-      // 메모 표시 점은 뜻 줄(단어 아래)에 둔다 — 글자 위·옆은 마트라와 겹침
-      const gloss = a?.gloss || a?.note
-        ? `<span class="gl">${a.gloss ? esc(a.gloss) : ''}${a.note ? '<i class="nd"></i>' : ''}</span>` : '';
+      // 뜻 줄(단어 아래): 뜻 · 태그(작은 테두리 꼬리표) · 메모 표시 점 — 글자 위·옆은 마트라와 겹침
+      const tags = tagList(a?.tags).map((x) => `<i class="tg">${esc(x)}</i>`).join('');
+      const gloss = a?.gloss || a?.note || tags
+        ? `<span class="gl">${a.gloss ? esc(a.gloss) : ''}${tags}${a.note ? '<i class="nd"></i>' : ''}</span>` : '';
       // 뜻은 .wt 안에 넣어서 배지를 뺀 단어 글자 기준으로 가운데 정렬
       return `<span class="${cls.join(' ')}" data-i="${t.idx}">${badge}<span class="wt">${esc(t.text)}${gloss}</span></span>`;
     })

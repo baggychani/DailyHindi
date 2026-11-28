@@ -1,8 +1,9 @@
-import { wordsOf, parsePaste, renderHindi, esc, fmtDate, weekday, todayStr, noteToHTML, noteToPlain } from './shared.js';
+import { wordsOf, parsePaste, renderHindi, esc, fmtDate, weekday, todayStr, noteToHTML, noteToPlain, tagList } from './shared.js';
 import { renderRoman, romanizeWord } from './roman.js';
 import { initMemo, serializeNote, refreshEmpty, reapplySelection, clearSelection, refreshSelBand } from './memo.js';
 import { drawLinks, linkWords } from './links.js';
 import { drawMarks, hasMark, drawBand } from './marks.js';
+import { parseCode, toCode, promptFor, planApply } from './dhcode.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -79,6 +80,8 @@ async function go() {
   } else if (state.route.name === 'vocab') {
     await renderVocab();
   } else {
+    // 미래 날짜는 열 수 없음 (미리 채워 넣기 금지) → 오늘로
+    if (state.route.date > todayStr()) { location.replace(`#/day/${todayStr()}`); return; }
     await openDay(state.route.date);
     if (state.route.focus) focusWord(state.route.focus);
   }
@@ -174,7 +177,17 @@ $('#days').addEventListener('click', (e) => {
 $('#goToday').addEventListener('click', () => (location.hash = `/day/${todayStr()}`));
 $('#goVocab').addEventListener('click', () => (location.hash = '/vocab'));
 $('#goHelp').addEventListener('click', () => (location.hash = '/help'));
-$('#datePick').addEventListener('change', (e) => { if (e.target.value) location.hash = `/day/${e.target.value}`; });
+// 날짜 고르기: 오늘까지만 (앱을 켜 둔 채 날이 바뀔 수 있으니 열 때마다 다시 정함)
+const datePick = $('#datePick');
+const syncDateMax = () => { datePick.max = todayStr(); };
+syncDateMax();
+for (const ev of ['focus', 'pointerdown', 'click']) datePick.addEventListener(ev, syncDateMax);
+datePick.addEventListener('change', (e) => {
+  const v = e.target.value;
+  if (!v) return;
+  if (v > todayStr()) { e.target.value = ''; toast('미래 날짜는 열 수 없어요'); return; }
+  location.hash = `/day/${v}`;
+});
 $('#foot').addEventListener('click', async (e) => {
   const a = e.target.closest('[data-act]');
   if (!a) return;
@@ -256,10 +269,11 @@ function renderDay() {
         <span>${d.date.replaceAll('-', '. ')}</span><span class="dot"></span><span>${n}문장</span>
         <span class="dayarrows">
           <button class="ibtn" data-act="prev" title="이전 날">‹</button>
-          <button class="ibtn" data-act="next" title="다음 날">›</button>
+          <button class="ibtn" data-act="next" title="다음 날" ${d.date >= todayStr() ? 'disabled' : ''}>›</button>
         </span>
         <span class="saving" id="saving"></span>
         ${n ? `<button class="metabtn ${romOn() ? 'on' : ''}" data-act="rom" title="로마자 발음 보이기 / 숨기기">로마자</button>` : ''}
+        ${n ? `<button class="metabtn" data-act="code" title="표시 코드">코드</button>` : ''}
         <span class="sp"></span>
         <button class="btn primary" data-act="pdf" ${n ? '' : 'disabled'}>
           <svg viewBox="0 0 16 16" width="14" height="14"><path d="M4 1.8h5.2L12.4 5v9.2H4z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M9 1.8V5.3h3.4" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
@@ -297,6 +311,7 @@ function toggleSentMenu(sentEl) {
     <button data-act="up">위로 이동</button>
     <button data-act="down">아래로 이동</button>
     <button data-act="edit">문장 수정</button>
+    <button data-act="scode">표시 코드</button>
     <button data-act="del" class="danger">삭제</button>`;
   $('.gut', sentEl).appendChild(m);
   sentEl.classList.add('menu-open');
@@ -707,6 +722,8 @@ main.addEventListener('click', async (e) => {
   const d = state.day;
 
   if (act === 'pdf') return openPdfModal();
+  if (act === 'code') return openCodeModal(null);
+  if (act === 'scode') { closeSentMenu(); return openCodeModal(Number(sid)); }
   if (act === 'rom') {
     const on = !romOn();
     try { localStorage.setItem('show-rom', on ? '1' : '0'); } catch {}
@@ -768,6 +785,12 @@ main.addEventListener('click', async (e) => {
 });
 
 // ───────────────────────── word popover
+// 전에 쓴 태그 (많이 쓴 순). 새 태그를 저장하면 다음에 다시 불러옴
+let knownTags = [];
+async function loadTags() {
+  if (knownTags.length) return;
+  try { knownTags = (await api('GET', '/api/tags')).tags.map((t) => t.tag); } catch {}
+}
 let popState = null;
 
 async function openPop(sid, idx, el) {
@@ -776,10 +799,10 @@ async function openPop(sid, idx, el) {
   const s = findSent(sid);
   const tok = wordsOf(s.hi).find((t) => t.idx === idx);
   if (!tok) return;
-  const a = s.words.find((w) => w.idx === idx) || { idx, gender: null, gloss: '', note: '', lemma: '' };
+  const a = s.words.find((w) => w.idx === idx) || { idx, gender: null, gloss: '', note: '', lemma: '', tags: '' };
   const romAuto = romanizeWord(tok.text);
   const romNow = state.day.pron?.[tok.text] || romAuto;
-  popState = { sid, idx, surface: tok.text, gender: a.gender, gloss: a.gloss || '', note: a.note || '', lemma: a.lemma || '', rom: romNow, romStart: romNow, romAuto };
+  popState = { sid, idx, surface: tok.text, gender: a.gender, gloss: a.gloss || '', note: a.note || '', tags: tagList(a.tags).join(', '), lemma: a.lemma || '', rom: romNow, romStart: romNow, romAuto };
   el.classList.add('active');
 
   pop.innerHTML = `
@@ -792,6 +815,9 @@ async function openPop(sid, idx, el) {
     </div>
     <div class="lbl"><span>뜻</span></div>
     <input class="in" id="popGloss" value="${esc(popState.gloss)}" />
+    <div class="lbl"><span>태그</span></div>
+    <input class="in" id="popTags" value="${esc(popState.tags)}" spellcheck="false" />
+    <div class="tagsugg" id="popTagSugg"></div>
     <div class="lbl"><span>발음</span><kbd id="romState">${romNow === romAuto ? '자동' : '수정됨'}</kbd></div>
     <input class="in" id="popRom" value="${esc(romNow)}" spellcheck="false" />
     <div class="lbl"><span>메모</span></div>
@@ -803,15 +829,35 @@ async function openPop(sid, idx, el) {
   placePop(el);
 
   $('#popGloss').addEventListener('input', (e) => { popState.gloss = e.target.value; saveWordSoon(); });
+  // 태그: 쉼표로 여러 개. 아래 칩은 전에 쓴 태그 (누르면 넣기 / 빼기)
+  const tagsIn = $('#popTags');
+  const drawTagSugg = () => {
+    const now = tagList(popState.tags);
+    $('#popTagSugg').innerHTML = knownTags.slice(0, 12)
+      .map((t) => `<button class="${now.includes(t) ? 'on' : ''}" data-tag="${esc(t)}">${esc(t)}</button>`).join('');
+  };
+  tagsIn.addEventListener('input', () => { popState.tags = tagsIn.value; drawTagSugg(); saveWordSoon(); });
+  $('#popTagSugg').addEventListener('mousedown', (e) => e.preventDefault());
+  $('#popTagSugg').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-tag]');
+    if (!b) return;
+    const now = tagList(popState.tags), t = b.dataset.tag;
+    popState.tags = (now.includes(t) ? now.filter((x) => x !== t) : [...now, t]).join(', ');
+    tagsIn.value = popState.tags;
+    drawTagSugg();
+    saveWordSoon.flush();
+  });
+  drawTagSugg();
+  loadTags().then(() => { if (popState?.sid === sid && popState.idx === idx) { drawTagSugg(); placePop(el); } });
   const note = $('#popNote');
   const grow = () => { note.style.height = 'auto'; note.style.height = Math.min(note.scrollHeight + 2, 260) + 'px'; };
   grow();
   note.addEventListener('input', (e) => { popState.note = e.target.value; grow(); saveWordSoon(); });
   $('#popRom').addEventListener('input', (e) => { popState.rom = e.target.value; saveRomSoon(); });
-  for (const id of ['#popGloss', '#popRom'])
+  for (const id of ['#popGloss', '#popTags', '#popRom'])
     $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); closePop(); } });
   $('#popClear').addEventListener('click', () => {
-    Object.assign(popState, { gender: null, gloss: '', note: '' });
+    Object.assign(popState, { gender: null, gloss: '', note: '', tags: '' });
     saveWordSoon.flush();
     closePop();
   });
@@ -823,14 +869,16 @@ async function openPop(sid, idx, el) {
   $('#popSugg').innerHTML =
     `<div class="lbl" style="margin:0"><span>이전에 표시한 기록</span></div>` +
     items.map((it, i) => ({ it, i }))
-      .filter(({ it }) => { const k = `${it.gender}|${it.gloss}`; if (seen.has(k)) return false; seen.add(k); return true; })
-      .map(({ it, i }) => `<button data-i="${i}">${it.gender ? `<span class="g g-${it.gender}">${it.gender}</span>` : ''}${esc(it.gloss || '(뜻 없음)')}<span class="when">${fmtDate(it.date, 'short')} · 적용</span></button>`)
+      .filter(({ it }) => { const k = `${it.gender}|${it.gloss}|${it.tags}`; if (seen.has(k)) return false; seen.add(k); return true; })
+      .map(({ it, i }) => `<button data-i="${i}">${it.gender ? `<span class="g g-${it.gender}">${it.gender}</span>` : ''}${esc(it.gloss || '(뜻 없음)')}${tagList(it.tags).map((t) => `<i class="tg">${esc(t)}</i>`).join('')}<span class="when">${fmtDate(it.date, 'short')} · 적용</span></button>`)
       .join('');
   $$('#popSugg button').forEach((b) => b.addEventListener('click', () => {
     const it = items[Number(b.dataset.i)];
     popState.gender = it.gender;
     popState.gloss = it.gloss || popState.gloss;
+    if (it.tags) popState.tags = tagList(it.tags).join(', ');
     $('#popGloss').value = popState.gloss;
+    $('#popTags').value = popState.tags;
     syncSeg();
     saveWordSoon.flush();
   }));
@@ -860,9 +908,10 @@ function setGender(g) {
 const saveWordSoon = debounce(async () => {
   if (!popState) return;
   const p = { ...popState };
-  const r = await api('PUT', `/api/sentences/${p.sid}/words/${p.idx}`, { gender: p.gender, gloss: p.gloss, note: p.note });
+  const r = await api('PUT', `/api/sentences/${p.sid}/words/${p.idx}`, { gender: p.gender, gloss: p.gloss, note: p.note, tags: tagList(p.tags) });
   const s = findSent(p.sid);
   if (s) { s.words = r.words; rerenderHi(p.sid); }
+  if (tagList(p.tags).some((t) => !knownTags.includes(t))) knownTags = [];
   loadDays();
 }, 450);
 
@@ -1040,20 +1089,80 @@ async function renderSearch(q) {
     </div>`;
 }
 
-// ───────────────────────── 사용법
+// ───────────────────────── 사용법 (탭: 기본 · 표시 · 표시 코드 · 그 밖에)
+const kbd = (s) => s.split('+').map((x) => `<kbd>${x}</kbd>`).join('+');
+const helpSec = (title, rows) => `
+  <h2>${title}</h2>
+  <div class="hrows">${rows.map(([a, b]) => `<div class="hrow"><div class="hk">${a}</div><div>${b}</div></div>`).join('')}</div>`;
+const hc = (s) => `<code class="hcode">${esc(s)}</code>`;
+
+/** 표시 코드 문법 (사용법 탭과 코드 창의 "문법"에서 같이 씀) */
+function codeRefHTML() {
+  return `
+    ${helpSec('기본', [
+      ['한 줄에 하나', '명령 하나 + 가리킬 단어 + 필요하면 <code>이름=값</code>'],
+      ['문장 고르기', `${hc('sentence 2')} 아래 줄들은 2번 문장. 문장 하나 창에서는 생략`],
+      ['주석', '<code>#</code> 으로 시작하는 줄은 무시'],
+      ['값에 띄어쓰기', `따옴표로: ${hc('gloss="내 생각엔"')}. 따옴표 안의 따옴표는 <code>\\"</code>, 줄바꿈은 <code>\\n</code>`],
+      ['적용하면', '코드에 나온 문장의 표시가 코드 그대로. 지운 줄은 표시도 지워짐 (발음은 적은 것만)'],
+    ])}
+    ${helpSec('명령', [
+      [hc('word'), `단어 성별·뜻·태그·메모. ${hc('word चाय g=f gloss="차" note="चाय पीना 차를 마시다"')} · 성별 지우기는 <code>g=-</code>`],
+      [hc('tag='), `태그 (쉼표로 여러 개, 빈 값이면 지우기). ${hc('word मुझे gloss="나에게" tag="여격"')}`],
+      [hc('phrase'), `구 뜻 (이어진 단어 둘 이상). ${hc('phrase "पसंद है" gloss="좋아하다"')}`],
+      [hc('hl'), `형광펜. <code>color=</code> y 노랑 · g 초록 · p 분홍 · o 주황 (없으면 노랑). ${hc('hl "सुबह की चाय" color=g')}`],
+      [hc('ul') + ' ' + hc('strike'), `밑줄 · 취소선. ${hc('ul पसंद..है')}`],
+      [hc('circle'), `동그라미 (이어진 단어). ${hc('circle "सुबह की चाय"')}`],
+      [hc('link'), `화살표. 방향 <code>-&gt;</code> <code>&lt;-</code> <code>&lt;-&gt;</code> <code>--</code>. ${hc('link मुझे -> पसंद label="주어"')}`],
+      [hc('memo'), `문장 메모. 한 줄은 ${hc('memo "…"')}, 여러 줄은 <code>memo """</code> 와 <code>"""</code> 사이`],
+      [hc('pron'), `로마자 발음 고치기 (그 단어가 나오는 모든 문장). ${hc('pron चाय chaay')}`],
+    ])}
+    ${helpSec('단어 가리키기', [
+      [hc('चाय'), '문장에 쓰인 글자 그대로 (구두점 빼고). 여러 번 나오면 첫 번째'],
+      [hc('है#2'), '두 번째로 나오는 है'],
+      [hc('@3'), '3번째 단어'],
+      [hc('"a b c"') + ' · ' + hc('a b c'), '이어진 단어들. 뒤에 <code>#2</code>를 붙이면 두 번째로 나오는 곳'],
+      [hc('a..c'), 'a부터 c까지'],
+      [hc('a + b'), '떨어진 단어 묶음 (화살표 끝, 칩 등)'],
+    ])}
+    ${helpSec('메모 속 칩', [
+      [hc('{पसंद है}'), '이 문장 단어 칩'],
+      [hc('{2:चाय}'), '같은 날 2번 문장 단어 칩'],
+      ['못 찾으면', '칩 대신 그냥 글자로 둠 (아래에 알려 줌)'],
+    ])}
+    <h2>예시</h2>
+    <p class="hex">문장: <span lang="hi">मुझे सुबह की चाय बहुत पसंद है</span> (나는 아침 차를 아주 좋아한다)</p>
+    <pre class="hpre">${esc(`sentence 1
+# 단어
+word चाय g=f gloss="차"
+word सुबह g=f gloss="아침"
+word मुझे gloss="나에게" tag="여격"
+# 구와 펜
+phrase "पसंद है" gloss="좋아하다"
+hl "सुबह की चाय" color=g
+ul "पसंद है"
+circle बहुत
+# 화살표
+link मुझे -> पसंद label="주어"
+memo """
+{मुझे + पसंद है}: '나에게 마음에 들다' 구조
+2번 문장의 {2:चाय}와 비교
+"""`)}</pre>`;
+}
+
+const HELP_TABS = [['basic', '기본'], ['mark', '표시'], ['code', '표시 코드'], ['etc', '그 밖에']];
+
 function renderHelp() {
-  const k = (s) => s.split('+').map((x) => `<kbd>${x}</kbd>`).join('+');
-  const sec = (title, rows) => `
-    <h2>${title}</h2>
-    <div class="hrows">${rows.map(([a, b]) => `<div class="hrow"><div class="hk">${a}</div><div>${b}</div></div>`).join('')}</div>`;
-  main.innerHTML = `
-    <div class="page help">
-      <div class="crumb">사용법</div>
-      <h1 class="title">사용법</h1>
+  const k = kbd, sec = helpSec;
+  let tab = 'basic';
+  try { tab = localStorage.getItem('help-tab') || 'basic'; } catch {}
+  if (!HELP_TABS.some(([v]) => v === tab)) tab = 'basic';
+  const body = {
+    basic: () => `
       ${sec('문장', [
         ['붙여넣기', '한 줄에 한 문장, <code>한국어 ⇥ 힌디어</code>. 엑셀 두 칸 복사도 됨. 한국어 줄·힌디어 줄을 번갈아 넣어도 됨'],
-        ['문장 수정', '문장 번호 옆 ⋯ 버튼 → 위로 / 아래로 이동 · 문장 수정 · 삭제'],
-        ['날짜 이동', '사이드바 날짜, 제목 옆 ‹ ›, "다른 날짜 열기"'],
+        ['문장 수정', '문장 번호 옆 ⋯ 버튼 → 위로 / 아래로 이동 · 문장 수정 · 표시 코드 · 삭제'],
+        ['날짜 이동', '사이드바 날짜, 제목 옆 ‹ ›, "다른 날짜 열기". 지난 날은 채울 수 있고, 미래 날짜는 열 수 없음'],
       ])}
       ${sec('단어 선택', [
         ['클릭', '단어 하나 선택'],
@@ -1066,17 +1175,12 @@ function renderHelp() {
         ['더블클릭', '단어 팝업 열기'],
         [`${k('M')} ${k('F')} ${k('0')}`, '팝업에서 남성 / 여성 / 없음'],
         [k('Enter') + ' · ' + k('Esc'), '팝업 닫기 (입력 내용은 자동 저장)'],
+        ['태그', '뜻이 아닌 짧은 꼬리표 (사격, 여격, 과거분사 등). 쉼표로 여러 개. 아래 칩은 전에 쓴 태그 — 누르면 넣기 / 빼기. 단어 뜻 옆에 작게 표시'],
         ['메모', '원형·변화형·용법 등 자유롭게. 단어장 검색에도 걸림'],
         ['발음', '로마자는 자동 변환. 틀리면 팝업의 발음 칸에서 고치면 그 단어가 나오는 모든 문장에 적용. 지우면 자동으로 돌아감'],
         ['로마자 버튼', '날짜 제목 아래 "로마자"로 보이기 / 숨기기'],
-      ])}
-      ${sec('메모에 단어 넣기', [
-        ['끌어서 놓기', '단어(또는 선택한 단어 전체)를 메모로 끌면 삽입 막대가 단어 사이에 붙음. 마지막 줄 아래에 놓으면 새 줄'],
-        [k('Shift') + ' 누른 채 끌기', '글자 단위로 위치 잡기 (조사 바로 앞 등)'],
-        ['"메모에 넣기"', '단어를 선택하면 그 문장 메모 칸 오른쪽 위에 나타남. 그 메모에 커서가 있으면 커서 자리, 없으면 메모 끝'],
-        ['여러 단어', '이어진 단어는 한 칩으로, 떨어진 단어는 <span lang="hi" style="font-family:var(--hi)">अगर … तो</span> 처럼 … 로 이어짐'],
-        [k('Esc'), '끌던 중 취소'],
-      ])}
+      ])}`,
+    mark: () => `
       ${sec('펜 표시', [
         ['단어 선택', '위에 도구 막대: 형광펜 4색 · 밑줄 · 동그라미 · 취소선 · 지우기'],
         ['같은 버튼 다시', '그 표시 지우기 (선택은 그대로라 여러 표시를 겹칠 수 있음)'],
@@ -1085,13 +1189,19 @@ function renderHelp() {
         ['이어진 단어 선택', '도구 막대 "구 뜻" → 여러 단어 묶음에 뜻·메모'],
         ['자리', '단어 뜻이 없으면 단어 뜻 자리에, 있으면 그 아래 줄에 괄호와 함께'],
         ['구 뜻 클릭', '고치기 · 지우기. 뜻과 메모를 다 비우면 구도 지워짐'],
-        ['단어장', '"구"로 따로 모임'],
       ])}
       ${sec('연결 화살표', [
         ['단어를 다른 단어 위에 놓기', '같은 문장 안에서 끌어다 놓으면 화살표. 여러 단어를 선택해서 끌면 그 묶음에서 출발'],
         ['화살표 클릭', '방향 (→ ← ↔ —) · 라벨 · 삭제'],
         [k('Delete'), '메뉴가 열린 화살표 삭제'],
         ['마우스 올리기', '양 끝 단어 강조'],
+      ])}
+      ${sec('메모에 단어 넣기', [
+        ['끌어서 놓기', '단어(또는 선택한 단어 전체)를 메모로 끌면 삽입 막대가 단어 사이에 붙음. 마지막 줄 아래에 놓으면 새 줄'],
+        [k('Shift') + ' 누른 채 끌기', '글자 단위로 위치 잡기 (조사 바로 앞 등)'],
+        ['"메모에 넣기"', '단어를 선택하면 그 문장 메모 칸 오른쪽 위에 나타남. 그 메모에 커서가 있으면 커서 자리, 없으면 메모 끝'],
+        ['여러 단어', '이어진 단어는 한 칩으로, 떨어진 단어는 <span lang="hi" style="font-family:var(--hi)">अगर … तो</span> 처럼 … 로 이어짐'],
+        [k('Esc'), '끌던 중 취소'],
       ])}
       ${sec('메모 속 칩', [
         ['클릭', '칩 앞(왼쪽 절반) 또는 뒤(오른쪽 절반)에 커서'],
@@ -1100,19 +1210,46 @@ function renderHelp() {
         ['더블클릭', '칩 글자 수정. ' + k('Enter') + ' · 바깥 클릭이면 저장(칩 유지), ' + k('Esc') + '면 취소, 글자를 다 지우면 칩 삭제'],
         ['마우스 올리기', '원문 단어 강조'],
         [k('Ctrl+Z'), '넣기 · 옮기기 · 풀기 되돌리기'],
+      ])}`,
+    code: () => `
+      ${sec('표시 코드 창', [
+        ['열기', '날짜 제목 아래 "코드"(그 날 전체) 또는 문장 ⋯ → "표시 코드"(그 문장만). 지금 표시가 코드로 들어 있음'],
+        ['변경사항 적용', '코드 그대로 표시됨. 지운 줄은 표시도 지워짐. ' + k('Ctrl+Enter')],
+        ['아래 줄', '바뀌는 문장과 내용 (줄어드는 것은 빨강), 틀린 줄과 이유'],
+        ['AI용 요청문 복사', '문법 + 문장 + 지금 표시를 담은 요청문. 받은 코드를 붙여넣고 적용'],
+        ['되돌리기', '적용 직후 아래 알림의 "되돌리기"'],
+        ['닫기', '✕ 버튼으로만'],
       ])}
+      ${codeRefHTML()}`,
+    etc: () => `
       ${sec('그 밖에', [
         ['PDF 만들기', '날짜 페이지 오른쪽 위. 구성·배치·줄 수·줄 모양을 고르면 오른쪽에 미리보기'],
-        ['단어장', '표시한 단어 모음. 펼치면 예문, 예문 클릭하면 그 단어로 이동'],
+        ['단어장', '표시한 단어와 구 모음. 태그로 골라 보기. 펼치면 예문, 예문 클릭하면 그 단어로 이동. 등장 = 그 단어가 나온 문장 수'],
         ['백업', '사이드바 아래 "백업" → 다운로드 폴더에 <code>DailyHindi-날짜.db</code> 파일 하나'],
         ['다른 컴퓨터로 옮기기', '거기서 "불러오기" → 그 파일 선택. 원래 있던 데이터는 <code>data/backups</code>에 보관됨'],
-      ])}
+      ])}`,
+  };
+  main.innerHTML = `
+    <div class="page help">
+      <div class="crumb">사용법</div>
+      <h1 class="title">사용법</h1>
+      <div class="htabs">${HELP_TABS.map(([v, l]) => `<button data-tab="${v}" class="${v === tab ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <div class="hbody">${body[tab]()}</div>
       <div class="credit"><span class="cn">Daily<i>Hindi</i></span><span>made by Bae Gichan · 2026</span></div>
     </div>`;
+  $('.htabs', main).addEventListener('click', (e) => {
+    const b = e.target.closest('[data-tab]');
+    if (!b) return;
+    tab = b.dataset.tab;
+    try { localStorage.setItem('help-tab', tab); } catch {}
+    $$('.htabs button', main).forEach((x) => x.classList.toggle('on', x === b));
+    $('.hbody', main).innerHTML = body[tab]();
+  });
 }
 
+
 // ───────────────────────── vocab
-const vocabUI = { q: '', g: 'all', sort: 'recent', open: new Set() };
+const vocabUI = { q: '', g: 'all', tag: '', sort: 'recent', open: new Set() };
 try { Object.assign(vocabUI, JSON.parse(localStorage.getItem('vocab-ui') || '{}'), { open: new Set() }); } catch {}
 
 const badge = (g) => `<span class="g g-${g}">${g}</span>`;
@@ -1124,6 +1261,8 @@ async function renderVocab() {
   const nf = items.filter((i) => i.genders.includes('f')).length;
   const nph = items.filter((i) => i.phrase).length;
   if (vocabUI.g === 'ph' && !nph) vocabUI.g = 'all';
+  const allTags = [...new Set(items.flatMap((i) => i.tags || []))].sort((a, b) => a.localeCompare(b, 'ko'));
+  if (vocabUI.tag && !allTags.includes(vocabUI.tag)) vocabUI.tag = '';
   const chip = (v, label) => `<button class="chip ${vocabUI.g === v ? 'on' : ''}" data-vg="${v}">${label}</button>`;
   main.innerHTML = `
     <div class="page wide">
@@ -1141,6 +1280,7 @@ async function renderVocab() {
         </label>
         <div class="chips">${chip('all', '전체')}${chip('m', `${badge('m')} 남성`)}${chip('f', `${badge('f')} 여성`)}${chip('none', '성별 없음')}${nph ? chip('ph', '구') : ''}</div>
         <span class="sp"></span>
+        ${allTags.length ? `<select id="vtag" class="sel"><option value="">모든 태그</option>${allTags.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join('')}</select>` : ''}
         <select id="vsort" class="sel">
           <option value="recent">최근 표시순</option>
           <option value="alpha">अ → ह 순</option>
@@ -1149,14 +1289,15 @@ async function renderVocab() {
         </select>
       </div>
       <div class="vtable">
-        <div class="vhead"><span>단어</span><span>뜻</span><span title="표시 여부와 상관없이 전체 문장에서 나온 횟수">등장</span><span>마지막</span></div>
+        <div class="vhead"><span>단어</span><span>뜻</span><span title="이 단어가 나온 문장 수">등장</span><span>마지막</span></div>
         <div id="vlist"></div>
       </div>` : `<div class="empty">아직 표시한 단어가 없어요.<br>문장에서 힌디어 단어를 더블클릭해 성별·뜻·메모를 적으면 여기에 모여요.</div>`}
     </div>`;
   if (!items.length) return;
 
   $('#vsort').value = vocabUI.sort;
-  const save = () => { try { localStorage.setItem('vocab-ui', JSON.stringify({ q: vocabUI.q, g: vocabUI.g, sort: vocabUI.sort })); } catch {} };
+  if ($('#vtag')) $('#vtag').value = vocabUI.tag;
+  const save = () => { try { localStorage.setItem('vocab-ui', JSON.stringify({ q: vocabUI.q, g: vocabUI.g, tag: vocabUI.tag, sort: vocabUI.sort })); } catch {} };
 
   const draw = () => {
     const q = vocabUI.q.trim().toLowerCase();
@@ -1165,8 +1306,9 @@ async function renderVocab() {
       if (vocabUI.g === 'f' && !it.genders.includes('f')) return false;
       if (vocabUI.g === 'none' && (it.genders.length || it.phrase)) return false;
       if (vocabUI.g === 'ph' && !it.phrase) return false;
+      if (vocabUI.tag && !(it.tags || []).includes(vocabUI.tag)) return false;
       if (!q) return true;
-      return [it.key, ...it.forms, ...it.glosses, ...it.notes].some((s) => s.toLowerCase().includes(q));
+      return [it.key, ...it.forms, ...it.glosses, ...it.notes, ...(it.tags || [])].some((s) => s.toLowerCase().includes(q));
     });
     const cmp = {
       recent: (a, b) => b.updated.localeCompare(a.updated),
@@ -1182,6 +1324,7 @@ async function renderVocab() {
 
   $('#vq').addEventListener('input', (e) => { vocabUI.q = e.target.value; save(); draw(); });
   $('#vsort').addEventListener('change', (e) => { vocabUI.sort = e.target.value; save(); draw(); });
+  $('#vtag')?.addEventListener('change', (e) => { vocabUI.tag = e.target.value; save(); draw(); });
   $('.vbar .chips').addEventListener('click', (e) => {
     const c = e.target.closest('[data-vg]');
     if (!c) return;
@@ -1223,8 +1366,8 @@ function vrowHTML(it, sentences) {
         <b lang="hi">${esc(it.key)}</b>
         ${others.length ? `<span class="vforms" lang="hi">${others.map(esc).join(' · ')}</span>` : ''}
       </div>
-      <div class="vgl">${it.glosses.length ? esc(it.glosses.join(', ')) : '<span class="faint">—</span>'}</div>
-      <div class="vcnt">${it.seen}회</div>
+      <div class="vgl">${it.glosses.length ? esc(it.glosses.join(', ')) : (it.tags || []).length ? '' : '<span class="faint">—</span>'}${(it.tags || []).map((t) => `<i class="tg">${esc(t)}</i>`).join('')}</div>
+      <div class="vcnt">${it.seen}문장</div>
       <div class="vdate">${fmtDate(it.last, 'short')}</div>
     </div>
     <div class="vdetail" ${open ? '' : 'hidden'}>
@@ -1331,8 +1474,128 @@ function openPdfModal() {
 }
 
 function closeModal() {
-  $('.overlay')?.remove();
+  $('.overlay:not(.sticky)')?.remove(); // 표시 코드 창은 ✕로만 닫힘
 }
+
+// ───────────────────────── 표시 코드
+// 창을 열면 지금 표시가 코드로 들어 있음 → 고치거나 다른 코드를 붙여넣고 적용
+// 적용 = 코드에 나온 문장의 표시를 코드 그대로로 (문법: dhcode.js)
+// sid가 있으면 그 문장만, 없으면 그 날 전체. 바깥 클릭·Esc로는 안 닫힘 (✕만)
+let undoCode = null;
+const AI_ICON = `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M6.5 1.8l1.1 3.1 3.1 1.1-3.1 1.1-1.1 3.1-1.1-3.1-3.1-1.1 3.1-1.1zM12 9.2l.6 1.7 1.7.6-1.7.6-.6 1.7-.6-1.7-1.7-.6 1.7-.6z" fill="currentColor"/></svg>`;
+
+function openCodeModal(sid) {
+  closePop();
+  closePhrase();
+  hidePenBar();
+  const d = state.day;
+  const sents = d.sentences;
+  const no = sid != null ? sents.findIndex((s) => s.id === sid) + 1 : 0;
+  const initial = toCode(sents, sid);
+  const wrap = document.createElement('div');
+  wrap.className = 'overlay sticky';
+  wrap.innerHTML = `
+    <div class="modal cm">
+      <div class="cm-h">
+        <div><h2>표시 코드</h2><p class="sub">${fmtDate(d.date, 'full')} · ${no ? `${no}번 문장` : `${sents.length}문장 전체`}</p></div>
+        <button class="ibtn" data-act="close" title="닫기">✕</button>
+      </div>
+      <div class="cm-tools">
+        <button class="btn" data-act="prompt">${AI_ICON}AI용 요청문 복사</button>
+        <span class="sp"></span>
+        <button class="btn ghost" data-act="ref">문법</button>
+      </div>
+      <div class="cm-body">
+        <div class="cm-main"><textarea class="cm-code" spellcheck="false"></textarea><div class="cm-prev"></div></div>
+        <aside class="cm-ref help" hidden>${codeRefHTML()}</aside>
+      </div>
+      <div class="cm-foot"><span class="sp"></span><button class="btn primary" data-act="apply" disabled>변경사항 적용</button></div>
+    </div>`;
+  document.body.appendChild(wrap);
+  const ta = $('.cm-code', wrap), prev = $('.cm-prev', wrap), go = $('[data-act="apply"]', wrap);
+  ta.value = initial;
+
+  let plan = [];
+  const check = () => {
+    const r = parseCode(ta.value, sents, { sid });
+    plan = r.errors.length ? [] : planApply(sents, r.blocks, d.pron);
+    // 바뀌는 문장만: 개수가 같으면 "수정", 다르면 "4 → 5" (줄면 빨강)
+    const row = (p) => {
+      const s = sents[p.no - 1];
+      const parts = p.parts.map((x) => x.before === x.after
+        ? `<span>${x.name} 수정</span>`
+        : `<span class="${x.after < x.before ? 'cm-del' : ''}">${x.name} ${x.before} → ${x.after}</span>`);
+      if (p.pron) parts.push(`<span>발음 ${p.pron}</span>`);
+      return `<div class="cm-row"><b>${p.no}번</b><span class="cm-hi" lang="hi">${esc(s.hi)}</span><span class="cm-chg">${parts.join('')}</span></div>`;
+    };
+    prev.innerHTML =
+      r.errors.map((e) => `<div class="cm-err">${e.line}번째 줄 · ${esc(e.msg)}</div>`).join('') +
+      r.warnings.map((e) => `<div class="cm-warn">${e.line}번째 줄 · ${esc(e.msg)}</div>`).join('') +
+      plan.filter((p) => p.changed).map(row).join('');
+    go.disabled = !!r.errors.length || !plan.some((p) => p.changed);
+  };
+  const checkSoon = debounce(check, 200);
+  ta.addEventListener('input', checkSoon);
+  ta.addEventListener('keydown', (e) => {
+    e.stopPropagation(); // Esc 등 앱 단축키가 창을 건드리지 않게
+    if (e.key === 'Tab') { e.preventDefault(); document.execCommand('insertText', false, '  '); }
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !go.disabled) { e.preventDefault(); go.click(); }
+  });
+
+  wrap.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    const act = b.dataset.act;
+    if (act === 'close') {
+      if (ta.value !== initial && !confirm('적용하지 않은 내용이 있어요. 닫을까요?')) return;
+      return wrap.remove();
+    }
+    if (act === 'ref') {
+      const ref = $('.cm-ref', wrap);
+      ref.hidden = !ref.hidden;
+      b.classList.toggle('on', !ref.hidden);
+      $('.modal', wrap).classList.toggle('ref-open', !ref.hidden);
+      return;
+    }
+    if (act === 'prompt') {
+      try { await navigator.clipboard.writeText(promptFor(sents, sid, d.pron)); toast('요청문을 복사했어요'); }
+      catch { toast('복사하지 못했어요'); }
+      return;
+    }
+    if (act === 'apply') {
+      checkSoon.cancel();
+      check();
+      if (go.disabled) return;
+      const touched = plan.filter((p) => p.changed).map((p) => p.sid);
+      // 되돌리기: 적용 전 표시를 코드로 남겨 둠
+      const before = touched.map((id) => toCode(sents, id)).join('\n\n');
+      go.disabled = true;
+      try {
+        state.day = await api('POST', `/api/day/${d.date}/code`, { code: ta.value, sid });
+      } catch { go.disabled = false; return; }
+      undoCode = { date: d.date, code: before };
+      wrap.remove();
+      renderDay();
+      loadDays();
+      toast(`적용했어요 <a data-undo>되돌리기</a>`, 8000);
+    }
+  });
+  check();
+  ta.focus();
+  ta.setSelectionRange(ta.value.length, ta.value.length);
+}
+
+$('#toast').addEventListener('click', async (e) => {
+  if (!e.target.closest('[data-undo]') || !undoCode) return;
+  const u = undoCode;
+  undoCode = null;
+  $('#toast').hidden = true;
+  const day = await api('POST', `/api/day/${u.date}/code`, { code: u.code });
+  if (state.day?.date === u.date) { state.day = day; renderDay(); }
+  loadDays();
+  toast('되돌렸어요');
+});
+
 
 // ───────────────────────── boot
 setInterval(() => fetch('/api/ping').then(() => ($('#offline').hidden = true)).catch(() => ($('#offline').hidden = false)), 60 * 1000);

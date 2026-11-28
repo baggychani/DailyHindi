@@ -193,6 +193,7 @@ h1.title { font-size: 40px; font-weight: 700; letter-spacing: -0.025em; line-hei
 .ibtn { width: 28px; height: 28px; display: inline-grid; place-items: center; border: 0; border-radius: 5px; background: none; color: var(--faint); }
 .ibtn:hover { background: var(--hover); color: var(--text); }
 .ibtn.danger:hover { color: var(--danger); }
+.ibtn:disabled { opacity: 0.3; pointer-events: none; }
 
 .hint { display: flex; gap: 8px; align-items: center; margin: 16px 0 6px; padding: 9px 12px; border-radius: 6px; background: var(--hover); color: var(--muted); font-size: 13px; }
 .hint .x { margin-left: auto; }
@@ -227,8 +228,8 @@ h1.title { font-size: 40px; font-weight: 700; letter-spacing: -0.025em; line-hei
 @keyframes lkDraw { to { stroke-dashoffset: 0; } }
 @keyframes lkHead { 0%, 65% { opacity: 0; } 100% { opacity: 1; } }
 .w.lk-target { background: var(--pick); box-shadow: inset 0 0 0 1.5px var(--pick-ring); }
-.ghost.linking { opacity: 0.45; }
-.ghost.vanish { transition: opacity 0.15s; opacity: 0; }
+.drag-ghost.linking { opacity: 0.45; }
+.drag-ghost.vanish { transition: opacity 0.15s; opacity: 0; }
 
 /* 화살표 메뉴: 방향 · 라벨 · 삭제 */
 /* 펜 표시 (marks.js). 아래 층은 글자 뒤, 취소선 층만 글자 위 */
@@ -356,6 +357,15 @@ body.no-rom .rom { display: none; }
 .hk { color: var(--muted); }
 kbd { display: inline-block; font: 500 12px/1 var(--ui); padding: 4px 6px; border-radius: 4px; border: 1px solid var(--line); box-shadow: 0 1px 0 var(--line); background: var(--card); color: var(--text); }
 .help code { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; background: var(--hover); padding: 1px 5px; border-radius: 4px; }
+.help code.hcode { font-family: ui-monospace, Consolas, "Nirmala UI", monospace; white-space: nowrap; }
+.hpre { font: 13px/1.7 ui-monospace, Consolas, "Nirmala UI", "Malgun Gothic", monospace; background: var(--hover); border-radius: 8px; padding: 12px 14px; margin: 0; white-space: pre-wrap; }
+.hex { font-size: 13.5px; color: var(--muted); margin: 0 0 8px; }
+.hex [lang="hi"] { font-family: var(--hi); color: var(--text); }
+.htabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin: 6px 0 0; }
+.htabs button { border: 0; background: none; padding: 9px 14px; font-size: 14.5px; color: var(--muted); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.htabs button:hover { color: var(--text); }
+.htabs button.on { color: var(--text); font-weight: 600; border-bottom-color: var(--text); }
+.hbody > h2:first-child { margin-top: 24px; }
 
 /* 끌기 */
 .sent .hi { user-select: none; }
@@ -369,15 +379,15 @@ kbd { display: inline-block; font: 500 12px/1 var(--ui); padding: 4px 6px; borde
 body.is-marquee, body.is-marquee * { user-select: none !important; }
 .mchip.drag-src { opacity: 0.35; }
 body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select: none !important; }
-.ghost {
+.drag-ghost {
   position: fixed; left: 0; top: 0; z-index: 80; pointer-events: none; will-change: transform;
   font-family: var(--hi); font-size: 22px; line-height: 1.4; padding: 0 8px; border-radius: 7px;
   background: var(--card); color: var(--text); box-shadow: inset 0 0 0 1px var(--chip-bd), 0 2px 4px rgba(0,0,0,.08);
   transition: box-shadow 0.15s, opacity 0.15s;
 }
-.ghost.lift { box-shadow: inset 0 0 0 1px var(--chip-bd), 0 10px 24px rgba(15, 15, 15, 0.2); }
-.ghost.landing { transition: transform 0.2s cubic-bezier(0.3, 0, 0.2, 1), opacity 0.2s; opacity: 0.4; }
-.ghost.returning { transition: transform 0.38s cubic-bezier(0.25, 1.35, 0.4, 1), opacity 0.38s; opacity: 0; }
+.drag-ghost.lift { box-shadow: inset 0 0 0 1px var(--chip-bd), 0 10px 24px rgba(15, 15, 15, 0.2); }
+.drag-ghost.landing { transition: transform 0.2s cubic-bezier(0.3, 0, 0.2, 1), opacity 0.2s; opacity: 0.4; }
+.drag-ghost.returning { transition: transform 0.38s cubic-bezier(0.25, 1.35, 0.4, 1), opacity 0.38s; opacity: 0; }
 .drop-caret {
   position: fixed; left: 0; top: 0; z-index: 79; width: 2px; border-radius: 1px; pointer-events: none;
   background: var(--text); transition: transform 0.07s ease-out, height 0.07s;
@@ -423,6 +433,14 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
   position: absolute; left: 50%; top: calc(100% + 2px); transform: translateX(-50%);
   font: 500 11.5px/1 var(--ui); color: var(--muted); white-space: nowrap; pointer-events: none; letter-spacing: -0.01em;
 }
+/* 태그: 뜻 옆의 작은 테두리 꼬리표 (뜻이 아니라 형태·문법 같은 짧은 표시) */
+.tg {
+  display: inline-block; font-style: normal; font-size: 10.5px; line-height: 1; color: var(--muted);
+  border: 1px solid var(--chip-bd); border-radius: 3px; padding: 1px 3px; margin-left: 3px; vertical-align: 1px;
+}
+.gl > .tg:first-child { margin-left: 0; }
+.vgl .tg { margin-left: 5px; vertical-align: 1px; }
+.vgl .tg:first-child { margin-left: 0; }
 
 /* edit */
 .ed {
@@ -529,6 +547,11 @@ textarea.pop-note { min-height: 120px; resize: none; overflow-y: auto; }
 .sugg button:hover { background: var(--press); color: var(--text); }
 .sugg .g { top: 0; margin: 0; width: 15px; height: 15px; font-size: 10px; }
 .sugg .when { margin-left: auto; color: var(--faint); }
+.tagsugg { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.tagsugg:empty { display: none; }
+.tagsugg button { border: 1px solid var(--chip-bd); background: none; border-radius: 4px; padding: 2px 7px; font-size: 12px; color: var(--muted); }
+.tagsugg button:hover { color: var(--text); background: var(--hover); }
+.tagsugg button.on { background: var(--text); border-color: transparent; color: var(--bg); }
 .pop-f { display: flex; align-items: center; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 12px; color: var(--faint); }
 .pop-f button { border: 0; background: none; color: var(--faint); padding: 2px 4px; border-radius: 4px; font-size: 12px; }
 .pop-f button:hover { color: var(--danger); background: var(--hover); }
@@ -576,6 +599,37 @@ textarea.pop-note { min-height: 120px; resize: none; overflow-y: auto; }
 @media (prefers-color-scheme: dark) { .mprev { background: #111; } }
 .mprev iframe { width: 100%; height: 100%; border: 0; display: block; }
 .mclose { position: absolute; top: 10px; right: 12px; background: var(--card); box-shadow: var(--shadow); }
+
+/* 표시 코드 창 */
+.modal.cm { display: flex; flex-direction: column; width: min(780px, 100%); height: min(760px, 100%); padding: 18px 20px 16px; gap: 10px; }
+.cm-h { display: flex; align-items: flex-start; justify-content: space-between; }
+.cm-h h2 { font-size: 18px; margin: 0 0 2px; }
+.cm-h .sub { font-size: 12.5px; color: var(--muted); margin: 0; }
+.modal.cm.ref-open { width: min(1240px, 100%); }
+.cm-tools, .cm-foot { display: flex; align-items: center; gap: 6px; }
+.cm-tools .sp, .cm-foot .sp { flex: 1; }
+.cm-tools .btn.on { background: var(--press); color: var(--text); }
+.cm-body { flex: 1; min-height: 0; display: flex; gap: 18px; }
+.cm-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.cm-ref { width: 440px; flex: none; overflow: auto; border-left: 1px solid var(--line); padding: 0 4px 8px 18px; }
+.cm-ref h2 { font-size: 14.5px; margin: 18px 0 4px; }
+.cm-ref h2:first-child { margin-top: 2px; }
+.cm-ref .hrow { grid-template-columns: 1fr; gap: 2px; padding: 7px 2px; font-size: 13px; }
+.cm-ref .hpre { font-size: 12px; }
+.cm-code {
+  flex: 1; min-height: 180px; resize: none; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text);
+  padding: 10px 12px; font: 13.5px/1.65 ui-monospace, Consolas, "Nirmala UI", "Malgun Gothic", monospace; outline: none; tab-size: 2;
+}
+.cm-code:focus { border-color: var(--pick-ring); }
+.cm-tools .btn svg { color: var(--accent); }
+.cm-prev { max-height: 170px; overflow: auto; font-size: 13px; display: flex; flex-direction: column; gap: 4px; }
+.cm-row { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.cm-row b { color: var(--text); font-weight: 600; flex: none; }
+.cm-hi { flex: 1; min-width: 0; font-family: var(--hi); font-size: 14px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cm-chg { flex: none; display: flex; gap: 8px; color: var(--text); }
+.cm-del { color: var(--danger); }
+.cm-err { color: var(--danger); }
+.cm-warn { color: var(--faint); }
 
 /* toast & offline */
 #toast {

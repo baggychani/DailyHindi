@@ -276,7 +276,7 @@ let caretEl, scrollVel = 0, scrollRAF = 0;
 function ghostFor(text, rect, fontSize) {
   const g = document.createElement('div');
   if (fontSize) g.style.fontSize = fontSize; // 원래 글자 크기 그대로
-  g.className = 'ghost';
+  g.className = 'drag-ghost';
   g.lang = 'hi';
   g.textContent = text;
   document.body.appendChild(g);

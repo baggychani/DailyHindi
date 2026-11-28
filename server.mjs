@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { wordsOf, parsePaste, todayStr, CHIP_RE, chipMarkup } from './public/shared.js';
+import { parseCode } from './public/dhcode.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUB = path.join(ROOT, 'public');
@@ -60,6 +61,10 @@ function openDb() {
   // 마이그레이션: 원형(lemma) 칸 추가
   if (!db.prepare(`PRAGMA table_info(words)`).all().some((c) => c.name === 'lemma')) {
     db.exec(`ALTER TABLE words ADD COLUMN lemma TEXT NOT NULL DEFAULT ''`);
+  }
+  // 마이그레이션: 태그 칸 (쉼표로 이은 짧은 꼬리표. 예: 사격,복수)
+  if (!db.prepare(`PRAGMA table_info(words)`).all().some((c) => c.name === 'tags')) {
+    db.exec(`ALTER TABLE words ADD COLUMN tags TEXT NOT NULL DEFAULT ''`);
   }
   // 원형 칸은 화면에서 뺐음 → 남아 있던 원형은 메모로 옮김 (한 번만 일어남)
   db.exec(`UPDATE words SET note = CASE WHEN note = '' THEN '원형: ' || lemma ELSE note || char(10) || '원형: ' || lemma END, lemma = '' WHERE lemma <> ''`);
@@ -118,7 +123,7 @@ function openDb() {
     // ontime = 그 날짜가 지나기 전에(그날 또는 미리) 넣은 문장 수. 다음 날 이후에 채운 건 연속 기록에 안 들어감
     days: db.prepare(`SELECT date, COUNT(*) AS n, SUM(substr(created_at, 1, 10) <= date) AS ontime FROM sentences GROUP BY date ORDER BY date DESC`),
     sents: db.prepare(`SELECT id, date, pos, ko, hi, note FROM sentences WHERE date = ? ORDER BY pos, id`),
-    words: db.prepare(`SELECT idx, surface, lemma, gender, gloss, note FROM words WHERE sentence_id = ? ORDER BY idx`),
+    words: db.prepare(`SELECT idx, surface, lemma, gender, gloss, note, tags FROM words WHERE sentence_id = ? ORDER BY idx`),
     before: db.prepare(`SELECT COUNT(*) AS c FROM sentences WHERE date < ?`),
     daysBefore: db.prepare(`SELECT COUNT(DISTINCT date) AS c FROM sentences WHERE date < ?`),
     maxPos: db.prepare(`SELECT COALESCE(MAX(pos), 0) AS m FROM sentences WHERE date = ?`),
@@ -130,13 +135,13 @@ function openDb() {
     wordGet: db.prepare(`SELECT id FROM words WHERE sentence_id = ? AND idx = ?`),
     wordDel: db.prepare(`DELETE FROM words WHERE sentence_id = ? AND idx = ?`),
     wordUpsert: db.prepare(`
-      INSERT INTO words (sentence_id, idx, surface, lemma, gender, gloss, note) VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO words (sentence_id, idx, surface, lemma, gender, gloss, note, tags) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (sentence_id, idx) DO UPDATE SET
         surface = excluded.surface, lemma = excluded.lemma, gender = excluded.gender, gloss = excluded.gloss,
-        note = excluded.note, updated_at = datetime('now','localtime')`),
+        note = excluded.note, tags = excluded.tags, updated_at = datetime('now','localtime')`),
     lookup: db.prepare(`
-      SELECT w.lemma, w.gender, w.gloss, w.note, s.date FROM words w JOIN sentences s ON s.id = w.sentence_id
-      WHERE w.surface = ? AND NOT (w.sentence_id = ? AND w.idx = ?) AND (w.gender IS NOT NULL OR w.gloss <> '' OR w.lemma <> '')
+      SELECT w.lemma, w.gender, w.gloss, w.note, w.tags, s.date FROM words w JOIN sentences s ON s.id = w.sentence_id
+      WHERE w.surface = ? AND NOT (w.sentence_id = ? AND w.idx = ?) AND (w.gender IS NOT NULL OR w.gloss <> '' OR w.lemma <> '' OR w.tags <> '')
       ORDER BY s.date DESC, w.updated_at DESC LIMIT 6`),
     links: db.prepare(`SELECT id, a, b, dir, label FROM links WHERE sentence_id = ? ORDER BY id`),
     linkGet: db.prepare(`SELECT * FROM links WHERE id = ?`),
@@ -158,6 +163,7 @@ function openDb() {
       WHERE p.surface = ? AND p.id <> ? AND (p.gloss <> '' OR p.note <> '')
       ORDER BY s.date DESC, p.updated_at DESC LIMIT 6`),
     total: db.prepare(`SELECT COUNT(*) AS c FROM sentences`),
+    tagsAll: db.prepare(`SELECT tags FROM words WHERE tags <> ''`),
     totalWords: db.prepare(`SELECT COUNT(DISTINCT CASE WHEN lemma <> '' THEN lemma ELSE surface END) AS c FROM words`),
   };
 }
@@ -170,6 +176,10 @@ const pronMap = () => Object.fromEntries(Q.pronAll.all().map((r) => [r.surface, 
 function renumber(date) {
   Q.ids.all(date).forEach((r, i) => Q.setPos.run(i + 1, r.id));
 }
+
+/** 태그 → 저장 형식 "사격,복수" (앞뒤 공백·중복 제거, 최대 6개·각 20자) */
+const cleanTags = (v) => [...new Set((Array.isArray(v) ? v : String(v ?? '').split(','))
+  .map((t) => String(t).replace(/[,s]+/g, ' ').trim().slice(0, 20)).filter(Boolean))].slice(0, 6).join(',');
 
 const idxList = (s) => String(s).split(',').filter(Boolean).map(Number);
 const marksOf = (sid) => Q.marks.all(sid).map((m) => ({ id: m.id, kind: m.kind, color: m.color, a: m.a, b: m.b }));
@@ -400,6 +410,7 @@ route('GET', '/api/day/:date', ({ date }) => {
 
 route('POST', '/api/day/:date/import', ({ date }, body) => {
   if (!isDate(date)) throw httpErr(400, 'bad date');
+  if (date > todayStr()) throw httpErr(400, '미래 날짜에는 문장을 넣을 수 없어요.');
   const rows = parsePaste(body.text).filter((r) => r.ko || r.hi);
   if (!rows.length) throw httpErr(400, '붙여넣은 문장이 없어요.');
   tx(() => {
@@ -471,6 +482,49 @@ route('DELETE', '/api/phrases/:id', ({ id }) => {
   if (!p) throw httpErr(404, 'not found');
   Q.phraseDel.run(id);
   return { sid: p.sentence_id, phrases: phrasesOf(p.sentence_id) };
+});
+
+// ── 표시 코드 적용 (문법은 public/dhcode.js)
+// 코드에 나온 문장의 표시(단어·구·펜·화살표·메모)를 코드 내용 그대로로 바꿈.
+// 코드에 없는 표시는 지워지고, memo 줄이 없으면 메모도 비움. 발음(pron)은 적은 것만 고침
+function applyBlock(b) {
+  const sid = b.sid, s = Q.get.get(sid);
+  for (const t of ['words', 'phrases', 'marks', 'links']) db.prepare(`DELETE FROM ${t} WHERE sentence_id = ?`).run(sid);
+  const toks = wordsOf(s.hi);
+  for (const w of b.words) {
+    const gender = w.gender || null, gloss = w.gloss || '', note = w.note || '', tags = cleanTags(w.tags);
+    if (gender || gloss || note || tags) Q.wordUpsert.run(sid, w.idx, toks[w.idx].text, '', gender, gloss, note, tags);
+  }
+  for (const p of b.phrases) {
+    if (!p.gloss && !p.note) continue;
+    const id = Number(Q.phraseAdd.run(sid, p.a, p.b, spanText(s.hi, p.a, p.b)).lastInsertRowid);
+    db.prepare(`UPDATE phrases SET gloss = ?, note = ? WHERE id = ?`).run(p.gloss || '', p.note || '', id);
+  }
+  for (const m of b.marks) {
+    if (m.kind === 'circle') setCircles(sid, m.idxs, true);
+    else setWordMarks(sid, m.kind, m.idxs, m.kind === 'hl' ? m.color : '');
+  }
+  for (const l of b.links) {
+    const a = l.a.join(','), bb = l.b.join(',');
+    const dup = Q.links.all(sid).find((x) => x.a === a && x.b === bb);
+    const id = dup ? dup.id : Number(Q.linkAdd.run(sid, a, bb).lastInsertRowid);
+    db.prepare(`UPDATE links SET dir = ?, label = ? WHERE id = ?`).run(l.dir, l.label, id);
+  }
+  const note = b.memo ?? '';
+  if (note !== s.note) db.prepare(`UPDATE sentences SET note = ?, updated_at = datetime('now','localtime') WHERE id = ?`).run(note, sid);
+  for (const p of b.pron) p.rom ? Q.pronSet.run(p.surface, p.rom) : Q.pronDel.run(p.surface);
+}
+
+// body: { code, sid?(sentence 줄이 없을 때의 문장) }
+route('POST', '/api/day/:date/code', ({ date }, body) => {
+  if (!isDate(date)) throw httpErr(400, 'bad date');
+  const sents = Q.sents.all(date);
+  const { blocks, errors } = parseCode(String(body.code ?? ''), sents, { sid: body.sid != null ? Number(body.sid) : null });
+  if (errors.length) throw httpErr(400, `코드에 고칠 곳이 있어요 — ${errors[0].line}번째 줄: ${errors[0].msg}`);
+  if (!blocks.length) throw httpErr(400, '적용할 내용이 없어요.');
+  tx(() => { for (const b of blocks) applyBlock(b); });
+  log(`code applied ${date}: ${blocks.map((b) => b.no).join(',')}`);
+  return getDay(date);
 });
 
 route('GET', '/api/phrase-lookup', (_, __, url) => ({
@@ -603,15 +657,16 @@ route('PUT', '/api/sentences/:id/words/:idx', ({ id, idx }, body) => {
   const gloss = String(body.gloss || '').trim();
   const note = String(body.note || '').trim();
   const lemma = String(body.lemma || '').trim();
-  if (!gender && !gloss && !note && !lemma) Q.wordDel.run(id, idx);
-  else Q.wordUpsert.run(id, idx, tok.text, lemma === tok.text ? '' : lemma, gender, gloss, note);
+  const tags = cleanTags(body.tags);
+  if (!gender && !gloss && !note && !lemma && !tags) Q.wordDel.run(id, idx);
+  else Q.wordUpsert.run(id, idx, tok.text, lemma === tok.text ? '' : lemma, gender, gloss, note, tags);
   return { words: Q.words.all(id).map((w) => ({ ...w })) };
 });
 
 /** 단어장: 표시한 단어를 원형(없으면 표기형) 기준으로 묶는다 */
 route('GET', '/api/vocab', () => {
   const rows = db.prepare(`
-    SELECT w.sentence_id AS sid, w.idx, w.surface, w.lemma, w.gender, w.gloss, w.note, w.updated_at, s.date
+    SELECT w.sentence_id AS sid, w.idx, w.surface, w.lemma, w.gender, w.gloss, w.note, w.tags, w.updated_at, s.date
     FROM words w JOIN sentences s ON s.id = w.sentence_id
     ORDER BY s.date, s.pos, w.idx`).all();
   const groups = new Map();
@@ -619,25 +674,25 @@ route('GET', '/api/vocab', () => {
   for (const r of rows) {
     const key = r.lemma || r.surface;
     let g = groups.get(key);
-    if (!g) groups.set(key, (g = { key, forms: [], genders: [], glosses: [], notes: [], occ: [], first: r.date, last: r.date, updated: r.updated_at }));
+    if (!g) groups.set(key, (g = { key, forms: [], genders: [], glosses: [], notes: [], tags: [], occ: [], first: r.date, last: r.date, updated: r.updated_at }));
     const add = (arr, v) => { if (v && !arr.includes(v)) arr.push(v); };
     add(g.forms, r.surface); add(g.genders, r.gender); add(g.glosses, r.gloss); add(g.notes, r.note);
+    for (const t of r.tags ? r.tags.split(',') : []) add(g.tags, t);
     g.last = r.date;
     if (r.updated_at > g.updated) g.updated = r.updated_at;
     g.occ.push({ sid: r.sid, idx: r.idx });
     sids.add(r.sid);
   }
-  // 표시 여부와 상관없이 전체 문장에서 몇 번 나왔는지 (구 등장 횟수도 이 단어열로 셈)
-  const freq = new Map();
-  const joined = [];
+  // 등장 = 표시 여부와 상관없이 그 단어(어느 형태든)가 나온 문장 수. 한 문장에 두 번 나와도 1
+  const sentWords = [], joined = [];
   for (const s of db.prepare(`SELECT hi FROM sentences`).all()) {
     const ws = wordsOf(s.hi).map((t) => t.text);
-    for (const w of ws) freq.set(w, (freq.get(w) || 0) + 1);
+    sentWords.push(new Set(ws));
     joined.push(` ${ws.join(' ')} `);
   }
-  const items = [...groups.values()].map((g) => ({ ...g, seen: g.forms.reduce((a, f) => a + (freq.get(f) || 0), 0) }));
+  const items = [...groups.values()].map((g) => ({ ...g, seen: sentWords.filter((set) => g.forms.some((f) => set.has(f))).length }));
 
-  // 구: 같은 글자끼리 묶음. 등장 = 전체 문장에서 그 단어들이 그대로 이어 나온 횟수
+  // 구: 같은 글자끼리 묶음. 등장 = 그 단어들이 그대로 이어 나온 문장 수
   const pgroups = new Map();
   for (const r of db.prepare(`
     SELECT p.sentence_id AS sid, p.a, p.b, p.surface, p.gloss, p.note, p.updated_at, s.date
@@ -645,7 +700,7 @@ route('GET', '/api/vocab', () => {
     WHERE p.gloss <> '' OR p.note <> ''
     ORDER BY s.date, s.pos, p.a`).all()) {
     let g = pgroups.get(r.surface);
-    if (!g) pgroups.set(r.surface, (g = { key: r.surface, phrase: true, forms: [r.surface], genders: [], glosses: [], notes: [], occ: [], first: r.date, last: r.date, updated: r.updated_at }));
+    if (!g) pgroups.set(r.surface, (g = { key: r.surface, phrase: true, forms: [r.surface], genders: [], glosses: [], notes: [], tags: [], occ: [], first: r.date, last: r.date, updated: r.updated_at }));
     if (r.gloss && !g.glosses.includes(r.gloss)) g.glosses.push(r.gloss);
     if (r.note && !g.notes.includes(r.note)) g.notes.push(r.note);
     g.last = r.date;
@@ -655,7 +710,7 @@ route('GET', '/api/vocab', () => {
   }
   for (const g of pgroups.values()) {
     const k = ` ${g.key} `;
-    g.seen = joined.reduce((n, j) => { let c = 0, i = j.indexOf(k); while (i >= 0) { c++; i = j.indexOf(k, i + 1); } return n + c; }, 0);
+    g.seen = joined.filter((j) => j.includes(k)).length;
     items.push(g);
   }
 
@@ -675,6 +730,12 @@ route('PUT', '/api/pron', (_, body) => {
   return { pron: pronMap() };
 });
 
+route('GET', '/api/tags', () => {
+  const n = new Map();
+  for (const r of Q.tagsAll.all()) for (const t of r.tags.split(',')) n.set(t, (n.get(t) || 0) + 1);
+  return { tags: [...n].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'ko')).map(([tag, count]) => ({ tag, count })) };
+});
+
 route('GET', '/api/lookup', (_, __, url) => ({
   items: Q.lookup.all(url.searchParams.get('w') || '', Number(url.searchParams.get('sid') || 0), Number(url.searchParams.get('idx') ?? -1)).map((r) => ({ ...r })),
 }));
@@ -686,9 +747,9 @@ route('GET', '/api/search', (_, __, url) => {
   const rows = db.prepare(`
     SELECT id, date, pos, ko, hi, note FROM sentences
     WHERE hi LIKE ? OR ko LIKE ? OR note LIKE ?
-       OR id IN (SELECT sentence_id FROM words WHERE gloss LIKE ? OR note LIKE ? OR lemma LIKE ?)
+       OR id IN (SELECT sentence_id FROM words WHERE gloss LIKE ? OR note LIKE ? OR lemma LIKE ? OR tags LIKE ?)
        OR id IN (SELECT sentence_id FROM phrases WHERE gloss LIKE ? OR note LIKE ?)
-    ORDER BY date DESC, pos LIMIT 300`).all(like, like, like, like, like, like, like, like);
+    ORDER BY date DESC, pos LIMIT 300`).all(like, like, like, like, like, like, like, like, like);
   return { items: rows.map((s) => ({ ...s, words: Q.words.all(s.id).map((w) => ({ ...w })) })) };
 });
 

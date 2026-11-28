@@ -25,7 +25,9 @@ export const KIND_LABEL = { hl: '형광펜', ul: '밑줄', circle: '동그라미
 const COLORS = { y: 'y', g: 'g', p: 'p', o: 'o', yellow: 'y', green: 'g', pink: 'p', orange: 'o', 노랑: 'y', 초록: 'g', 분홍: 'p', 주황: 'o' };
 const DIRS = { '->': 'fwd', '<-': 'back', '<->': 'both', '--': 'none' };
 const ARROW = Object.fromEntries(Object.entries(DIRS).map(([k, v]) => [v, k]));
-const KEYS = { g: 'g', gender: 'g', 성별: 'g', gloss: 'gloss', 뜻: 'gloss', note: 'note', 메모: 'note', color: 'color', c: 'color', 색: 'color', label: 'label', 라벨: 'label', rom: 'rom', tag: 'tag', tags: 'tag', 태그: 'tag' };
+const KEYS = { g: 'g', gender: 'g', 성별: 'g', gloss: 'gloss', 뜻: 'gloss', note: 'note', 메모: 'note', color: 'color', c: 'color', 색: 'color', label: 'label', 라벨: 'label', rom: 'rom', tag: 'tag', tags: 'tag', 태그: 'tag', to: 'to', from: 'from', style: 'style', 선: 'style' };
+const PH_WORDS = new Set(['phrase', '구']);
+const STYLES = { dash: 'dash', 점선: 'dash', solid: '', 실선: '', '': '' };
 const CMDS = {
   sentence: 'sentence', 문장: 'sentence', word: 'word', 단어: 'word', phrase: 'phrase', 구: 'phrase',
   hl: 'hl', 형광펜: 'hl', ul: 'ul', 밑줄: 'ul', circle: 'circle', 동그라미: 'circle', strike: 'strike', 취소선: 'strike', clause: 'clause', 절: 'clause',
@@ -333,15 +335,24 @@ export function parseCode(code, sentences, opt = {}) {
         B.words.set(w.idx, w);
       } else if (cmd === 'phrase') {
         if (r.idxs.length < 2 || !contiguous(r.idxs)) fail('phrase는 이어진 단어 두 개 이상이에요');
-        if (!('gloss' in kv || 'note' in kv)) fail('gloss나 note가 있어야 해요');
+        if (!('gloss' in kv || 'note' in kv || 'tag' in kv)) fail('gloss, tag, note 중 하나는 있어야 해요');
         const a = r.idxs[0], b = r.idxs[r.idxs.length - 1], key = `${a}-${b}`;
         const p = B.phrases.get(key) || { a, b };
         if ('gloss' in kv) p.gloss = kv.gloss.replace(/\s+/g, ' ').trim().slice(0, 80);
         if ('note' in kv) p.note = kv.note.trim();
+        if ('tag' in kv) p.tags = tagList(kv.tag);
         B.phrases.set(key, p);
       } else if (cmd === 'link') {
         if (r.idxs.some((x) => r2.idxs.includes(x))) fail('화살표 양 끝에 같은 단어가 있어요');
-        B.links.push({ a: r.idxs, b: r2.idxs, dir, label: (kv.label || '').replace(/\s+/g, ' ').trim().slice(0, 40) });
+        const phEnd = (k, idxs) => {
+          if (!(k in kv)) return false;
+          if (!PH_WORDS.has(kv[k].toLowerCase())) fail(`${k}=phrase 만 쓸 수 있어요`);
+          if (idxs.length < 2 || !contiguous(idxs)) fail(`${k}=phrase 는 이어진 단어 두 개 이상(구)에만 써요`);
+          return true;
+        };
+        const style = STYLES[(kv.style || '').toLowerCase()];
+        if (style == null) fail('style은 dash(점선)만 써요');
+        B.links.push({ a: r.idxs, b: r2.idxs, dir, label: (kv.label || '').replace(/\s+/g, ' ').trim().slice(0, 40), aPh: phEnd('from', r.idxs), bPh: phEnd('to', r2.idxs), style });
       } else {
         // 펜 표시
         if (cmd === 'circle' && !contiguous(r.idxs)) fail('circle은 이어진 단어에만 써요. 따로 두르려면 줄을 나눠 주세요');
@@ -382,9 +393,9 @@ function canon(x) {
   }
   return {
     words: x.words.map((w) => `${w.idx}|${w.gender || ''}|${w.gloss || ''}|${tagList(Array.isArray(w.tags) ? w.tags.join(',') : w.tags).join(',')}|${w.note || ''}`).sort(),
-    phrases: x.phrases.map((p) => `${p.a}-${p.b}|${p.gloss || ''}|${p.note || ''}`).sort(),
+    phrases: x.phrases.map((p) => `${p.a}-${p.b}|${p.gloss || ''}|${tagList(Array.isArray(p.tags) ? p.tags.join(',') : p.tags).join(',')}|${p.note || ''}`).sort(),
     pen: [...[...pen].map(([k, c]) => `${k}${c}`), ...[...circles].map((c) => `o${c}`)].sort(),
-    links: x.links.map((l) => `${l.a.join(',')}>${l.b.join(',')}|${l.dir}|${l.label || ''}`).sort(),
+    links: x.links.map((l) => `${l.a.join(',')}>${l.b.join(',')}|${l.dir}|${l.label || ''}|${l.aPh ? 1 : 0}${l.bPh ? 1 : 0}|${l.style || ''}`).sort(),
     breaks: (x.breaks || []).map((b) => `${b.after}:${b.level}`).sort(),
     memo: String(x.note || '').trim() ? [String(x.note).trim()] : [],
   };
@@ -403,7 +414,7 @@ export function planApply(sentences, blocks, pron = {}) {
       marks: s.marks || [], links: s.links || [], breaks: s.breaks || [], note: s.note,
     });
     const after = canon({
-      words: b.words.filter((w) => w.gender || w.gloss || w.note || w.tags?.length), phrases: b.phrases.filter((p) => p.gloss || p.note),
+      words: b.words.filter((w) => w.gender || w.gloss || w.note || w.tags?.length), phrases: b.phrases.filter((p) => p.gloss || p.note || p.tags?.length),
       marks: b.marks, links: b.links, breaks: b.breaks, note: b.memo ?? '',
     });
     const parts = Object.keys(KIND_NAME)
@@ -466,6 +477,7 @@ export function toCode(sentences, only = null, opt = {}) {
     for (const p of s.phrases || []) {
       const kv = [];
       if (p.gloss) kv.push(`gloss=${quote(p.gloss)}`);
+      if (tagList(p.tags).length) kv.push(`tag=${quote(tagList(p.tags).join(', '))}`);
       if (p.note) kv.push(`note=${quote(p.note)}`);
       if (kv.length) L.push(`phrase ${w.span(p.a, p.b)} ${kv.join(' ')}`);
     }
@@ -473,7 +485,7 @@ export function toCode(sentences, only = null, opt = {}) {
       const idxs = Array.from({ length: m.b - m.a + 1 }, (_, k) => m.a + k);
       L.push(`${m.kind} ${w.group(idxs)}${m.kind === 'hl' && m.color && m.color !== 'y' ? ` color=${m.color}` : ''}`);
     }
-    for (const l of s.links || []) L.push(`link ${w.group(l.a)} ${ARROW[l.dir] || '->'} ${w.group(l.b)}${l.label ? ` label=${quote(l.label)}` : ''}`);
+    for (const l of s.links || []) L.push(`link ${w.group(l.a)} ${ARROW[l.dir] || '->'} ${w.group(l.b)}${l.aPh ? ' from=phrase' : ''}${l.bPh ? ' to=phrase' : ''}${l.style === 'dash' ? ' style=dash' : ''}${l.label ? ` label=${quote(l.label)}` : ''}`);
     if (s.breaks?.length) {
       const on = new Set(s.breaks.map((b) => b.after));
       L.push(`cut ${quote(w.raw.map((t, i) => (on.has(i) ? `${t} /` : t)).join(' '))}`);
@@ -502,13 +514,14 @@ const SPEC = `## 문법 (한 줄에 명령 하나, # 으로 시작하면 주석)
 sentence 2                                  이 아래는 2번 문장
 word 단어 g=m gloss="뜻" tag="태그" note="설명"  단어 성별(m/f)·뜻·태그·메모. 필요한 것만 써도 됨
                                             태그: 형태·문법 같은 아주 짧은 꼬리표 (사격, 복수, 완료형 등). 하나에 한 단어, 쉼표로 여러 개
-phrase "단어 단어" gloss="뜻" note="설명"      이어진 여러 단어(구·숙어)의 뜻
+phrase "단어 단어" gloss="뜻" tag="태그" note="설명"  이어진 여러 단어(구·숙어)의 뜻·태그(후치사구 등)
 hl 단어들 color=y                             형광펜 (y 노랑, g 초록, p 분홍, o 주황)
 ul 단어들                                     밑줄
 circle "이어진 단어"                          동그라미
 clause "이어진 단어"                          절 괄호 [ ] (관계절·종속절 등. 안에 또 넣을 수 있음)
 strike 단어들                                 취소선
 link 단어들 -> 단어들 label="라벨"             화살표. 방향은 -> <- <-> -- 중 하나
+                                            to=phrase / from=phrase: 그쪽 끝을 구(구 뜻 자리)로. style=dash: 점선
 memo """
 여러 줄 메모. {단어} 는 원문 단어 칩, {3:단어} 는 3번 문장의 단어 칩
 글씨는 **굵게** *기울임* __밑줄__ ==형광펜== (꼭 필요한 곳에만)

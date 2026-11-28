@@ -54,6 +54,7 @@ html, body { margin: 0; background: #fff; color: var(--ink); font-family: var(--
 .lk-hit { display: none; }
 .lk-line { fill: none; stroke: #8f8d86; stroke-width: 1.1; stroke-linecap: round; }
 .lk-br { fill: none; stroke: #8f8d86; stroke-width: 1; }
+.lk.dash .lk-line { stroke-dasharray: 4 3; }
 .lk-head { fill: none; stroke: #8f8d86; stroke-width: 1.2; stroke-linecap: round; stroke-linejoin: round; }
 .lk-lbg { fill: #fff; fill-opacity: .8; }
 .lk-lt { font: 500 7.5pt var(--ui); fill: var(--muted); }
@@ -79,6 +80,7 @@ html, body { margin: 0; background: #fff; color: var(--ink); font-family: var(--
 .ph-br { fill: none; stroke: #a5a49f; stroke-width: 1; stroke-linecap: round; stroke-linejoin: round; }
 .phg { position: absolute; left: 0; top: 0; transform: translateX(-50%); visibility: hidden; font: 600 7pt/1 var(--ui); color: var(--ink); white-space: nowrap; }
 .phg .nd { display: none; }
+.phg .tgs { display: block; margin: .8mm auto 0; font-weight: 400; }
 .w.in-ph .gl { opacity: .88; }
 .rom { margin: .3mm 0 0; font-size: 9.5pt; line-height: 1.55; color: var(--muted); letter-spacing: .01em; overflow-wrap: anywhere; }
 .ans .rom { font-size: 8.5pt; margin: 0 0 1mm; }

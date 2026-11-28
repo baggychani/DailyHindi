@@ -602,10 +602,10 @@ const hiRO = new ResizeObserver((ents) => {
 });
 const watchHi = (hi) => hiRO.observe(hi);
 
-async function createLink(sid, a, b) {
+async function createLink(sid, link) {
   const s = findSent(sid);
   if (!s) return;
-  const r = await api('POST', `/api/sentences/${sid}/links`, { a, b });
+  const r = await api('POST', `/api/sentences/${sid}/links`, link);
   s.links = r.links;
   lkFresh = r.id;
   drawSent(sid);
@@ -645,7 +645,7 @@ function openLinkMenu(sid, id, x, y) {
   if (prev && prev.sid !== sid) drawSent(prev.sid);
   drawSent(sid);
   lkMenu.innerHTML = `
-    <div class="lk-dirs">${DIR_BTNS.map(([v, t]) => `<button data-dir="${v}" class="${l.dir === v ? 'on' : ''}">${t}</button>`).join('')}</div>
+    <div class="lk-dirs">${DIR_BTNS.map(([v, t]) => `<button data-dir="${v}" class="${l.dir === v ? 'on' : ''}">${t}</button>`).join('')}<button class="lk-dash${l.style === 'dash' ? ' on' : ''}" title="점선">┅</button></div>
     <input class="lk-label" maxlength="40" spellcheck="false" value="${esc(l.label)}" placeholder="라벨" />
     <button class="lk-del" title="삭제 (Delete)">
       <svg viewBox="0 0 16 16" width="14" height="14"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
@@ -671,8 +671,13 @@ function openLinkMenu(sid, id, x, y) {
     if (e.isComposing) return;
     if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); closeLinkMenu(); }
   });
-  $$('.lk-dirs button', lkMenu).forEach((b) => b.addEventListener('click', () => {
-    $$('.lk-dirs button', lkMenu).forEach((x) => x.classList.toggle('on', x === b));
+  $('.lk-dash', lkMenu).addEventListener('click', (e) => {
+    const on = !e.currentTarget.classList.contains('on');
+    e.currentTarget.classList.toggle('on', on);
+    patchLink(sid, id, { style: on ? 'dash' : '' });
+  });
+  $$('.lk-dirs button[data-dir]', lkMenu).forEach((b) => b.addEventListener('click', () => {
+    $$('.lk-dirs button[data-dir]', lkMenu).forEach((x) => x.classList.toggle('on', x === b));
     patchLink(sid, id, { dir: b.dataset.dir });
   }));
   $('.lk-del', lkMenu).addEventListener('click', () => deleteLink(sid, id));
@@ -1050,7 +1055,7 @@ initMemo({
   root: main, scroller: main,
   onDragStart: () => { closePop(); closeLinkMenu(); hidePenBar(); },
   onLinkPreview: (sid, pv) => drawSent(sid, { preview: pv, fixLk: true }),
-  onLink: (sid, a, b) => createLink(sid, a, b),
+  onLink: (sid, link) => createLink(sid, link),
   onSelect: (info) => showPenBar(info),
 });
 
@@ -1329,12 +1334,14 @@ async function openPhrase(sid, id) {
   const s = findSent(sid);
   const p = s?.phrases?.find((x) => x.id === id);
   if (!p) return;
-  phState = { sid, id, gloss: p.gloss || '', note: p.note || '', surface: p.surface };
+  phState = { sid, id, gloss: p.gloss || '', note: p.note || '', tags: tagList(p.tags).join(', '), surface: p.surface };
   drawSent(sid);
   pop.innerHTML = `
     <div class="pop-h"><span class="pop-w" lang="hi">${esc(p.surface)}</span><span class="pop-k">구</span></div>
     <div class="lbl"><span>뜻</span></div>
     <input class="in" id="phGloss" maxlength="80" value="${esc(phState.gloss)}" />
+    <label class="lbl" for="phTags">태그</label>
+    <input class="in" id="phTags" value="${esc(phState.tags)}" spellcheck="false" autocomplete="off" />
     <div class="lbl"><span>메모</span></div>
     <textarea class="in pop-note" id="phNote">${esc(phState.note)}</textarea>
     <div class="sugg" id="phSugg"></div>
@@ -1344,7 +1351,9 @@ async function openPhrase(sid, id) {
   const gl = $('#phGloss'), note = $('#phNote');
   gl.focus();
   gl.addEventListener('input', () => { phState.gloss = gl.value; savePhraseSoon(); });
-  gl.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); closePhrase(); } });
+  const tg = $('#phTags');
+  tg.addEventListener('input', () => { phState.tags = tg.value; savePhraseSoon(); });
+  for (const x of [gl, tg]) x.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); closePhrase(); } });
   const grow = () => { note.style.height = 'auto'; note.style.height = Math.min(note.scrollHeight + 2, 260) + 'px'; };
   grow();
   note.addEventListener('input', () => { phState.note = note.value; grow(); savePhraseSoon(); });
@@ -1386,7 +1395,7 @@ function placePhrasePop() {
 
 /** keep: 입력 중에는 비어도 지우지 않음 (닫을 때 비어 있으면 서버가 지움) */
 async function savePhrase(st, keep) {
-  const r = await api('PATCH', `/api/phrases/${st.id}`, { gloss: st.gloss, note: st.note, keep });
+  const r = await api('PATCH', `/api/phrases/${st.id}`, { gloss: st.gloss, note: st.note, tags: tagList(st.tags), keep });
   const s = findSent(r.sid);
   if (s) { s.phrases = r.phrases; drawSent(s.id); }
   if (keep) placePhrasePop();
@@ -1479,12 +1488,13 @@ function codeRefHTML() {
     ${helpSec('명령', [
       [hc('word'), `단어 성별·뜻·태그·메모. ${hc('word चाय g=f gloss="차" note="चाय पीना 차를 마시다"')} · 성별 지우기는 <code>g=-</code>`],
       [hc('tag='), `태그 (쉼표로 여러 개, 빈 값이면 지우기). ${hc('word मुझे gloss="나에게" tag="여격"')}`],
-      [hc('phrase'), `구 뜻 (이어진 단어 둘 이상). ${hc('phrase "पसंद है" gloss="좋아하다"')}`],
+      [hc('phrase'), `구 뜻·태그 (이어진 단어 둘 이상). ${hc('phrase "पसंद है" gloss="좋아하다"')}`],
       [hc('hl'), `형광펜. <code>color=</code> y 노랑 · g 초록 · p 분홍 · o 주황 (없으면 노랑). ${hc('hl "सुबह की चाय" color=g')}`],
       [hc('ul') + ' ' + hc('strike'), `밑줄 · 취소선. ${hc('ul पसंद..है')}`],
       [hc('circle'), `동그라미 (이어진 단어). ${hc('circle "सुबह की चाय"')}`],
       [hc('clause'), `절 괄호 [ ] (이어진 단어, 안에 또 넣을 수 있음). ${hc('clause "सुबह की चाय"')}`],
       [hc('link'), `화살표. 방향 <code>-&gt;</code> <code>&lt;-</code> <code>&lt;-&gt;</code> <code>--</code>. ${hc('link मुझे -> पसंद label="주어"')}`],
+      [hc('to=phrase') + ' ' + hc('style=dash'), `화살표 끝을 구로 · 점선. ${hc('link भी -> "किसी एक काम पर" to=phrase')}`],
       [hc('memo'), `문장 메모. 한 줄은 ${hc('memo "…"')}, 여러 줄은 <code>memo """</code> 와 <code>"""</code> 사이. 글씨: <code>**굵게**</code> <code>*기울임*</code> <code>__밑줄__</code> <code>==형광펜==</code>, 줄 맨 앞 <code>- </code> 글머리, <code>-&gt;</code> 화살표, <code>cf.</code> <code>ex.</code> 강조 (그대로 쓰려면 앞에 <code>\\</code>)`],
       [hc('cut'), `끊어 읽기. 문장(또는 일부)에 <code>/</code> 를 끼워 씀. ${hc('cut "मुझे सुबह की चाय / बहुत पसंद है"')}`],
       [hc('pron'), `로마자 발음 고치기 (그 단어가 나오는 모든 문장). ${hc('pron चाय chaay')}`],

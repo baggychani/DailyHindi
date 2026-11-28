@@ -24,6 +24,7 @@ const CHANNEL = 22;     // 줄을 넘는 곡선이 지나가는 줄 사이 공�
 const LANE = 10;        // 줄 넘는 곡선이 도착 단어 앞에서 가로로 지나는 높이 (도착점에서 떨어진 거리)
 const LABEL_PAD = 10;   // 라벨이 있으면 더 필요한 공간
 const HEAD = 7.5;       // 화살촉 길이
+const UNDER = 9;        // 구로 가는 같은 줄 곡선이 사이의 글자보다 더 내려가는 깊이
 
 /** 같은 줄 아치 높이: 층(겹침)과 거리에 따라 */
 const arcHeight = (lv, dx) => 12 + Math.min(lv, 5) * 10 + Math.min(Math.abs(dx) * 0.04, 8);
@@ -111,7 +112,7 @@ export function drawLinks(hi, links = [], opt = {}) {
   hi.querySelectorAll('.w.in-ph').forEach((w) => w.classList.remove('in-ph'));
   const phrases = (opt.phrases || []).filter((p) => p.b > p.a);
   const list = [...links];
-  if (opt.preview) list.push({ id: 'pv', a: opt.preview.a, b: opt.preview.b, dir: 'fwd', label: '', pv: true });
+  if (opt.preview) list.push({ id: 'pv', ...opt.preview, dir: 'fwd', label: '', pv: true });
   if (!list.length && !phrases.length) {
     if (!opt.fixLk) { setLineSpace(hi, new Map(), null); hi.style.paddingBottom = ''; }
     return;
@@ -128,8 +129,24 @@ export function drawLinks(hi, links = [], opt = {}) {
       const s = document.createElement('span');
       s.className = `phg${opt.phSel === p.id ? ' on' : ''}`;
       s.dataset.id = p.id;
-      s.textContent = p.gloss || '';
+      s.dataset.a = p.a; // 화살표를 구로 끌어다 놓을 때 씀
+      s.dataset.b = p.b;
+      // 태그: 뜻이 있으면 그 아래 줄, 없으면 뜻 자리에 (단어 태그와 같은 방식)
+      const tags = String(p.tags || '').split(',').map((t) => t.trim()).filter(Boolean).map((t) => {
+        const i = document.createElement('i');
+        i.className = 'tg';
+        i.textContent = t;
+        return i;
+      });
+      if (p.gloss) s.append(p.gloss);
+      else s.append(...tags);
       if (p.note) s.insertAdjacentHTML('beforeend', '<i class="nd"></i>');
+      if (p.gloss && tags.length) {
+        const t = document.createElement('span');
+        t.className = 'tgs';
+        t.append(...tags);
+        s.append(t);
+      }
       phLayer.appendChild(s);
     }
     hi.appendChild(phLayer);
@@ -189,12 +206,14 @@ export function drawLinks(hi, links = [], opt = {}) {
       // 1층이어도 옆 단어 뜻과 부딪히면 2층으로
       if (min === 1) for (const [i, w] of m.words)
         if (w.gl && (i < p.a || i > p.b) && w.line === s0.line && w.gl.l < ext[0].hi + 4 && ext[0].lo - 4 < w.gl.r) { min = 2; break; }
-      its.push({ p, segs, ext, min, cx, span: p.b - p.a });
+      // 뜻과 태그가 다 있으면 두 줄 → 두 층을 차지
+      const rows = p.gloss && String(p.tags || '').trim() ? 2 : 1;
+      its.push({ p, segs, ext, min, cx, tw, rows, span: p.b - p.a });
     }
     its.sort((u, v) => u.span - v.span || u.p.a - v.p.a);
     const placed = [];
     for (const it of its) {
-      const clash = (row) => placed.some((q) => q.row === row && q.ext.some((e) => it.ext.some((f) => e.line === f.line && e.lo < f.hi + 6 && f.lo < e.hi + 6)));
+      const clash = (row) => placed.some((q) => q.row < row + it.rows && row < q.row + q.rows && q.ext.some((e) => it.ext.some((f) => e.line === f.line && e.lo < f.hi + 6 && f.lo < e.hi + 6)));
       let row = it.min;
       while (clash(row)) row++;
       it.row = row;
@@ -208,16 +227,22 @@ export function drawLinks(hi, links = [], opt = {}) {
     };
     const below = new Map(); // 줄 → 그 줄 아래에 더 필요한 높이
     for (const it of placed) for (const s of it.segs) {
-      if (it.row >= 2) below.set(s.line, Math.max(below.get(s.line) || 0, (it.row - 1) * PH_ROW + 10 + glOf(s.line) - m.gl.h));
-      const g = geo(s.line, it.row);
+      const last = it.row + it.rows - 1;
+      if (last >= 2) below.set(s.line, Math.max(below.get(s.line) || 0, (last - 1) * PH_ROW + 10 + glOf(s.line) - m.gl.h));
+      const g = geo(s.line, last);
       for (const i of s.idxs) { const w = m.words.get(i); w.b = Math.max(w.b, g.bottom); }
     }
     for (const [line, h] of lineGl) if (h > m.gl.h + 1) below.set(line, Math.max(below.get(line) || 0, h - m.gl.h + 4));
     return { placed, below, geo };
   };
 
-  /** 끝점: side = 'top'(단어 위) | 'bottom'(뜻 아래) */
-  const endpoint = (m, idxs, side) => {
+  /** 끝점: side = 'top'(단어 위) | 'bottom'(뜻 아래). phIt: 구 끝이면 아래쪽은 구 뜻 글자 바로 밑 */
+  const endpoint = (m, idxs, side, phIt, ph) => {
+    if (phIt && side === 'bottom') {
+      const line = phIt.segs[0].line, g = ph.geo(line, phIt.row + phIt.rows - 1);
+      const y = phIt.row + phIt.rows - 1 >= 2 ? g.bottom : g.bottom + GAP;
+      return { key: `ph${phIt.p.id}bottom`, line, side, x: phIt.cx, y, xl: phIt.cx - phIt.tw / 2, xr: phIt.cx + phIt.tw / 2, multi: false };
+    }
     const boxes = idxs.map((i) => m.words.get(i)).filter(Boolean);
     if (!boxes.length) return null;
     const line = boxes[0].line;
@@ -231,12 +256,16 @@ export function drawLinks(hi, links = [], opt = {}) {
   const build = (m) => {
     const ph = placePhrases(m);
     const items = [];
+    // 구 끝: 그 구(같은 구간)의 구 뜻이 있을 때만. 구가 지워졌으면 그냥 단어 묶음으로
+    const phAt = (flag, idxs) => (flag ? ph.placed.find((it) => it.p.a === idxs[0] && it.p.b === idxs[idxs.length - 1]) : null) || null;
     for (const l of list) {
       const la = m.words.get(l.a[0])?.line, lb = m.words.get(l.b[0])?.line;
       if (la == null || lb == null) continue;
-      const kind = la === lb ? 'arc' : la < lb ? 'down' : 'up';
-      const A = endpoint(m, l.a, kind === 'down' ? 'bottom' : 'top');
-      const B = endpoint(m, l.b, kind === 'up' ? 'bottom' : 'top');
+      const aP = phAt(l.aPh, l.a), bP = phAt(l.bPh, l.b);
+      // 같은 줄인데 한쪽이 구면 아래로 돌아 구 뜻 밑으로 들어감 (under)
+      const kind = la === lb ? (aP || bP ? 'under' : 'arc') : la < lb ? 'down' : 'up';
+      const A = endpoint(m, l.a, kind === 'down' || kind === 'under' ? 'bottom' : 'top', aP, ph);
+      const B = endpoint(m, l.b, kind === 'up' || kind === 'under' ? 'bottom' : 'top', bP, ph);
       if (A && B) items.push({ l, A, B, kind, xa: A.x, xb: B.x });
     }
     // 같은 단어·같은 쪽에 끝이 여러 개면 상대편 위치 순서대로 옆으로 벌림 (선끼리 꼬이지 않게)
@@ -260,10 +289,11 @@ export function drawLinks(hi, links = [], opt = {}) {
     }
     // 같은 줄 아치: 짧은 것부터, 겹치는 것보다 한 층 위
     const byLine = new Map();
-    for (const it of items) if (it.kind === 'arc') {
+    for (const it of items) if (it.kind === 'arc' || it.kind === 'under') {
       it.lo = Math.min(it.xa, it.xb); it.hi = Math.max(it.xa, it.xb);
-      if (!byLine.has(it.A.line)) byLine.set(it.A.line, []);
-      byLine.get(it.A.line).push(it);
+      const k = `${it.kind}${it.A.line}`;
+      if (!byLine.has(k)) byLine.set(k, []);
+      byLine.get(k).push(it);
     }
     for (const arr of byLine.values()) {
       arr.sort((u, v) => (u.hi - u.lo) - (v.hi - v.lo));
@@ -276,23 +306,37 @@ export function drawLinks(hi, links = [], opt = {}) {
     // need: line → 그 줄 "위" 줄 사이에 필요한 높이
     const need = new Map();
     const want = (line, h) => need.set(line, Math.max(need.get(line) || 0, h));
+    // 아래로 도는 곡선(under): 사이에 있는 단어·뜻·구 뜻보다 아래로. 그 줄 아래 공간을 넓힘
+    const lineBot = new Map();
+    for (const w of m.words.values()) lineBot.set(w.line, Math.max(lineBot.get(w.line) ?? -Infinity, w.b));
+    let tail = 0; // 마지막 줄 아래에 더 필요한 높이
+    for (const it of items) {
+      if (it.kind !== 'under') continue;
+      let low = Math.max(it.A.y, it.B.y);
+      for (const w of m.words.values()) if (w.line === it.A.line && w.r > it.lo - 2 && w.l < it.hi + 2) low = Math.max(low, w.b + GAP);
+      it.ub = low + UNDER + it.lv * 9;
+      const deep = it.ub - lineBot.get(it.A.line) + (it.l.label ? LABEL_PAD : 0);
+      if (it.A.line + 1 < m.lines) want(it.A.line + 1, deep + 12);
+      else tail = Math.max(tail, deep + 6);
+    }
     for (const it of items) {
       const pad = it.l.label ? LABEL_PAD : 0;
+      if (it.kind === 'under') continue;
       if (it.kind === 'arc') want(it.A.line, arcHeight(it.lv, it.xb - it.xa) + pad);
       else if (it.kind === 'down') want(it.B.line, CHANNEL + pad);     // 도착 줄 바로 위 줄 사이
       else want(it.B.line + 1, CHANNEL + pad);                         // 도착 줄 바로 아래 줄 사이
     }
     // 구 뜻 2층 이상이 있으면 그 아래 줄 위 공간에 그만큼 더함
     for (const [line, h] of ph.below) if (line + 1 < m.lines) need.set(line + 1, (need.get(line + 1) || 0) + h);
-    return { items, need, ph };
+    return { items, need, ph, tail };
   };
 
   let m = measure();
-  let { items, need, ph } = build(m);
+  let { items, need, ph, tail } = build(m);
 
   // 3) 필요한 줄 사이만 넓히기 → 넓어지면 세로 위치만 다시 잼 (가로·줄바꿈은 그대로)
   if (!opt.fixLk) {
-    const lastBelow = ph.below.get(m.lines - 1) || 0; // 마지막 줄 아래는 문단 아래 여백으로
+    const lastBelow = (ph.below.get(m.lines - 1) || 0) + tail; // 마지막 줄 아래는 문단 아래 여백으로
     hi.style.paddingBottom = lastBelow ? `${lastBelow}px` : '';
     if (setLineSpace(hi, need, m, opt.base ?? 13)) {
       m = measure();
@@ -335,6 +379,12 @@ export function drawLinks(hi, links = [], opt = {}) {
       const top = Math.min(p0[1], p3[1]) - arcHeight(it.lv, dx) / 0.75;
       c1 = [p0[0] + s * k, top];
       c2 = [p3[0] - s * k, top];
+    } else if (it.kind === 'under') {
+      // 아래로 처진 곡선: 가운데(t=0.5)가 it.ub에 오도록 조절점 높이를 정함
+      const k = Math.min(Math.max(Math.abs(dx) * 0.3, 6), 40);
+      const yc = (it.ub - (p0[1] + p3[1]) / 8) / 0.75;
+      c1 = [p0[0] + s * k, yc];
+      c2 = [p3[0] - s * k, yc];
     } else {
       // 줄 넘기: 출발점에서 세로로 나와, 도착 단어 바로 앞 줄 사이(lane)를 지나, 세로로 내려앉음
       const dir = it.kind === 'down' ? 1 : -1;
@@ -347,7 +397,7 @@ export function drawLinks(hi, links = [], opt = {}) {
     const P = [p0, c1, c2, p3];
     const d = `M${p0[0]} ${p0[1]}C${c1[0]} ${c1[1]} ${c2[0]} ${c2[1]} ${p3[0]} ${p3[1]}`;
 
-    const g = el('g', { class: `lk${l.pv ? ' pv' : ''}${opt.selected === l.id ? ' on' : ''}${opt.fresh === l.id ? ' new' : ''}`, 'data-id': l.id }, svg);
+    const g = el('g', { class: `lk${l.pv ? ' pv' : ''}${l.style === 'dash' ? ' dash' : ''}${opt.selected === l.id ? ' on' : ''}${opt.fresh === l.id ? ' new' : ''}`, 'data-id': l.id }, svg);
     el('path', { class: 'lk-hit', d }, g);
     el('path', { class: 'lk-line', d, ...(opt.fresh === l.id ? { pathLength: 1 } : {}) }, g);
     for (const e of [A, B]) {
@@ -364,7 +414,7 @@ export function drawLinks(hi, links = [], opt = {}) {
 
     if (l.label) {
       // 아치는 꼭대기. 줄 넘기는 곡선 위: 바로 다음 줄이면 출발·도착 높이 가운데, 여러 줄이면 도착 앞 줄 사이(lane) 높이
-      const q = it.kind === 'arc' ? bez(P, 0.5) : atY(P, Math.abs(B.line - A.line) <= 1 ? (p0[1] + p3[1]) / 2 : c1[1]);
+      const q = it.kind === 'arc' || it.kind === 'under' ? bez(P, 0.5) : atY(P, Math.abs(B.line - A.line) <= 1 ? (p0[1] + p3[1]) / 2 : c1[1]);
       labels.push({ g, text: l.label, x: q[0], y: q[1] });
     }
   }

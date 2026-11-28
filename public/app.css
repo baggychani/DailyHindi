@@ -24,7 +24,7 @@
   --flame: #ff8a1f; --flame-off: #d9d6cf; --flame-text: #e0700c;
   --rom: #a4a29c; /* 로마자: 한국어(--muted)보다 한 단계 밝게 */
   --lk-c: #9e9c95; /* 연결 화살표 */
-  --tag: #3f8f88; /* 태그: 뜻(회색)과 구별되는 청록 */
+  --tag: #3b6fd4; /* 태그: 뜻(회색)과 구별되는 파랑 */
   /* 펜 표시: 형광펜 4색(반투명) · 밑줄·동그라미용 빨간 펜 */
   --hl-y: rgba(255, 212, 0, 0.42); --hl-g: rgba(82, 196, 104, 0.3); --hl-p: rgba(245, 105, 155, 0.28); --hl-o: rgba(255, 146, 43, 0.32);
   --pen: #d6453d;
@@ -45,7 +45,7 @@
     --chip-bg: rgba(255, 255, 255, 0.06); --chip-bd: rgba(255, 255, 255, 0.16); --chip-hover: rgba(255, 255, 255, 0.11);
     --rom: #7f7e7a;
     --lk-c: #77756f;
-    --tag: #6cbcb4;
+    --tag: #8fb2f5;
     --hl-y: rgba(255, 212, 0, 0.3); --hl-g: rgba(82, 196, 104, 0.3); --hl-p: rgba(245, 105, 155, 0.3); --hl-o: rgba(255, 146, 43, 0.3);
     --pen: #f07067;
     --structure-pen: #aaa7a0;
@@ -228,6 +228,7 @@ h1.title { font-size: 40px; font-weight: 700; letter-spacing: -0.025em; line-hei
 .lk:hover .lk-lt, .lk.on .lk-lt { fill: var(--text); }
 .lk.on .lk-line { stroke-width: 1.9; }
 .lk.pv .lk-line { stroke: var(--text); stroke-dasharray: 4 3; }
+.lk.dash .lk-line { stroke-dasharray: 5 4; }
 .lk.pv .lk-head { stroke: var(--text); }
 .lk.new .lk-line { stroke-dasharray: 1; stroke-dashoffset: 1; animation: lkDraw 0.35s ease-out forwards; }
 .lk.new .lk-head { animation: lkHead 0.45s ease-out; }
@@ -285,6 +286,9 @@ body.is-dragging .gap[data-level="0"]::after, body.is-marquee .gap[data-level="0
 }
 .phg:hover, .phg.on { background: var(--hover); }
 .phg .nd { margin-left: 3px; }
+.phg { user-select: none; }
+.phg .tgs { display: block; margin: 3px auto 0; font-weight: 500; }
+.phg.lk-target { background: var(--accent-soft); }
 .w.in-ph .gl { opacity: 0.88; }
 
 /* 펜 도구 막대: 단어를 선택하면 그 위에 */

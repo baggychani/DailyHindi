@@ -142,6 +142,12 @@ function openDb() {
     CREATE INDEX IF NOT EXISTS idx_phrases_sent ON phrases(sentence_id);
     CREATE INDEX IF NOT EXISTS idx_phrases_surface ON phrases(surface);
   `);
+  // 마이그레이션: 구 태그 · 화살표 끝을 구(구 뜻 자리)로 · 화살표 선 모양(점선)
+  if (!db.prepare(`PRAGMA table_info(phrases)`).all().some((c) => c.name === 'tags')) db.exec(`ALTER TABLE phrases ADD COLUMN tags TEXT NOT NULL DEFAULT ''`);
+  const lkCols = db.prepare(`PRAGMA table_info(links)`).all().map((c) => c.name);
+  if (!lkCols.includes('a_ph')) db.exec(`ALTER TABLE links ADD COLUMN a_ph INTEGER NOT NULL DEFAULT 0`);
+  if (!lkCols.includes('b_ph')) db.exec(`ALTER TABLE links ADD COLUMN b_ph INTEGER NOT NULL DEFAULT 0`);
+  if (!lkCols.includes('style')) db.exec(`ALTER TABLE links ADD COLUMN style TEXT NOT NULL DEFAULT ''`);
 
   Q = {
     pronAll: db.prepare(`SELECT surface, rom FROM pron`),
@@ -173,7 +179,7 @@ function openDb() {
       SELECT w.gender, w.gloss, s.date FROM words w JOIN sentences s ON s.id = w.sentence_id
       WHERE w.surface = ? AND NOT (w.sentence_id = ? AND w.idx = ?) AND (w.gender IS NOT NULL OR w.gloss <> '')
       ORDER BY s.date DESC, w.updated_at DESC LIMIT 6`),
-    links: db.prepare(`SELECT id, a, b, dir, label FROM links WHERE sentence_id = ? ORDER BY id`),
+    links: db.prepare(`SELECT id, a, b, dir, label, a_ph, b_ph, style FROM links WHERE sentence_id = ? ORDER BY id`),
     linkGet: db.prepare(`SELECT * FROM links WHERE id = ?`),
     linkAdd: db.prepare(`INSERT INTO links (sentence_id, a, b) VALUES (?, ?, ?)`),
     linkDel: db.prepare(`DELETE FROM links WHERE id = ?`),
@@ -183,7 +189,7 @@ function openDb() {
     marksDelAll: db.prepare(`DELETE FROM marks WHERE sentence_id = ?`),
     markAdd: db.prepare(`INSERT INTO marks (sentence_id, kind, color, a, b) VALUES (?, ?, ?, ?, ?)`),
     markDel: db.prepare(`DELETE FROM marks WHERE id = ?`),
-    phrases: db.prepare(`SELECT id, a, b, surface, gloss, note FROM phrases WHERE sentence_id = ? ORDER BY a, b`),
+    phrases: db.prepare(`SELECT id, a, b, surface, gloss, note, tags FROM phrases WHERE sentence_id = ? ORDER BY a, b`),
     phraseGet: db.prepare(`SELECT * FROM phrases WHERE id = ?`),
     phraseFind: db.prepare(`SELECT id FROM phrases WHERE sentence_id = ? AND a = ? AND b = ?`),
     phraseAdd: db.prepare(`INSERT INTO phrases (sentence_id, a, b, surface) VALUES (?, ?, ?, ?)`),
@@ -214,7 +220,10 @@ const cleanTags = (v) => [...new Set((Array.isArray(v) ? v : String(v ?? '').spl
 
 const idxList = (s) => String(s).split(',').filter(Boolean).map(Number);
 const marksOf = (sid) => Q.marks.all(sid).map((m) => ({ id: m.id, kind: m.kind, color: m.color, a: m.a, b: m.b }));
-const linksOf = (sid) => Q.links.all(sid).map((l) => ({ id: l.id, a: idxList(l.a), b: idxList(l.b), dir: l.dir, label: l.label }));
+const linksOf = (sid) => Q.links.all(sid).map((l) => ({ id: l.id, a: idxList(l.a), b: idxList(l.b), dir: l.dir, label: l.label, aPh: !!l.a_ph, bPh: !!l.b_ph, style: l.style }));
+/** 화살표 끝이 구(구 뜻 자리)인지: 이어진 단어 두 개 이상일 때만 */
+const phEnd = (flag, idxs) => (flag && idxs.length > 1 && idxs.every((v, k) => !k || v === idxs[k - 1] + 1) ? 1 : 0);
+const LK_STYLES = new Set(['', 'dash']);
 const phrasesOf = (sid) => Q.phrases.all(sid).map((p) => ({ ...p }));
 /** 문장 하나에 딸린 것 전부 (단어 표시 · 화살표 · 펜 · 구) */
 /** 끊어 읽기: 저장 "3:1,7:2" ↔ [{ after: 3, level: 1 }, …] (after = 그 단어 뒤). level은 지금 늘 1 (예전 2도 1로 읽음) */
@@ -586,14 +595,15 @@ route('POST', '/api/sentences/:id/phrases', ({ id }, body) => {
   return { id: pid, phrases: phrasesOf(Number(id)) };
 });
 
-// 뜻·메모가 둘 다 비면 구도 지움
+// 뜻·태그·메모가 다 비면 구도 지움
 route('PATCH', '/api/phrases/:id', ({ id }, body) => {
   const p = Q.phraseGet.get(id);
   if (!p) throw httpErr(404, 'not found');
   const gloss = typeof body.gloss === 'string' ? body.gloss.replace(/\s+/g, ' ').trim().slice(0, 80) : p.gloss;
   const note = typeof body.note === 'string' ? body.note.trim() : p.note;
-  if (!gloss && !note && body.keep !== true) Q.phraseDel.run(id);
-  else db.prepare(`UPDATE phrases SET gloss = ?, note = ?, updated_at = datetime('now','localtime') WHERE id = ?`).run(gloss, note, id);
+  const tags = 'tags' in body ? cleanTags(body.tags) : p.tags;
+  if (!gloss && !note && !tags && body.keep !== true) Q.phraseDel.run(id);
+  else db.prepare(`UPDATE phrases SET gloss = ?, note = ?, tags = ?, updated_at = datetime('now','localtime') WHERE id = ?`).run(gloss, note, tags, id);
   return { sid: p.sentence_id, phrases: phrasesOf(p.sentence_id) };
 });
 
@@ -648,9 +658,10 @@ function applyBlock(b) {
     if (gender || gloss || note || tags) Q.wordUpsert.run(sid, w.idx, toks[w.idx].text, '', gender, gloss, note, tags);
   }
   for (const p of b.phrases) {
-    if (!p.gloss && !p.note) continue;
+    const tags = cleanTags(p.tags);
+    if (!p.gloss && !p.note && !tags) continue;
     const id = Number(Q.phraseAdd.run(sid, p.a, p.b, spanText(s.hi, p.a, p.b)).lastInsertRowid);
-    db.prepare(`UPDATE phrases SET gloss = ?, note = ? WHERE id = ?`).run(p.gloss || '', p.note || '', id);
+    db.prepare(`UPDATE phrases SET gloss = ?, note = ?, tags = ? WHERE id = ?`).run(p.gloss || '', p.note || '', tags, id);
   }
   for (const m of b.marks) {
     if (m.kind === 'circle') setCircles(sid, m.idxs, true);
@@ -658,10 +669,10 @@ function applyBlock(b) {
     else setWordMarks(sid, m.kind, m.idxs, m.kind === 'hl' ? m.color : '');
   }
   for (const l of b.links) {
-    const a = l.a.join(','), bb = l.b.join(',');
-    const dup = Q.links.all(sid).find((x) => x.a === a && x.b === bb);
+    const a = l.a.join(','), bb = l.b.join(','), aPh = phEnd(l.aPh, l.a), bPh = phEnd(l.bPh, l.b);
+    const dup = Q.links.all(sid).find((x) => x.a === a && x.b === bb && x.a_ph === aPh && x.b_ph === bPh);
     const id = dup ? dup.id : Number(Q.linkAdd.run(sid, a, bb).lastInsertRowid);
-    db.prepare(`UPDATE links SET dir = ?, label = ? WHERE id = ?`).run(l.dir, l.label, id);
+    db.prepare(`UPDATE links SET dir = ?, label = ?, a_ph = ?, b_ph = ?, style = ? WHERE id = ?`).run(l.dir, l.label, aPh, bPh, LK_STYLES.has(l.style) ? l.style : '', id);
   }
   saveBreaks(sid, b.breaks, toks.length);
   const note = b.memo ?? '';
@@ -810,8 +821,10 @@ route('POST', '/api/sentences/:id/links', ({ id }, body) => {
   const clean = (v) => [...new Set((Array.isArray(v) ? v : []).map(Number))].filter((i) => Number.isInteger(i) && i >= 0 && i < n).sort((x, y) => x - y);
   const a = clean(body.a), b = clean(body.b);
   if (!a.length || !b.length || a.some((i) => b.includes(i))) throw httpErr(400, '연결할 단어가 맞지 않아요.');
-  const dup = Q.links.all(id).find((l) => l.a === a.join(',') && l.b === b.join(','));
+  const aPh = phEnd(body.aPh, a), bPh = phEnd(body.bPh, b);
+  const dup = Q.links.all(id).find((l) => l.a === a.join(',') && l.b === b.join(',') && l.a_ph === aPh && l.b_ph === bPh);
   const lid = dup ? dup.id : Number(Q.linkAdd.run(id, a.join(','), b.join(',')).lastInsertRowid);
+  if (!dup) db.prepare(`UPDATE links SET a_ph = ?, b_ph = ? WHERE id = ?`).run(aPh, bPh, lid);
   return { id: lid, links: linksOf(Number(id)) };
 });
 
@@ -820,7 +833,8 @@ route('PATCH', '/api/links/:id', ({ id }, body) => {
   if (!l) throw httpErr(404, 'not found');
   const dir = DIRS.has(body.dir) ? body.dir : l.dir;
   const label = typeof body.label === 'string' ? body.label.replace(/\s+/g, ' ').trim().slice(0, 40) : l.label;
-  db.prepare(`UPDATE links SET dir = ?, label = ? WHERE id = ?`).run(dir, label, id);
+  const style = LK_STYLES.has(body.style) ? body.style : l.style;
+  db.prepare(`UPDATE links SET dir = ?, label = ?, style = ? WHERE id = ?`).run(dir, label, style, id);
   return { sid: l.sentence_id, links: linksOf(l.sentence_id) };
 });
 
@@ -893,14 +907,15 @@ route('GET', '/api/vocab', () => {
   // 구: 같은 글자끼리 묶음. 등장 = 그 단어들이 그대로 이어 나온 문장 수
   const pgroups = new Map();
   for (const r of db.prepare(`
-    SELECT p.sentence_id AS sid, p.a, p.b, p.surface, p.gloss, p.note, p.updated_at, s.date
+    SELECT p.sentence_id AS sid, p.a, p.b, p.surface, p.gloss, p.note, p.tags, p.updated_at, s.date
     FROM phrases p JOIN sentences s ON s.id = p.sentence_id
-    WHERE p.gloss <> '' OR p.note <> ''
+    WHERE p.gloss <> '' OR p.note <> '' OR p.tags <> ''
     ORDER BY s.date, s.pos, p.a`).all()) {
     let g = pgroups.get(r.surface);
     if (!g) pgroups.set(r.surface, (g = { key: r.surface, phrase: true, forms: [r.surface], genders: [], glosses: [], notes: [], tags: [], occ: [], first: r.date, last: r.date, updated: r.updated_at }));
     if (r.gloss && !g.glosses.includes(r.gloss)) g.glosses.push(r.gloss);
     if (r.note && !g.notes.includes(r.note)) g.notes.push(r.note);
+    for (const t of tagList(r.tags)) if (!g.tags.includes(t)) g.tags.push(t);
     g.last = r.date;
     if (r.updated_at > g.updated) g.updated = r.updated_at;
     g.occ.push({ sid: r.sid, idx: r.a, b: r.b });
@@ -970,8 +985,8 @@ route('GET', '/api/search', (_, __, url) => {
     SELECT id, date, pos, ko, hi, note FROM sentences
     WHERE hi LIKE ? ESCAPE '!' OR ko LIKE ? ESCAPE '!' OR note LIKE ? ESCAPE '!'
        OR id IN (SELECT sentence_id FROM words WHERE gloss LIKE ? ESCAPE '!' OR note LIKE ? ESCAPE '!' OR lemma LIKE ? ESCAPE '!' OR tags LIKE ? ESCAPE '!')
-       OR id IN (SELECT sentence_id FROM phrases WHERE gloss LIKE ? ESCAPE '!' OR note LIKE ? ESCAPE '!')
-    ORDER BY date DESC, pos LIMIT 300`).all(like, like, like, like, like, like, like, like, like);
+       OR id IN (SELECT sentence_id FROM phrases WHERE gloss LIKE ? ESCAPE '!' OR note LIKE ? ESCAPE '!' OR tags LIKE ? ESCAPE '!')
+    ORDER BY date DESC, pos LIMIT 300`).all(like, like, like, like, like, like, like, like, like, like);
   const needle = q.toLowerCase();
   function annotations(s) {
     const words = Q.words.all(s.id);
@@ -988,6 +1003,7 @@ route('GET', '/api/search', (_, __, url) => {
       for (const tag of found.length ? found : [w.tags]) add('태그', tag);
     }
     for (const p of phrases) {
+      for (const tag of tagList(p.tags).filter((t) => t.toLowerCase().includes(needle))) add('태그', tag);
       add('구 뜻', p.gloss);
       add('구 메모', p.note);
     }

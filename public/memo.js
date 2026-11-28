@@ -731,13 +731,22 @@ function autoScroll(scroller) {
   if (scrollVel) scrollRAF = requestAnimationFrame(step);
 }
 
+/** 화살표 끝: 단어(.w)면 그 단어, 구 뜻(.phg)이면 그 구 전체 */
+const linkEnd = (el) => (el.classList.contains('phg')
+  ? { idxs: Array.from({ length: Number(el.dataset.b) - Number(el.dataset.a) + 1 }, (_, k) => Number(el.dataset.a) + k), ph: true }
+  : { idxs: [Number(el.dataset.i)], ph: false });
+const linkOf = (d) => {
+  const b = linkEnd(d.linkTo);
+  return { a: d.frag.idxs, b: b.idxs, aPh: d.kind === 'phrase', bPh: b.ph };
+};
+
 function setLinkTarget(w) {
   if (drag.linkTo === w) return;
   drag.linkTo?.classList.remove('lk-target');
   drag.linkTo = w;
   w?.classList.add('lk-target');
   drag.ghost?.classList.toggle('linking', !!w);
-  hooks.onLinkPreview?.(drag.frag.sid, w ? { a: drag.frag.idxs, b: [Number(w.dataset.i)] } : null);
+  hooks.onLinkPreview?.(drag.frag.sid, w ? linkOf(drag) : null);
 }
 
 function endDrag() {
@@ -834,7 +843,9 @@ export function initMemo({ root: r, scroller, onDragStart, onLinkPreview, onLink
     // 힌디어 문장의 빈 곳(단어·화살표 밖)에서 시작 → 영역 선택
     const hiEl = !w && !e.target.closest('.lk, .phg, .gap') ? e.target.closest('.sent .hi') : null;
     if (hiEl) { startMarquee(e, hiEl); return; }
-    if (!w && !chip) return;
+    // 구 뜻 글자: 클릭은 구 팝업(app.js), 끌면 그 구에서 나가는 화살표 · 메모 칩
+    const pg = !w && !chip ? e.target.closest('.sent .hi .phg') : null;
+    if (!w && !chip && !pg) return;
 
     const sx = e.clientX, sy = e.clientY;
     const mods = { ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey };
@@ -852,15 +863,20 @@ export function initMemo({ root: r, scroller, onDragStart, onLinkPreview, onLink
           drag.frag = fragmentOf(sid, sel.idxs);
           drag.kind = 'word';
           drag.srcEls = $$('.hi .w.picked', sentOf(sid));
+        } else if (pg) {
+          drag.frag = fragmentOf(Number(pg.closest('.sent').dataset.id), linkEnd(pg).idxs);
+          drag.kind = 'phrase';
+          drag.srcEls = [pg];
         } else {
           const [sid, list] = chip.dataset.ref.split(':');
           drag.frag = { sid, idxs: list.split(',').map(Number), text: chip.dataset.w };
           drag.kind = 'chip';
           drag.srcEls = [chip];
         }
-        const r = (w ? w.querySelector('.wt') : chip).getBoundingClientRect();
+        const src = w ? w.querySelector('.wt') : pg ? $(`.hi .w[data-i="${drag.frag.idxs[0]}"] .wt`, sentOf(drag.frag.sid)) : chip;
+        const r = (pg || src).getBoundingClientRect();
         drag.off = { x: sx - r.left, y: sy - r.top };
-        drag.ghost = ghostFor(drag.frag.text, r, getComputedStyle(w ? w.querySelector('.wt') : chip).fontSize);
+        drag.ghost = ghostFor(drag.frag.text, r, getComputedStyle(src).fontSize);
         requestAnimationFrame(() => drag?.ghost?.classList.add('lift'));
         drag.srcEls.forEach((el) => el.classList.add('drag-src'));
         document.body.classList.add('is-dragging');
@@ -869,8 +885,9 @@ export function initMemo({ root: r, scroller, onDragStart, onLinkPreview, onLink
       drag.ghost.style.transform = `translate(${ev.clientX - drag.off.x}px, ${ev.clientY - drag.off.y}px)`;
       const under = document.elementFromPoint(ev.clientX, ev.clientY);
       // 같은 문장의 다른 단어 위 → 연결 화살표 (메모 칩과 같은 끌기 한 번으로)
-      const tw = drag.kind === 'word' ? under?.closest('.sent .hi .w') : null;
-      const ok = !!tw && Number(tw.closest('.sent').dataset.id) === drag.frag.sid && !drag.frag.idxs.includes(Number(tw.dataset.i));
+      // 구 뜻 글자 위 → 그 구로 가는 화살표
+      const tw = drag.kind !== 'chip' ? under?.closest('.sent .hi .w, .sent .hi .phg') : null;
+      const ok = !!tw && Number(tw.closest('.sent').dataset.id) === drag.frag.sid && !linkEnd(tw).idxs.some((i) => drag.frag.idxs.includes(i));
       setLinkTarget(ok ? tw : null);
       const ed = ok ? null : under?.closest('.note');
       setTarget(ed || null);
@@ -888,6 +905,7 @@ export function initMemo({ root: r, scroller, onDragStart, onLinkPreview, onLink
     drag.onUp = () => {
       if (!drag.started) {
         endDrag();
+        if (pg) return; // 구 뜻 클릭 → 팝업은 app.js의 click에서
         // 그냥 클릭: 단어는 선택 (Ctrl = 추가/해제, Shift = 범위), 칩은 클릭한 쪽(앞/뒤)에 커서
         if (w) {
           closePicker();
@@ -905,13 +923,13 @@ export function initMemo({ root: r, scroller, onDragStart, onLinkPreview, onLink
       setTimeout(() => (suppressClick = false), 0);
       const d = drag;
       if (d.linkTo) {
-        const link = { sid: d.frag.sid, a: d.frag.idxs, b: [Number(d.linkTo.dataset.i)] };
+        const sid = d.frag.sid, link = linkOf(d);
         const g = d.ghost;
         endDrag();
         clearSelection();
         g.classList.add('vanish');
         setTimeout(() => g.remove(), 160);
-        hooks.onLink?.(link.sid, link.a, link.b);
+        hooks.onLink?.(sid, link);
         return;
       }
       if (!d.target || !d.drop) { cancelDrag(); return; }

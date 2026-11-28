@@ -33,9 +33,23 @@ async function api(method, url, body) {
   if (!r.ok) {
     const msg = await r.text();
     toast(esc(msg || '오류가 났어요'));
-    throw new Error(msg);
+    throw Object.assign(new Error(msg), { status: r.status });
   }
   return r.json();
+}
+
+// 저장 실패(연결 끊김·서버 오류) → 같은 것(key)을 나중에 다시 보냄. 새로 저장하면 예전 재시도는 버림
+const pendingSaves = new Map();
+const retryable = (e) => !e?.status || e.status >= 500;
+function keepForRetry(key, e, fn) {
+  if (retryable(e)) pendingSaves.set(key, fn);
+}
+async function retrySaves() {
+  for (const [key, fn] of [...pendingSaves]) {
+    if (pendingSaves.get(key) !== fn) continue;
+    pendingSaves.delete(key);
+    try { await fn(); } catch { break; } // 실패하면 fn이 다시 넣어 둠
+  }
 }
 
 let toastTimer;
@@ -1049,7 +1063,7 @@ const flushAll = () => {
 };
 addEventListener('pagehide', flushAll);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushAll(); });
-addEventListener('online', retryNotes);
+addEventListener('online', () => { retryNotes(); retrySaves(); });
 
 initMemo({
   root: main, scroller: main,
@@ -1191,7 +1205,7 @@ async function openPop(sid, idx, el) {
       <button data-g="f" title="단축키 F"><span class="g g-f">f</span>여성</button>
     </div>
     <div class="lbl"><span>뜻</span></div>
-    <input class="in" id="popGloss" value="${esc(popState.gloss)}" />
+    <input class="in" id="popGloss" maxlength="120" value="${esc(popState.gloss)}" />
     <label class="lbl" for="popTags">태그</label>
     <input class="in" id="popTags" value="${esc(popState.tags)}" spellcheck="false" autocomplete="off" />
     <div class="lbl"><span>발음</span><kbd id="romState">${romNow === romAuto ? '자동' : '수정됨'}</kbd></div>
@@ -1269,25 +1283,50 @@ function setGender(g) {
 
 // 팝업에서 실제로 바뀐 게 있을 때만 저장 (열고 닫기만 하면 저장·다시 그리기·최근 표시 시각 갱신 없음)
 const wordKey = (p) => JSON.stringify([p.gender || null, p.gloss.trim(), p.note.trim(), tagList(p.tags)]);
-const saveWordSoon = debounce(async () => {
+// 저장은 한 줄로 차례대로 (앞 저장이 끝난 값을 before로 보내야 서버의 "다른 창에서 바뀜" 검사가 맞음)
+let wordChain = Promise.resolve();
+const saveWordSoon = debounce(() => {
   if (!popState) return;
   const p = { ...popState };
   const key = wordKey(p);
   if (key === p.savedKey) return;
+  const before = p.savedKey;
   popState.savedKey = key;
-  const r = await api('PUT', `/api/sentences/${p.sid}/words/${p.idx}`, { gender: p.gender, gloss: p.gloss, note: p.note, tags: tagList(p.tags) });
-  const s = findSent(p.sid);
-  if (s) { s.words = r.words; rerenderHi(p.sid); }
-  loadDays();
+  pendingSaves.delete(`w${p.sid}:${p.idx}`);
+  wordChain = wordChain.then(() => putWord(p, key, before)).catch(() => {});
 }, 450);
+async function putWord(p, key, before) {
+  try {
+    const r = await api('PUT', `/api/sentences/${p.sid}/words/${p.idx}`, { gender: p.gender, gloss: p.gloss, note: p.note, tags: tagList(p.tags), before: JSON.parse(before) });
+    const s = findSent(p.sid);
+    if (s) { s.words = r.words; rerenderHi(p.sid); }
+    loadDays();
+  } catch (e) {
+    // 아직 같은 팝업이면 "저장 안 됨"으로 되돌려 다음 저장 때 다시 보냄
+    if (popState?.sid === p.sid && popState.idx === p.idx && popState.savedKey === key) popState.savedKey = before;
+    keepForRetry(`w${p.sid}:${p.idx}`, e, () => {
+      const job = wordChain.then(() => putWord(p, key, before));
+      wordChain = job.catch(() => {});
+      return job;
+    });
+    throw e;
+  }
+}
 
 // 발음은 단어 표기형 단위로 저장 → 같은 단어가 나오는 모든 문장에 적용. 자동 변환과 같으면 수정값 삭제
 const saveRomSoon = debounce(async () => {
   if (!popState || popState.rom.trim() === popState.romStart) return;
   const { surface, romAuto } = popState;
   const v = popState.rom.trim() || romAuto;
+  const prevStart = popState.romStart;
   popState.romStart = v;
-  const r = await api('PUT', '/api/pron', { surface, rom: v === romAuto ? '' : v });
+  pendingSaves.delete(`r${surface}`);
+  const put = () => api('PUT', '/api/pron', { surface, rom: v === romAuto ? '' : v }).catch((e) => {
+    if (popState?.surface === surface && popState.romStart === v) popState.romStart = prevStart;
+    keepForRetry(`r${surface}`, e, put);
+    throw e;
+  });
+  const r = await put();
   state.day.pron = r.pron;
   const st = $('#romState');
   if (st) st.textContent = v === romAuto ? '자동' : '수정됨';
@@ -1395,7 +1434,10 @@ function placePhrasePop() {
 
 /** keep: 입력 중에는 비어도 지우지 않음 (닫을 때 비어 있으면 서버가 지움) */
 async function savePhrase(st, keep) {
-  const r = await api('PATCH', `/api/phrases/${st.id}`, { gloss: st.gloss, note: st.note, tags: tagList(st.tags), keep });
+  pendingSaves.delete(`p${st.id}`);
+  let r;
+  try { r = await api('PATCH', `/api/phrases/${st.id}`, { gloss: st.gloss, note: st.note, tags: tagList(st.tags), keep }); }
+  catch (e) { keepForRetry(`p${st.id}`, e, () => savePhrase(st, keep)); throw e; }
   const s = findSent(r.sid);
   if (s) { s.phrases = r.phrases; drawSent(s.id); }
   if (keep) placePhrasePop();
@@ -2019,6 +2061,7 @@ setInterval(() => fetch('/api/ping').then((r) => {
   if (!r.ok) throw new Error('ping failed');
   $('#offline').hidden = true;
   retryNotes();
+  retrySaves();
 }).catch(() => ($('#offline').hidden = false)), 60 * 1000);
 loadDays();
 go();

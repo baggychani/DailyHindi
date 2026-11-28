@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { wordsOf, parsePaste, todayStr, lastOpenStr, remapNoteChips, tagList } from './public/shared.js';
+import { wordsOf, parsePaste, todayStr, lastOpenStr, remapNoteChips, tagList, noteToPlain } from './public/shared.js';
 import { parseCode } from './public/dhcode.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -19,9 +19,14 @@ const IDLE_MS = 45 * 60 * 1000; // 앱 창이 닫히고 45분 지나면 서버 �
 fs.mkdirSync(DATA, { recursive: true });
 fs.mkdirSync(PDF_DIR, { recursive: true });
 
+const LOG_FILE = path.join(DATA, 'server.log');
+const LOG_MAX = 1024 * 1024; // 1MB 넘으면 server.log.1 로 넘기고 새로 (이전 것 하나만 보관)
 const log = (...a) => {
   const line = `[${new Date().toISOString()}] ${a.join(' ')}\n`;
-  try { fs.appendFileSync(path.join(DATA, 'server.log'), line); } catch {}
+  try {
+    if ((fs.statSync(LOG_FILE, { throwIfNoEntry: false })?.size || 0) > LOG_MAX) fs.renameSync(LOG_FILE, LOG_FILE + '.1');
+    fs.appendFileSync(LOG_FILE, line);
+  } catch {}
   process.stdout.write(line);
 };
 
@@ -206,6 +211,10 @@ function openDb() {
 }
 openDb();
 
+// 글자 수 제한 (터무니없이 큰 값이 저장되지 않게)
+const LIM = { gloss: 120, note: 20000, sent: 2000, memo: 50000, rom: 100 };
+const cut = (v, n) => String(v ?? '').slice(0, n);
+
 const tx = (fn) => { db.exec('BEGIN'); try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } };
 
 const pronMap = () => Object.fromEntries(Q.pronAll.all().map((r) => [r.surface, r.rom]));
@@ -217,6 +226,10 @@ function renumber(date) {
 /** 태그 → 저장 형식 "사격,복수" (앞뒤 공백·중복 제거, 최대 6개·각 20자) */
 const cleanTags = (v) => [...new Set((Array.isArray(v) ? v : String(v ?? '').split(','))
   .map((t) => String(t).replace(/[,\s]+/g, ' ').trim().slice(0, 20)).filter(Boolean))].slice(0, 6).join(',');
+
+/** 단어 표시 비교용: 저장할 때와 같은 방식으로 다듬은 [성별, 뜻, 메모, 태그] */
+const wordKey = (w) => JSON.stringify([w.gender === 'm' || w.gender === 'f' ? w.gender : null,
+  cut(String(w.gloss || '').trim(), LIM.gloss), cut(String(w.note || '').trim(), LIM.note), tagList(cleanTags(w.tags))]);
 
 const idxList = (s) => String(s).split(',').filter(Boolean).map(Number);
 const marksOf = (sid) => Q.marks.all(sid).map((m) => ({ id: m.id, kind: m.kind, color: m.color, a: m.a, b: m.b }));
@@ -528,7 +541,7 @@ route('POST', '/api/day/:date/import', ({ date }, body) => {
   if (!rows.length) throw httpErr(400, '붙여넣은 문장이 없어요.');
   tx(() => {
     let pos = Q.maxPos.get(date).m;
-    for (const r of rows) Q.insert.run(date, ++pos, r.ko, r.hi);
+    for (const r of rows) Q.insert.run(date, ++pos, cut(r.ko, LIM.sent), cut(r.hi, LIM.sent));
   });
   return getDay(date);
 });
@@ -543,7 +556,7 @@ route('PATCH', '/api/sentences/:id', ({ id }, body) => {
   let noteRemap;
   tx(() => {
     const next = { ko: s.ko, hi: s.hi, note: s.note };
-    for (const k of ['ko', 'hi', 'note']) if (typeof body[k] === 'string') next[k] = body[k];
+    for (const k of ['ko', 'hi', 'note']) if (typeof body[k] === 'string') next[k] = cut(body[k], k === 'note' ? LIM.memo : LIM.sent);
     db.prepare(`UPDATE sentences SET ko = ?, hi = ?, note = ?, updated_at = datetime('now','localtime') WHERE id = ?`)
       .run(next.ko, next.hi, next.note, id);
     if (next.hi !== s.hi) {
@@ -600,7 +613,7 @@ route('PATCH', '/api/phrases/:id', ({ id }, body) => {
   const p = Q.phraseGet.get(id);
   if (!p) throw httpErr(404, 'not found');
   const gloss = typeof body.gloss === 'string' ? body.gloss.replace(/\s+/g, ' ').trim().slice(0, 80) : p.gloss;
-  const note = typeof body.note === 'string' ? body.note.trim() : p.note;
+  const note = typeof body.note === 'string' ? cut(body.note.trim(), LIM.note) : p.note;
   const tags = 'tags' in body ? cleanTags(body.tags) : p.tags;
   if (!gloss && !note && !tags && body.keep !== true) Q.phraseDel.run(id);
   else db.prepare(`UPDATE phrases SET gloss = ?, note = ?, tags = ?, updated_at = datetime('now','localtime') WHERE id = ?`).run(gloss, note, tags, id);
@@ -654,7 +667,7 @@ function applyBlock(b) {
   for (const t of codeTables) db.prepare(`DELETE FROM ${t} WHERE sentence_id = ?`).run(sid);
   const toks = wordsOf(s.hi);
   for (const w of b.words) {
-    const gender = w.gender || null, gloss = w.gloss || '', note = w.note || '', tags = cleanTags(w.tags);
+    const gender = w.gender || null, gloss = cut(w.gloss, LIM.gloss), note = cut(w.note, LIM.note), tags = cleanTags(w.tags);
     if (gender || gloss || note || tags) Q.wordUpsert.run(sid, w.idx, toks[w.idx].text, '', gender, gloss, note, tags);
   }
   for (const p of b.phrases) {
@@ -675,7 +688,7 @@ function applyBlock(b) {
     db.prepare(`UPDATE links SET dir = ?, label = ?, a_ph = ?, b_ph = ?, style = ? WHERE id = ?`).run(l.dir, l.label, aPh, bPh, LK_STYLES.has(l.style) ? l.style : '', id);
   }
   saveBreaks(sid, b.breaks, toks.length);
-  const note = b.memo ?? '';
+  const note = cut(b.memo ?? '', LIM.memo);
   if (note !== s.note) db.prepare(`UPDATE sentences SET note = ?, updated_at = datetime('now','localtime') WHERE id = ?`).run(note, sid);
   for (const p of b.pron) p.rom ? Q.pronSet.run(p.surface, p.rom) : Q.pronDel.run(p.surface);
 }
@@ -874,10 +887,17 @@ route('PUT', '/api/sentences/:id/words/:idx', ({ id, idx }, body) => {
   if (!s) throw httpErr(404, 'not found');
   const tok = wordsOf(s.hi).find((t) => t.idx === Number(idx));
   if (!tok) throw httpErr(400, '단어 위치가 맞지 않아요.');
+  // 창 두 개에서 같은 단어를 고칠 때: 이 창이 마지막으로 본 값(before)과 지금 저장된 값이 다르면 덮어쓰지 않음
+  if (body.before) {
+    const cur = db.prepare(`SELECT gender, gloss, note, tags FROM words WHERE sentence_id = ? AND idx = ?`).get(id, Number(idx)) || {};
+    if (wordKey(cur) !== wordKey({ gender: body.before[0], gloss: body.before[1], note: body.before[2], tags: body.before[3] })) {
+      throw httpErr(409, '다른 창에서 이 단어가 바뀌었어요. 새로고침 후 다시 고쳐 주세요.');
+    }
+  }
   const gender = body.gender === 'm' || body.gender === 'f' ? body.gender : null;
-  const gloss = String(body.gloss || '').trim();
-  const note = String(body.note || '').trim();
-  const lemma = String(body.lemma || '').trim();
+  const gloss = cut(String(body.gloss || '').trim(), LIM.gloss);
+  const note = cut(String(body.note || '').trim(), LIM.note);
+  const lemma = cut(String(body.lemma || '').trim(), LIM.gloss);
   const tags = cleanTags(body.tags);
   if (!gender && !gloss && !note && !lemma && !tags) Q.wordDel.run(id, idx);
   else Q.wordUpsert.run(id, idx, tok.text, lemma === tok.text ? '' : lemma, gender, gloss, note, tags);
@@ -967,7 +987,7 @@ route('GET', '/api/vocab', () => {
 
 route('PUT', '/api/pron', (_, body) => {
   const surface = String(body.surface || '').trim();
-  const rom = String(body.rom || '').trim();
+  const rom = cut(String(body.rom || '').trim(), LIM.rom);
   if (!surface) throw httpErr(400, 'surface 없음');
   rom ? Q.pronSet.run(surface, rom) : Q.pronDel.run(surface); // 빈 값 = 자동 변환으로 되돌림
   return { pron: pronMap() };
@@ -1014,7 +1034,9 @@ route('GET', '/api/search', (_, __, url) => {
     }
     return { ...s, words, matches };
   }
-  return { items: rows.map(annotations) };
+  // 메모는 저장 형식([[글자|문장:단어]])이 아니라 보이는 글자로 다시 확인 → "12" 검색에 칩 속 번호가 걸리지 않게
+  const hit = (t) => String(t || '').toLowerCase().includes(needle);
+  return { items: rows.map(annotations).filter((s) => s.matches.length || hit(s.hi) || hit(s.ko) || hit(noteToPlain(s.note))) };
 });
 
 route('POST', '/api/pdf/:date', async ({ date }, body) => {
@@ -1035,7 +1057,8 @@ route('GET', '/api/export', () => {
 // ───────────────────────── 백업 · 불러오기
 // 백업: 지금 DB를 파일 하나(.db)로 내려받음. 불러오기: 그 파일로 통째로 교체 (교체 전 지금 데이터는 data/backups에 보관)
 const BACKUP_DIR = path.join(DATA, 'backups');
-const MAX_BODY = 200 * 1024 * 1024;
+const MAX_BODY = 200 * 1024 * 1024; // 불러오기 파일
+const MAX_JSON = 2 * 1024 * 1024;    // 그 밖의 요청 (표시 코드 전체도 넉넉히 들어감)
 const sqlStr = (s) => `'${String(s).replace(/'/g, "''")}'`;
 const stamp = () => { const n = new Date(); return `${todayStr(n)}_${String(n.getHours()).padStart(2, '0')}${String(n.getMinutes()).padStart(2, '0')}${String(n.getSeconds()).padStart(2, '0')}`; };
 
@@ -1099,7 +1122,7 @@ route('POST', '/api/restore', (_, buf, url) => {
 
 // ───────────────────────── static
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json' };
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.woff2': 'font/woff2', '.md': 'text/markdown; charset=utf-8' };
 
 function serveStatic(pathname, res) {
   let rel;
@@ -1109,7 +1132,9 @@ function serveStatic(pathname, res) {
   if (!file.startsWith(PUB + path.sep) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
     res.writeHead(404); res.end('not found'); return;
   }
-  res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-cache' });
+  // 글꼴은 바뀌지 않으니 오래 보관 (2MB를 매번 다시 받지 않게)
+  const cache = path.extname(file) === '.woff2' ? 'max-age=31536000, immutable' : 'no-cache';
+  res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', 'cache-control': cache });
   fs.createReadStream(file).pipe(res);
 }
 
@@ -1122,8 +1147,10 @@ const HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
 const ORIGINS = new Set([...HOSTS].map((h) => `http://${h}`));
 function allowed(req) {
   if (!HOSTS.has(req.headers.host)) return false;
-  if (req.method === 'GET' || req.method === 'HEAD') return true;
   const origin = req.headers.origin, site = req.headers['sec-fetch-site'];
+  // 데이터(/api)는 읽기도 다른 사이트에서 시키는 요청이면 거절 (예: 몰래 백업 내려받기). 화면 파일은 링크로 열 수 있게 둠
+  if (req.url.startsWith('/api/') && site && site !== 'same-origin' && site !== 'none') return false;
+  if (req.method === 'GET' || req.method === 'HEAD') return true;
   if (origin && !ORIGINS.has(origin)) return false;
   if (site && site !== 'same-origin' && site !== 'none') return false;
   return true;
@@ -1144,16 +1171,18 @@ const server = http.createServer(async (req, res) => {
     if (req.method !== 'GET') {
       const chunks = [];
       let size = 0;
+      const max = r.raw ? MAX_BODY : MAX_JSON; // 파일 업로드(불러오기)만 크게
       for await (const c of req) {
         size += c.length;
-        if (size > MAX_BODY) throw httpErr(413, '파일이 너무 커요.');
+        if (size > max) throw httpErr(413, r.raw ? '파일이 너무 커요.' : '보낸 내용이 너무 커요.');
         chunks.push(c);
       }
       const buf = Buffer.concat(chunks);
-      if (r.raw) body = buf; // 파일 업로드(불러오기)
+      if (r.raw) body = buf;
       else {
         const raw = buf.toString('utf8');
         try { body = raw ? JSON.parse(raw) : {}; } catch { throw httpErr(400, 'bad json'); }
+        if (!body || typeof body !== 'object' || Array.isArray(body)) throw httpErr(400, 'bad json');
       }
     }
     const params = url.pathname.match(r.re).groups || {};
@@ -1168,6 +1197,8 @@ const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify(result));
   } catch (e) {
     if (!e.status) log('ERROR', req.method, url.pathname, e.stack || e);
+    // 너무 커서 다 안 읽은 요청: 연결을 닫아야 남은 내용이 다음 요청에 섞이지 않음
+    if (e.status === 413) res.setHeader('connection', 'close');
     res.writeHead(e.status || 500, { 'content-type': 'text/plain; charset=utf-8' });
     res.end(e.message || 'error');
   }
@@ -1178,11 +1209,28 @@ server.on('error', (e) => {
   throw e;
 });
 
-server.listen(PORT, '127.0.0.1', () => log(`DailyHindi → http://localhost:${PORT}`));
+// 자동 백업: 하루 한 번 data/backups/auto/DailyHindi-날짜.db, 최근 14개만 보관
+const AUTO_DIR = path.join(BACKUP_DIR, 'auto');
+const AUTO_KEEP = 14;
+function autoBackup() {
+  try {
+    const file = path.join(AUTO_DIR, `DailyHindi-${todayStr()}.db`);
+    if (fs.existsSync(file) || !Q.total.get().c) return;
+    fs.mkdirSync(AUTO_DIR, { recursive: true });
+    snapshot(file);
+    const old = fs.readdirSync(AUTO_DIR).filter((f) => /^DailyHindi-\d{4}-\d{2}-\d{2}\.db$/.test(f)).sort().slice(0, -AUTO_KEEP);
+    for (const f of old) fs.rmSync(path.join(AUTO_DIR, f), { force: true });
+  } catch (e) { log('자동 백업 실패', e.message); }
+}
+
+server.listen(PORT, '127.0.0.1', () => { log(`DailyHindi → http://localhost:${PORT}`); autoBackup(); });
 
 setInterval(() => {
   if (Date.now() - lastSeen > IDLE_MS) { log('idle — 종료'); process.exit(0); }
+  autoBackup(); // 밤새 켜 두어도 날짜가 바뀌면 그날 백업
 }, 60 * 1000).unref?.();
 
 process.on('exit', () => { try { db.close(); } catch {} });
+// 예상 못 한 오류도 로그에 남김 (요청 처리 중 오류는 위에서 따로 잡음)
+process.on('unhandledRejection', (e) => log('UNHANDLED', e?.stack || e));
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => process.exit(0));

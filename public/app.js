@@ -381,29 +381,43 @@ function drawSent(sid, extra = {}) {
 }
 
 // 끊어 읽기: 단어 사이를 누르면 / ↔ 없음.
-// 마우스를 올리면 흐린 빗금만, 0.35초 머무르면 그 자리를 벌림 (훑고 지나갈 때 단어가 떨리지 않게)
+// 단어 사이에 마우스를 0.8초 머물러야 그 자리가 벌어지고 흐린 빗금이 보이며 누를 수 있음.
+// 그 전에는 빗금도 안 보이고 클릭은 단어로 감 (단어 누르려다 빗금이 눌리지 않게)
+const BRK_WAIT = 800;
+let brkCand = null;
+const gapAt = (hi, x, y) => [...hi.querySelectorAll(':scope > .gap-layer > .gap:not([hidden])')].find((g) => {
+  const r = g.getBoundingClientRect();
+  return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+}) || null;
+function disarmBrk() {
+  if (!brkHov) return;
+  const { sid, el } = brkHov;
+  brkHov = null;
+  el.classList.remove('armed');
+  drawSent(sid);
+}
 main.addEventListener('mouseover', (e) => {
   // 문장에 들어올 때 위치를 다시 잼 (글꼴이 늦게 로딩돼 단어 폭이 바뀐 경우 등)
   const hi = e.target.closest?.('.sent .hi');
   if (hi && !hi.contains(e.relatedTarget)) drawSent(Number(hi.closest('.sent').dataset.id));
-  const g = e.target.closest?.('.sent .hi .gap');
-  if (!g || brkHov?.el === g) return;
+});
+main.addEventListener('mousemove', (e) => {
+  if (e.buttons) return;
+  const hi = e.target.closest?.('.sent .hi');
+  const g = hi ? gapAt(hi, e.clientX, e.clientY) : null;
+  if (g === brkCand) return;
+  brkCand = g;
   clearTimeout(brkTimer);
+  if (brkHov && brkHov.el !== g) disarmBrk();
+  if (!g || brkHov) return;
   brkTimer = setTimeout(() => {
-    if (!g.isConnected || !g.matches(':hover')) return;
+    if (brkCand !== g || !g.isConnected) return;
     brkHov = { sid: Number(g.closest('.sent').dataset.id), after: Number(g.dataset.after), el: g };
+    g.classList.add('armed');
     drawSent(brkHov.sid);
-  }, 350);
+  }, BRK_WAIT);
 });
-main.addEventListener('mouseout', (e) => {
-  const g = e.target.closest?.('.sent .hi .gap');
-  if (!g) return;
-  clearTimeout(brkTimer);
-  if (brkHov?.el !== g) return;
-  const sid = brkHov.sid;
-  brkHov = null;
-  drawSent(sid);
-});
+main.addEventListener('mouseleave', () => { brkCand = null; clearTimeout(brkTimer); disarmBrk(); });
 main.addEventListener('click', async (e) => {
   const g = e.target.closest?.('.sent .hi .gap');
   if (!g) return;
@@ -1288,7 +1302,7 @@ function renderHelp() {
         ['구 뜻 클릭', '고치기 · 지우기. 뜻과 메모를 다 비우면 구도 지워짐'],
       ])}
       ${sec('끊어 읽기', [
-        ['단어 사이 누르기', '마우스를 올리면 흐린 빗금. 누르면 넣기 · 빼기'],
+        ['단어 사이 누르기', '잠깐 머무르면 흐린 빗금. 누르면 넣기 · 빼기'],
         ['PDF', '펜 표시를 넣으면 같이 나옴'],
       ])}
       ${sec('연결 화살표', [

@@ -116,7 +116,7 @@ function drawBreaks(hi, layer, rect, px, breaks) {
 
 /**
  * 앱 화면 전용: 단어 사이마다 보이지 않는 클릭 자리 (마우스를 올리면 흐린 빗금, 누르면 / ↔ 없음).
- * 단어는 안 움직이고, 누르기 쉽게 단어 양 끝을 조금 덮는 넓이 (단어 가운데는 그대로 단어 클릭).
+ * 넓이는 단어 글자 사이 그대로. 오래 머물러야 .armed가 붙어 누를 수 있음 (app.js)
  * 마우스를 올린 자리가 다시 그려져도 사라지지 않게 있는 요소를 고쳐 씀
  */
 export function drawGaps(hi, breaks = []) {
@@ -138,7 +138,7 @@ export function drawGaps(hi, breaks = []) {
     if (!g) continue;
     d.dataset.after = i;
     d.dataset.level = on.has(i) ? 1 : 0;
-    const w = Math.max(18, g.r - g.l);
+    const w = Math.max(6, g.r - g.l);
     Object.assign(d.style, { left: `${f(g.x - w / 2)}px`, width: `${f(w)}px`, top: `${f(g.a.t)}px`, height: `${f(g.a.b - g.a.t)}px` });
   }
 }

@@ -5,10 +5,18 @@
 // - 아래 줄로: 출발 단어 "아래"(뜻 밑)에서 나와 줄 사이 빈 공간을 지나 도착 단어 "위"로 내려앉음
 //   위 줄로: 반대로 출발 단어 위에서 나와 도착 단어 아래로 들어감
 //   → 위로 솟았다가 글자를 뚫고 내려가는 갈고리 모양이 없음
-// - 화살촉 방향은 끝부분 실제 곡선(마지막 몇 px)을 따라감. 출발 쪽에는 작은 점
+// - 화살촉 방향은 끝부분 실제 곡선(마지막 몇 px)을 따라감
+// - 단어 아래쪽 끝점은 글자 상자 바닥이 아니라 실제 글자 잉크 바닥 기준
+//   (데바나가리 글꼴은 아래 여백이 커서 상자 바닥에 붙이면 선이 글자에서 멀어 보임)
 // - 선은 글자 뒤에 깔림(CSS z-index)
 // - 필요한 줄 사이만 넓힘: 그 줄 단어들에 margin-top
 //   (inline-block의 위 여백은 줄 상자를 위로만 키우고 줄바꿈은 안 바꿈. 문단 전체 line-height는 그대로)
+//
+// 구 뜻(opt.phrases)도 여기서 그림 — 줄 간격을 화살표와 함께 정해야 해서
+// - 구의 단어들에 뜻이 하나도 없고 옆 단어 뜻과도 안 부딪히면: 단어 뜻 자리(1층)에 구 뜻
+//   (밑줄이 그어져 있으면 밑줄이 묶음 표시, 없으면 같은 자리에 └─┘ 괄호)
+// - 아니면 단어 뜻 아래(2층~)에 └─┘ 괄호 + 구 뜻. 그 구 안의 단어 뜻은 흐리게
+// - 구끼리 겹치면 짧은 것이 위층. 2층 이상이 있는 줄만 아래 줄과의 사이를 넓힘
 
 const NS = 'http://www.w3.org/2000/svg';
 const GAP = 3;          // 단어(또는 뜻) 가장자리와 선 끝 사이
@@ -54,17 +62,70 @@ function headPath(tip, from) {
 }
 
 /**
+ * 단어 글자의 실제 잉크 바닥 (top·h는 .wt 상자, CSS px).
+ * 기준선 = 상자 위 + 반쪽 행간 + 글꼴 ascent, 잉크 바닥 = 기준선 + 글자 실제 descent.
+ */
+let ctx2d;
+function inkBottom(wt, top, h) {
+  const text = [...wt.childNodes].filter((n) => n.nodeType === 3).map((n) => n.data).join('').trim();
+  ctx2d ??= document.createElement('canvas').getContext('2d');
+  if (!text || !ctx2d) return top + h;
+  const cs = getComputedStyle(wt);
+  ctx2d.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+  const mt = ctx2d.measureText(text);
+  const A = mt.fontBoundingBoxAscent, D = mt.fontBoundingBoxDescent;
+  if (!Number.isFinite(A) || !Number.isFinite(D)) return top + h;
+  const base = top + (h - (A + D)) / 2 + A;
+  return Math.min(top + h, base + Math.max(0, mt.actualBoundingBoxDescent));
+}
+
+/** 뜻이 하나도 없는 문장: 뜻 자리를 임시 .gl 하나로 잼 (앱·PDF의 CSS가 달라서 직접 잼) */
+function probeGloss(hi, k) {
+  const wt = hi.querySelector('.w[data-i] > .wt');
+  if (!wt) return { off: 2, h: 12 };
+  const s = document.createElement('span');
+  s.className = 'gl';
+  s.textContent = '가';
+  wt.appendChild(s);
+  const a = s.getBoundingClientRect(), r = wt.getBoundingClientRect();
+  s.remove();
+  return { off: (a.top - r.bottom) / k, h: a.height / k };
+}
+
+/**
  * hi: 힌디어 문장 요소(.hi), links: [{id, a:[idx], b:[idx], dir, label}]
  * opt.preview: {a, b} 끌기 중 미리보기 / opt.selected: 강조할 id / opt.fresh: 방금 만든 id
  * opt.fixLk: 줄 간격을 바꾸지 않음(끌기 중 글자가 움직이지 않게) / opt.base: 원래 있는 여유 공간(px)
+ * opt.phrases: 구 뜻 [{id, a, b, gloss, note}] / opt.marks: 펜 표시(밑줄 확인용) / opt.phSel: 강조할 구 id
  */
 export function drawLinks(hi, links = [], opt = {}) {
   hi.querySelector(':scope > svg.lk-layer')?.remove();
+  hi.querySelector(':scope > .ph-layer')?.remove();
+  hi.querySelectorAll('.w.in-ph').forEach((w) => w.classList.remove('in-ph'));
+  const phrases = (opt.phrases || []).filter((p) => p.b > p.a);
   const list = [...links];
   if (opt.preview) list.push({ id: 'pv', a: opt.preview.a, b: opt.preview.b, dir: 'fwd', label: '', pv: true });
-  if (!list.length) {
-    if (!opt.fixLk) setLineSpace(hi, new Map(), null);
+  if (!list.length && !phrases.length) {
+    if (!opt.fixLk) { setLineSpace(hi, new Map(), null); hi.style.paddingBottom = ''; }
     return;
+  }
+
+  // 구 뜻 글자: 먼저 넣어서 너비를 잼 (세로 위치만 나중에 정함)
+  let phLayer = null;
+  if (phrases.length) {
+    phLayer = document.createElement('div');
+    phLayer.className = 'ph-layer';
+    phLayer.setAttribute('aria-hidden', 'true');
+    el('svg', { class: 'ph-br-layer', width: 1, height: 1 }, phLayer);
+    for (const p of phrases) {
+      const s = document.createElement('span');
+      s.className = `phg${opt.phSel === p.id ? ' on' : ''}`;
+      s.dataset.id = p.id;
+      s.textContent = p.gloss || '';
+      if (p.note) s.insertAdjacentHTML('beforeend', '<i class="nd"></i>');
+      phLayer.appendChild(s);
+    }
+    hi.appendChild(phLayer);
   }
 
   // 1) 단어 위치 (화면 확대·PDF 미리보기 축소를 되돌린 실제 CSS 픽셀). 뜻이 있으면 뜻 아래까지
@@ -74,17 +135,74 @@ export function drawLinks(hi, links = [], opt = {}) {
     const k = box.width / W || 1;
     const X = (v) => (v - box.left) / k, Y = (v) => (v - box.top) / k;
     const words = new Map();
+    let gl0 = null; // 단어 뜻 자리: 단어 상자 바닥에서 얼마나 떨어져 있고 높이가 얼마인지
     for (const w of hi.querySelectorAll('.w[data-i] > .wt')) {
       const r = w.getBoundingClientRect();
       const gl = w.querySelector(':scope > .gl')?.getBoundingClientRect();
-      words.set(Number(w.parentElement.dataset.i), { l: X(r.left), r: X(r.right), t: Y(r.top), b: Y(Math.max(r.bottom, gl ? gl.bottom : 0)) });
+      const t = Y(r.top);
+      const b = gl ? Y(gl.bottom) : inkBottom(w, t, r.height / k);
+      if (gl && !gl0) gl0 = { off: (gl.top - r.bottom) / k, h: gl.height / k };
+      words.set(Number(w.parentElement.dataset.i), {
+        l: X(r.left), r: X(r.right), t, b, boxB: Y(r.bottom), gl: gl ? { l: X(gl.left), r: X(gl.right) } : null,
+      });
     }
     const tops = [...new Set([...words.values()].map((b) => Math.round(b.t)))].sort((x, y) => x - y);
     const lines = [];
     for (const t of tops) if (!lines.length || t - lines[lines.length - 1] > 6) lines.push(t);
     const lineOf = (t) => lines.findIndex((L, i) => t >= L - 6 && (i === lines.length - 1 || t < lines[i + 1] - 6));
     for (const b of words.values()) b.line = lineOf(b.t);
-    return { W, words };
+    const phW = new Map();
+    if (phLayer) for (const s of phLayer.querySelectorAll('.phg')) phW.set(Number(s.dataset.id), s.getBoundingClientRect().width / k);
+    return { W, words, lines: lines.length, gl: gl0 || probeGloss(hi, k), phW };
+  };
+
+  /** 구 뜻 자리 정하기. 구 안 단어들의 아래 끝(b)을 구 뜻 바닥으로 내려서 화살표가 구 뜻을 피해 나가게 함 */
+  const placePhrases = (m) => {
+    const PH_ROW = m.gl.h + 8; // 2층부터 한 층 높이 (괄호 + 글자)
+    const lineY = new Map();   // 줄 → 단어 상자 바닥
+    for (const w of m.words.values()) lineY.set(w.line, Math.max(lineY.get(w.line) ?? -Infinity, w.boxB));
+    const its = [];
+    for (const p of phrases) {
+      const segs = [];
+      for (let i = p.a; i <= p.b; i++) {
+        const w = m.words.get(i);
+        if (!w) continue;
+        let s = segs[segs.length - 1];
+        if (!s || s.line !== w.line) segs.push((s = { line: w.line, l: w.l, r: w.r, idxs: [], gl: false }));
+        s.l = Math.min(s.l, w.l); s.r = Math.max(s.r, w.r); s.idxs.push(i);
+        if (w.gl) s.gl = true;
+      }
+      if (!segs.length) continue;
+      const s0 = segs[0], cx = (s0.l + s0.r) / 2, tw = Math.max(14, m.phW.get(p.id) || 0);
+      const ext = segs.map((s, j) => (j ? { line: s.line, lo: s.l, hi: s.r } : { line: s.line, lo: Math.min(s.l, cx - tw / 2), hi: Math.max(s.r, cx + tw / 2) }));
+      let min = segs.some((s) => s.gl) ? 2 : 1;
+      // 1층이어도 옆 단어 뜻과 부딪히면 2층으로
+      if (min === 1) for (const [i, w] of m.words)
+        if (w.gl && (i < p.a || i > p.b) && w.line === s0.line && w.gl.l < ext[0].hi + 4 && ext[0].lo - 4 < w.gl.r) { min = 2; break; }
+      its.push({ p, segs, ext, min, cx, span: p.b - p.a });
+    }
+    its.sort((u, v) => u.span - v.span || u.p.a - v.p.a);
+    const placed = [];
+    for (const it of its) {
+      const clash = (row) => placed.some((q) => q.row === row && q.ext.some((e) => it.ext.some((f) => e.line === f.line && e.lo < f.hi + 6 && f.lo < e.hi + 6)));
+      let row = it.min;
+      while (clash(row)) row++;
+      it.row = row;
+      placed.push(it);
+    }
+    const geo = (line, row) => {
+      const y0 = lineY.get(line);
+      if (row === 1) return { br: y0 - 1, text: y0 + m.gl.off, bottom: y0 + m.gl.off + m.gl.h };
+      const top = y0 + m.gl.off + m.gl.h + 3 + (row - 2) * PH_ROW;
+      return { br: top + 2, text: top + 5, bottom: top + PH_ROW };
+    };
+    const below = new Map(); // 줄 → 그 줄 아래에 더 필요한 높이
+    for (const it of placed) for (const s of it.segs) {
+      if (it.row >= 2) below.set(s.line, Math.max(below.get(s.line) || 0, (it.row - 1) * PH_ROW + 10));
+      const g = geo(s.line, it.row);
+      for (const i of s.idxs) { const w = m.words.get(i); w.b = Math.max(w.b, g.bottom); }
+    }
+    return { placed, below, geo };
   };
 
   /** 끝점: side = 'top'(단어 위) | 'bottom'(뜻 아래) */
@@ -100,6 +218,7 @@ export function drawLinks(hi, links = [], opt = {}) {
 
   // 2) 끝점 정리 · 층 나누기 · 줄마다 필요한 공간
   const build = (m) => {
+    const ph = placePhrases(m);
     const items = [];
     for (const l of list) {
       const la = m.words.get(l.a[0])?.line, lb = m.words.get(l.b[0])?.line;
@@ -152,19 +271,45 @@ export function drawLinks(hi, links = [], opt = {}) {
       else if (it.kind === 'down') want(it.B.line, CHANNEL + pad);     // 도착 줄 바로 위 줄 사이
       else want(it.B.line + 1, CHANNEL + pad);                         // 도착 줄 바로 아래 줄 사이
     }
-    return { items, need };
+    // 구 뜻 2층 이상이 있으면 그 아래 줄 위 공간에 그만큼 더함
+    for (const [line, h] of ph.below) if (line + 1 < m.lines) need.set(line + 1, (need.get(line + 1) || 0) + h);
+    return { items, need, ph };
   };
 
   let m = measure();
-  let { items, need } = build(m);
+  let { items, need, ph } = build(m);
 
   // 3) 필요한 줄 사이만 넓히기 → 넓어지면 세로 위치만 다시 잼 (가로·줄바꿈은 그대로)
-  if (!opt.fixLk && setLineSpace(hi, need, m, opt.base ?? 13)) {
-    m = measure();
-    ({ items } = build(m));
+  if (!opt.fixLk) {
+    const lastBelow = ph.below.get(m.lines - 1) || 0; // 마지막 줄 아래는 문단 아래 여백으로
+    hi.style.paddingBottom = lastBelow ? `${lastBelow}px` : '';
+    if (setLineSpace(hi, need, m, opt.base ?? 13)) {
+      m = measure();
+      ({ items, ph } = build(m));
+    }
   }
 
-  // 4) 그리기
+  // 4) 구 뜻 그리기
+  if (phLayer) {
+    const brs = phLayer.querySelector('svg');
+    const ul = (opt.marks || []).filter((k) => k.kind === 'ul');
+    const underlined = (idxs) => idxs.every((i) => ul.some((k) => k.a <= i && i <= k.b));
+    for (const it of ph.placed) {
+      const on = opt.phSel === it.p.id ? ' on' : '';
+      it.segs.forEach((s, j) => {
+        if (it.row === 1 && underlined(s.idxs)) return; // 밑줄이 묶음 표시를 대신함
+        const y = ph.geo(s.line, it.row).br, l = s.l + 1, r = s.r - 1;
+        const t1 = j === 0 ? -3 : 0, t2 = j === it.segs.length - 1 ? -3 : 0; // 줄이 바뀐 쪽 끝은 열어 둠
+        el('path', { class: `ph-br${on}`, d: `M${l} ${y + t1}L${l} ${y}L${r} ${y}L${r} ${y + t2}` }, brs);
+      });
+      const lab = phLayer.querySelector(`.phg[data-id="${it.p.id}"]`);
+      if (lab) Object.assign(lab.style, { left: `${it.cx}px`, top: `${ph.geo(it.segs[0].line, it.row).text}px`, visibility: 'visible' });
+      if (it.row >= 2) for (let i = it.p.a; i <= it.p.b; i++) hi.querySelector(`.w[data-i="${i}"]`)?.classList.add('in-ph');
+    }
+  }
+  if (!list.length) return;
+
+  // 5) 화살표 그리기
   const svg = el('svg', { class: 'lk-layer', width: m.W, height: 1, 'aria-hidden': 'true' });
   hi.appendChild(svg);
   const labels = [];
@@ -199,12 +344,11 @@ export function drawLinks(hi, links = [], opt = {}) {
       const t = e.side === 'top' ? 3 : -3; // 괄호 끝은 단어 쪽으로
       el('path', { class: 'lk-br', d: `M${e.xl + 1} ${e.y + t}L${e.xl + 1} ${e.y}L${e.xr - 1} ${e.y}L${e.xr - 1} ${e.y + t}` }, g);
     }
-    // 화살촉은 끝부분 실제 곡선 방향 / 출발 쪽은 작은 점
+    // 화살촉은 끝부분 실제 곡선 방향
     const headAtB = () => el('path', { class: 'lk-head', d: headPath(p3, backPoint(P, true)) }, g);
     const headAtA = () => el('path', { class: 'lk-head', d: headPath(p0, backPoint(P, false)) }, g);
-    const dotAt = (pt) => el('circle', { class: 'lk-dot', cx: pt[0], cy: pt[1], r: 2.1 }, g);
-    if (l.dir === 'fwd') { headAtB(); dotAt(p0); }
-    else if (l.dir === 'back') { headAtA(); dotAt(p3); }
+    if (l.dir === 'fwd') headAtB();
+    else if (l.dir === 'back') headAtA();
     else if (l.dir === 'both') { headAtA(); headAtB(); }
 
     if (l.label) {

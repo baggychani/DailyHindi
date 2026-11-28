@@ -60,7 +60,8 @@ const byId = new Map(d.sentences.map((s) => [String(s.id), s]));
 const drawAll = (root) => {
   for (const hi of root.querySelectorAll('.hi[data-sid]')) {
     const s = byId.get(hi.dataset.sid);
-    if (o.links) drawLinks(hi, s?.links || [], { base: 14 });
+    // 구 뜻은 단어 뜻(ann)을 켰을 때만. 화살표와 줄 간격을 함께 정하므로 같은 함수로
+    drawLinks(hi, o.links ? s?.links || [] : [], { base: 14, phrases: o.ann ? s?.phrases || [] : [], marks: o.marks ? s?.marks || [] : [] });
     if (o.marks) drawMarks(hi, s?.marks || []);
   }
 };

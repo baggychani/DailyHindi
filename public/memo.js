@@ -405,7 +405,7 @@ export function initMemo({ root: r, scroller, onDragStart, onLinkPreview, onLink
     const w = e.target.closest('.sent .hi .w');
     const chip = e.target.closest('.note .mchip');
     // 힌디어 문장의 빈 곳(단어·화살표 밖)에서 시작 → 영역 선택
-    const hiEl = !w && !e.target.closest('.lk') ? e.target.closest('.sent .hi') : null;
+    const hiEl = !w && !e.target.closest('.lk, .phg') ? e.target.closest('.sent .hi') : null;
     if (hiEl) { startMarquee(e, hiEl); return; }
     if (!w && !chip) return;
 

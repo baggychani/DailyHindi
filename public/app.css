@@ -215,15 +215,13 @@ h1.title { font-size: 40px; font-weight: 700; letter-spacing: -0.025em; line-hei
 .lk-line { fill: none; stroke: var(--lk-c); stroke-width: 1.5; stroke-linecap: round; transition: stroke 0.12s; }
 .lk-br { fill: none; stroke: var(--lk-c); stroke-width: 1.2; stroke-linecap: round; }
 .lk-head { fill: none; stroke: var(--lk-c); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; transition: stroke 0.12s; }
-.lk-dot { fill: var(--lk-c); transition: fill 0.12s; }
 .lk-lbg { fill: var(--bg); }
 .lk-lt { font: 500 11.5px var(--ui); fill: var(--muted); letter-spacing: -0.01em; }
 .lk:hover .lk-line, .lk.on .lk-line, .lk:hover .lk-br, .lk.on .lk-br, .lk:hover .lk-head, .lk.on .lk-head { stroke: var(--text); }
-.lk:hover .lk-dot, .lk.on .lk-dot, .lk:hover .lk-lt, .lk.on .lk-lt { fill: var(--text); }
+.lk:hover .lk-lt, .lk.on .lk-lt { fill: var(--text); }
 .lk.on .lk-line { stroke-width: 1.9; }
 .lk.pv .lk-line { stroke: var(--text); stroke-dasharray: 4 3; }
 .lk.pv .lk-head { stroke: var(--text); }
-.lk.pv .lk-dot { fill: var(--text); }
 .lk.new .lk-line { stroke-dasharray: 1; stroke-dashoffset: 1; animation: lkDraw 0.35s ease-out forwards; }
 .lk.new .lk-head { animation: lkHead 0.45s ease-out; }
 @keyframes lkDraw { to { stroke-dashoffset: 0; } }
@@ -247,6 +245,20 @@ h1.title { font-size: 40px; font-weight: 700; letter-spacing: -0.025em; line-hei
 .mk-st { fill: none; stroke: var(--text); stroke-width: 1.7; stroke-linecap: round; opacity: 0.75; }
 .w.mk-struck .wt { color: var(--muted); }
 
+/* 구 뜻 (links.js가 그림): 단어 뜻 자리 또는 그 아래 층. └─┘ 괄호로 묶음 */
+.ph-layer { position: absolute; left: 0; top: 0; width: 0; height: 0; overflow: visible; }
+.ph-br-layer { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.ph-br { fill: none; stroke: var(--faint); stroke-width: 1.2; stroke-linecap: round; stroke-linejoin: round; }
+.ph-br.on { stroke: var(--text); }
+.phg {
+  position: absolute; left: 0; top: 0; transform: translateX(-50%); visibility: hidden;
+  font: 600 11.5px/1 var(--ui); color: var(--text); white-space: nowrap; letter-spacing: -0.01em;
+  cursor: pointer; border-radius: 3px; padding: 0 2px;
+}
+.phg:hover, .phg.on { background: var(--hover); }
+.phg .nd { margin-left: 3px; }
+.w.in-ph .gl { opacity: 0.45; }
+
 /* 펜 도구 막대: 단어를 선택하면 그 위에 */
 .penbar {
   position: fixed; z-index: 65; display: flex; align-items: center; gap: 1px; padding: 4px;
@@ -262,6 +274,10 @@ h1.title { font-size: 40px; font-weight: 700; letter-spacing: -0.025em; line-hei
 .penbar button.on .sw { box-shadow: 0 0 0 2px var(--card), 0 0 0 3.5px var(--text); }
 .sw-y { background: #ffd84a; } .sw-g { background: #8fd99c; } .sw-p { background: #f9a3c2; } .sw-o { background: #ffb870; }
 .pb-sep { width: 1px; height: 18px; margin: 0 4px; background: var(--line); }
+.penbar button.pb-txt { width: auto; padding: 0 8px; font: 500 12.5px var(--ui); white-space: nowrap; }
+.penbar button:disabled { opacity: 0.35; pointer-events: none; }
+.pop-k { font: 500 11px var(--ui); color: var(--muted); background: var(--chip-bg); border-radius: 4px; padding: 2px 6px; margin-left: 8px; vertical-align: middle; }
+.vph { font: 500 10.5px var(--ui); color: var(--muted); border: 1px solid var(--chip-bd); border-radius: 4px; padding: 0 4px; margin-right: 4px; vertical-align: middle; }
 
 .lkmenu {
   position: fixed; z-index: 70; display: flex; align-items: center; gap: 6px; padding: 5px;

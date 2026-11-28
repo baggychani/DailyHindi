@@ -94,6 +94,23 @@ function openDb() {
     CREATE INDEX IF NOT EXISTS idx_marks_sent ON marks(sentence_id);
   `);
 
+  // 구(여러 단어 묶음)의 뜻: 단어 idx a..b 연속 구간. 단어장에도 "구"로 모임
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS phrases (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      sentence_id INTEGER NOT NULL REFERENCES sentences(id) ON DELETE CASCADE,
+      a           INTEGER NOT NULL,
+      b           INTEGER NOT NULL,
+      surface     TEXT NOT NULL,
+      gloss       TEXT NOT NULL DEFAULT '',
+      note        TEXT NOT NULL DEFAULT '',
+      updated_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+      UNIQUE (sentence_id, a, b)
+    );
+    CREATE INDEX IF NOT EXISTS idx_phrases_sent ON phrases(sentence_id);
+    CREATE INDEX IF NOT EXISTS idx_phrases_surface ON phrases(surface);
+  `);
+
   Q = {
     pronAll: db.prepare(`SELECT surface, rom FROM pron`),
     pronSet: db.prepare(`INSERT INTO pron (surface, rom) VALUES (?, ?) ON CONFLICT (surface) DO UPDATE SET rom = excluded.rom`),
@@ -131,6 +148,15 @@ function openDb() {
     marksDelAll: db.prepare(`DELETE FROM marks WHERE sentence_id = ?`),
     markAdd: db.prepare(`INSERT INTO marks (sentence_id, kind, color, a, b) VALUES (?, ?, ?, ?, ?)`),
     markDel: db.prepare(`DELETE FROM marks WHERE id = ?`),
+    phrases: db.prepare(`SELECT id, a, b, surface, gloss, note FROM phrases WHERE sentence_id = ? ORDER BY a, b`),
+    phraseGet: db.prepare(`SELECT * FROM phrases WHERE id = ?`),
+    phraseFind: db.prepare(`SELECT id FROM phrases WHERE sentence_id = ? AND a = ? AND b = ?`),
+    phraseAdd: db.prepare(`INSERT INTO phrases (sentence_id, a, b, surface) VALUES (?, ?, ?, ?)`),
+    phraseDel: db.prepare(`DELETE FROM phrases WHERE id = ?`),
+    phraseLookup: db.prepare(`
+      SELECT p.gloss, p.note, s.date FROM phrases p JOIN sentences s ON s.id = p.sentence_id
+      WHERE p.surface = ? AND p.id <> ? AND (p.gloss <> '' OR p.note <> '')
+      ORDER BY s.date DESC, p.updated_at DESC LIMIT 6`),
     total: db.prepare(`SELECT COUNT(*) AS c FROM sentences`),
     totalWords: db.prepare(`SELECT COUNT(DISTINCT CASE WHEN lemma <> '' THEN lemma ELSE surface END) AS c FROM words`),
   };
@@ -148,9 +174,14 @@ function renumber(date) {
 const idxList = (s) => String(s).split(',').filter(Boolean).map(Number);
 const marksOf = (sid) => Q.marks.all(sid).map((m) => ({ id: m.id, kind: m.kind, color: m.color, a: m.a, b: m.b }));
 const linksOf = (sid) => Q.links.all(sid).map((l) => ({ id: l.id, a: idxList(l.a), b: idxList(l.b), dir: l.dir, label: l.label }));
+const phrasesOf = (sid) => Q.phrases.all(sid).map((p) => ({ ...p }));
+/** 문장 하나에 딸린 것 전부 (단어 표시 · 화살표 · 펜 · 구) */
+const extrasOf = (sid) => ({ words: Q.words.all(sid).map((w) => ({ ...w })), links: linksOf(sid), marks: marksOf(sid), phrases: phrasesOf(sid) });
+/** 구간 a..b의 글자 (공백으로 이음) */
+const spanText = (hi, a, b) => wordsOf(hi).filter((t) => t.idx >= a && t.idx <= b).map((t) => t.text).join(' ');
 
 function getDay(date) {
-  const sentences = Q.sents.all(date).map((s) => ({ ...s, words: Q.words.all(s.id).map((w) => ({ ...w })), links: linksOf(s.id), marks: marksOf(s.id) }));
+  const sentences = Q.sents.all(date).map((s) => ({ ...s, ...extrasOf(s.id) }));
   return {
     date,
     pron: pronMap(),
@@ -160,68 +191,74 @@ function getDay(date) {
   };
 }
 
-/** 힌디어 문장이 수정되면 단어 표시를 새 위치로 옮긴다 (같은 단어 중 가장 가까운 위치) */
-function remapWords(id, newHi) {
-  const toks = wordsOf(newHi);
-  const anns = db.prepare(`SELECT id, idx, surface FROM words WHERE sentence_id = ?`).all(id);
-  const used = new Set();
-  const moves = [];
-  for (const a of anns) {
+// ── 문장 수정 시 표시 옮기기
+// 고친 문장에서 옛 단어가 어디로 갔는지 한 번만 계산하고(wordMap), 단어 표시·화살표·펜·구·메모 칩이 모두 같은 결과를 씀
+
+/**
+ * 옛 단어 idx → 새 단어 idx.
+ * 1) 두 문장의 단어 순서를 최대한 살리는 짝(최장 공통 부분열)을 먼저 맞추고
+ * 2) 남은 단어(앞뒤로 옮겨진 단어)는 아직 안 쓴 같은 단어 중 가장 가까운 곳으로.
+ * 없어진 단어는 map에 없음
+ */
+function wordMap(oldHi, newHi) {
+  const A = wordsOf(oldHi).map((t) => t.text);
+  const B = newHi == null ? [] : wordsOf(newHi).map((t) => t.text);
+  const n = A.length, m = B.length;
+  const L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--)
+    for (let j = m - 1; j >= 0; j--) L[i][j] = A[i] === B[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const map = new Map(), used = new Set();
+  for (let i = 0, j = 0; i < n && j < m;) {
+    if (A[i] === B[j]) { map.set(i, j); used.add(j); i++; j++; }
+    else if (L[i + 1][j] >= L[i][j + 1]) i++;
+    else j++;
+  }
+  for (let i = 0; i < n; i++) {
+    if (map.has(i)) continue;
     let best = -1, bd = Infinity;
-    for (const t of toks) {
-      if (t.text !== a.surface || used.has(t.idx)) continue;
-      const d = Math.abs(t.idx - a.idx);
-      if (d < bd) { bd = d; best = t.idx; }
-    }
-    if (best < 0) db.prepare(`DELETE FROM words WHERE id = ?`).run(a.id);
-    else { used.add(best); moves.push([a.id, best]); }
+    for (let j = 0; j < m; j++) if (B[j] === A[i] && !used.has(j) && Math.abs(j - i) < bd) { bd = Math.abs(j - i); best = j; }
+    if (best >= 0) { map.set(i, best); used.add(best); }
+  }
+  return map;
+}
+
+/** idx 목록을 새 위치로. 하나라도 없어졌으면 null */
+const mapList = (map, list) => {
+  const out = list.map((i) => map.get(i));
+  return out.some((v) => v == null) ? null : [...new Set(out)].sort((x, y) => x - y);
+};
+
+/** 단어 표시(성별·뜻·메모): 단어가 없어지면 그 표시도 지움 */
+function remapWords(sid, map) {
+  const moves = [];
+  for (const a of db.prepare(`SELECT id, idx FROM words WHERE sentence_id = ?`).all(sid)) {
+    const to = map.get(a.idx);
+    if (to == null) db.prepare(`DELETE FROM words WHERE id = ?`).run(a.id);
+    else moves.push([a.id, to]);
   }
   const up = db.prepare(`UPDATE words SET idx = ? WHERE id = ?`);
   for (const [wid] of moves) up.run(-wid, wid); // UNIQUE 충돌 방지용 임시값
   for (const [wid, idx] of moves) up.run(idx, wid);
 }
 
-/** 힌디어 문장이 수정되면 화살표 양 끝을 같은 단어의 가장 가까운 위치로 옮긴다. 단어가 사라지면 화살표 삭제 */
-function remapLinks(sid, oldHi, newHi) {
-  const oldW = wordsOf(oldHi), toks = wordsOf(newHi);
-  const map = (list) => {
-    const used = new Set(), out = [];
-    for (const i of list) {
-      const surf = oldW[i]?.text;
-      let best = -1, bd = Infinity;
-      for (const t of toks) if (t.text === surf && !used.has(t.idx) && Math.abs(t.idx - i) < bd) { bd = Math.abs(t.idx - i); best = t.idx; }
-      if (best < 0) return null;
-      used.add(best);
-      out.push(best);
-    }
-    return out.sort((x, y) => x - y);
-  };
+/** 화살표: 양 끝 단어가 하나라도 없어지거나 양 끝이 겹치게 되면 지움 */
+function remapLinks(sid, map) {
   const up = db.prepare(`UPDATE links SET a = ?, b = ? WHERE id = ?`);
   for (const l of Q.links.all(sid)) {
-    const a = map(idxList(l.a)), b = map(idxList(l.b));
+    const a = mapList(map, idxList(l.a)), b = mapList(map, idxList(l.b));
     if (!a || !b || a.some((i) => b.includes(i))) Q.linkDel.run(l.id);
     else up.run(a.join(','), b.join(','), l.id);
   }
 }
 
-/** 문장이 수정/삭제되면 그 문장을 가리키는 메모 칩을 새 위치로 옮기거나(없으면) 일반 글자로 바꾼다 */
-function fixChips(sid, oldHi, newHi) {
-  const oldW = wordsOf(oldHi);
-  const toks = newHi == null ? [] : wordsOf(newHi);
+/** 이 문장을 가리키는 메모 칩(다른 문장 메모 포함): 새 위치로, 단어가 없어졌으면 일반 글자로 */
+function fixChips(sid, map) {
   const up = db.prepare(`UPDATE sentences SET note = ? WHERE id = ?`);
   for (const r of db.prepare(`SELECT id, note FROM sentences WHERE note LIKE ?`).all(`%|${sid}:%`)) {
     const next = r.note.replace(CHIP_RE, (m, w, s, list) => {
       if (Number(s) !== sid) return m;
-      const used = new Set(), out = [];
-      for (const i of list.split(',').map(Number)) {
-        const surf = oldW[i]?.text;
-        let best = -1, bd = Infinity;
-        for (const t of toks) if (t.text === surf && !used.has(t.idx) && Math.abs(t.idx - i) < bd) { bd = Math.abs(t.idx - i); best = t.idx; }
-        if (best < 0) return w; // 단어가 없어졌으면 일반 글자로
-        used.add(best);
-        out.push(best);
-      }
-      return chipMarkup(w, sid, out.sort((a, b) => a - b).join(','));
+      const out = mapList(map, list.split(',').map(Number));
+      return out ? chipMarkup(w, sid, out.join(',')) : w;
     });
     if (next !== r.note) up.run(next, r.id);
   }
@@ -380,11 +417,65 @@ route('PATCH', '/api/sentences/:id', ({ id }, body) => {
     for (const k of ['ko', 'hi', 'note']) if (typeof body[k] === 'string') next[k] = body[k];
     db.prepare(`UPDATE sentences SET ko = ?, hi = ?, note = ?, updated_at = datetime('now','localtime') WHERE id = ?`)
       .run(next.ko, next.hi, next.note, id);
-    if (next.hi !== s.hi) { remapWords(Number(id), next.hi); remapLinks(Number(id), s.hi, next.hi); remapMarks(Number(id), s.hi, next.hi); fixChips(Number(id), s.hi, next.hi); }
+    if (next.hi !== s.hi) {
+      const sid = Number(id), map = wordMap(s.hi, next.hi);
+      remapWords(sid, map); remapLinks(sid, map); remapMarks(sid, map); remapPhrases(sid, map); fixChips(sid, map);
+    }
   });
   const fresh = Q.get.get(id);
-  return { ...fresh, words: Q.words.all(id).map((w) => ({ ...w })), links: linksOf(Number(id)), marks: marksOf(Number(id)) };
+  return { ...fresh, ...extrasOf(Number(id)) };
 });
+
+// ── 구 뜻
+/** 힌디어 문장이 수정되면 구도 같은 단어를 따라감. 구 안의 단어가 모두 그대로 이어질 때만 유지 */
+function remapPhrases(sid, map) {
+  const all = Q.phrases.all(sid);
+  const up = db.prepare(`UPDATE phrases SET a = ?, b = ? WHERE id = ?`);
+  const keep = [];
+  for (const p of all) {
+    const a = map.get(p.a);
+    let ok = a != null;
+    for (let i = p.a; ok && i <= p.b; i++) ok = map.get(i) === a + (i - p.a);
+    if (ok) keep.push([p.id, a, a + (p.b - p.a)]);
+    else Q.phraseDel.run(p.id);
+  }
+  for (const [pid] of keep) up.run(-pid, -pid, pid); // UNIQUE 충돌 방지용 임시값
+  for (const [pid, a, b] of keep) up.run(a, b, pid);
+}
+
+// 같은 구간이 이미 있으면 그것을 돌려줌
+route('POST', '/api/sentences/:id/phrases', ({ id }, body) => {
+  const s = Q.get.get(id);
+  if (!s) throw httpErr(404, 'not found');
+  const n = wordsOf(s.hi).length;
+  const a = Number(body.a), b = Number(body.b);
+  if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b >= n || b <= a) throw httpErr(400, '이어진 단어를 두 개 이상 선택하세요.');
+  const dup = Q.phraseFind.get(id, a, b);
+  const pid = dup ? dup.id : Number(Q.phraseAdd.run(id, a, b, spanText(s.hi, a, b)).lastInsertRowid);
+  return { id: pid, phrases: phrasesOf(Number(id)) };
+});
+
+// 뜻·메모가 둘 다 비면 구도 지움
+route('PATCH', '/api/phrases/:id', ({ id }, body) => {
+  const p = Q.phraseGet.get(id);
+  if (!p) throw httpErr(404, 'not found');
+  const gloss = typeof body.gloss === 'string' ? body.gloss.replace(/\s+/g, ' ').trim().slice(0, 80) : p.gloss;
+  const note = typeof body.note === 'string' ? body.note.trim() : p.note;
+  if (!gloss && !note && body.keep !== true) Q.phraseDel.run(id);
+  else db.prepare(`UPDATE phrases SET gloss = ?, note = ?, updated_at = datetime('now','localtime') WHERE id = ?`).run(gloss, note, id);
+  return { sid: p.sentence_id, phrases: phrasesOf(p.sentence_id) };
+});
+
+route('DELETE', '/api/phrases/:id', ({ id }) => {
+  const p = Q.phraseGet.get(id);
+  if (!p) throw httpErr(404, 'not found');
+  Q.phraseDel.run(id);
+  return { sid: p.sentence_id, phrases: phrasesOf(p.sentence_id) };
+});
+
+route('GET', '/api/phrase-lookup', (_, __, url) => ({
+  items: Q.phraseLookup.all(url.searchParams.get('s') || '', Number(url.searchParams.get('id') || 0)).map((r) => ({ ...r })),
+}));
 
 // ── 펜 표시
 const HL_COLORS = new Set(['y', 'g', 'p', 'o']);
@@ -423,13 +514,7 @@ function setCircles(sid, idxs, on) {
   }
 }
 /** 힌디어 문장이 수정되면 펜 표시도 같은 단어를 따라감 (동그라미는 구간이 그대로 이어질 때만 유지) */
-function remapMarks(sid, oldHi, newHi) {
-  const oldW = wordsOf(oldHi), toks = wordsOf(newHi), used = new Set(), map = new Map();
-  for (const w of oldW) {
-    let best = -1, bd = Infinity;
-    for (const t of toks) if (t.text === w.text && !used.has(t.idx) && Math.abs(t.idx - w.idx) < bd) { bd = Math.abs(t.idx - w.idx); best = t.idx; }
-    if (best >= 0) { used.add(best); map.set(w.idx, best); }
-  }
+function remapMarks(sid, map) {
   const all = Q.marks.all(sid);
   Q.marksDelAll.run(sid);
   for (const kind of ['hl', 'ul', 'strike']) {
@@ -493,7 +578,7 @@ route('DELETE', '/api/links/:id', ({ id }) => {
 route('DELETE', '/api/sentences/:id', ({ id }) => {
   const s = Q.get.get(id);
   if (!s) throw httpErr(404, 'not found');
-  tx(() => { Q.del.run(id); fixChips(Number(id), s.hi, null); renumber(s.date); });
+  tx(() => { Q.del.run(id); fixChips(Number(id), new Map()); renumber(s.date); });
   return getDay(s.date);
 });
 
@@ -542,16 +627,43 @@ route('GET', '/api/vocab', () => {
     g.occ.push({ sid: r.sid, idx: r.idx });
     sids.add(r.sid);
   }
-  // 표시 여부와 상관없이 전체 문장에서 몇 번 나왔는지
+  // 표시 여부와 상관없이 전체 문장에서 몇 번 나왔는지 (구 등장 횟수도 이 단어열로 셈)
   const freq = new Map();
-  for (const s of db.prepare(`SELECT hi FROM sentences`).all())
-    for (const t of wordsOf(s.hi)) freq.set(t.text, (freq.get(t.text) || 0) + 1);
+  const joined = [];
+  for (const s of db.prepare(`SELECT hi FROM sentences`).all()) {
+    const ws = wordsOf(s.hi).map((t) => t.text);
+    for (const w of ws) freq.set(w, (freq.get(w) || 0) + 1);
+    joined.push(` ${ws.join(' ')} `);
+  }
+  const items = [...groups.values()].map((g) => ({ ...g, seen: g.forms.reduce((a, f) => a + (freq.get(f) || 0), 0) }));
+
+  // 구: 같은 글자끼리 묶음. 등장 = 전체 문장에서 그 단어들이 그대로 이어 나온 횟수
+  const pgroups = new Map();
+  for (const r of db.prepare(`
+    SELECT p.sentence_id AS sid, p.a, p.b, p.surface, p.gloss, p.note, p.updated_at, s.date
+    FROM phrases p JOIN sentences s ON s.id = p.sentence_id
+    WHERE p.gloss <> '' OR p.note <> ''
+    ORDER BY s.date, s.pos, p.a`).all()) {
+    let g = pgroups.get(r.surface);
+    if (!g) pgroups.set(r.surface, (g = { key: r.surface, phrase: true, forms: [r.surface], genders: [], glosses: [], notes: [], occ: [], first: r.date, last: r.date, updated: r.updated_at }));
+    if (r.gloss && !g.glosses.includes(r.gloss)) g.glosses.push(r.gloss);
+    if (r.note && !g.notes.includes(r.note)) g.notes.push(r.note);
+    g.last = r.date;
+    if (r.updated_at > g.updated) g.updated = r.updated_at;
+    g.occ.push({ sid: r.sid, idx: r.a, b: r.b });
+    sids.add(r.sid);
+  }
+  for (const g of pgroups.values()) {
+    const k = ` ${g.key} `;
+    g.seen = joined.reduce((n, j) => { let c = 0, i = j.indexOf(k); while (i >= 0) { c++; i = j.indexOf(k, i + 1); } return n + c; }, 0);
+    items.push(g);
+  }
+
   const sentences = {};
   for (const sid of sids) {
     const s = Q.get.get(sid);
     sentences[sid] = { id: s.id, date: s.date, pos: s.pos, hi: s.hi, ko: s.ko, words: Q.words.all(sid).map((w) => ({ ...w })) };
   }
-  const items = [...groups.values()].map((g) => ({ ...g, seen: g.forms.reduce((a, f) => a + (freq.get(f) || 0), 0) }));
   return { items, sentences };
 });
 
@@ -575,7 +687,8 @@ route('GET', '/api/search', (_, __, url) => {
     SELECT id, date, pos, ko, hi, note FROM sentences
     WHERE hi LIKE ? OR ko LIKE ? OR note LIKE ?
        OR id IN (SELECT sentence_id FROM words WHERE gloss LIKE ? OR note LIKE ? OR lemma LIKE ?)
-    ORDER BY date DESC, pos LIMIT 300`).all(like, like, like, like, like, like);
+       OR id IN (SELECT sentence_id FROM phrases WHERE gloss LIKE ? OR note LIKE ?)
+    ORDER BY date DESC, pos LIMIT 300`).all(like, like, like, like, like, like, like, like);
   return { items: rows.map((s) => ({ ...s, words: Q.words.all(s.id).map((w) => ({ ...w })) })) };
 });
 
@@ -590,7 +703,7 @@ route('POST', '/api/open-folder', () => { openPath(PDF_DIR); return { ok: true }
 
 route('GET', '/api/export', () => {
   const all = db.prepare(`SELECT * FROM sentences ORDER BY date, pos`).all()
-    .map((s) => ({ ...s, words: Q.words.all(s.id).map((w) => ({ ...w })), links: linksOf(s.id), marks: marksOf(s.id) }));
+    .map((s) => ({ ...s, ...extrasOf(s.id) }));
   return { exported_at: new Date().toISOString(), sentences: all };
 });
 
@@ -712,7 +825,10 @@ const server = http.createServer(async (req, res) => {
       }
       const buf = Buffer.concat(chunks);
       if (r.raw) body = buf; // 파일 업로드(불러오기)
-      else { const raw = buf.toString('utf8'); body = raw ? JSON.parse(raw) : {}; }
+      else {
+        const raw = buf.toString('utf8');
+        try { body = raw ? JSON.parse(raw) : {}; } catch { throw httpErr(400, 'bad json'); }
+      }
     }
     const params = url.pathname.match(r.re).groups || {};
     const result = await r.handler(params, body, url);

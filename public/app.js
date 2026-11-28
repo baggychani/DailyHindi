@@ -10,6 +10,7 @@ const main = $('#main');
 const pop = $('#pop');
 
 const state = { days: [], stats: null, day: null, route: {} };
+let phState = null; // 열려 있는 구 뜻 팝업 { sid, id, gloss, note }
 
 // ───────────────────────── api
 async function api(method, url, body) {
@@ -47,6 +48,7 @@ const debounce = (fn, ms) => {
   let t;
   const d = (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
   d.flush = (...a) => { clearTimeout(t); fn(...a); };
+  d.cancel = () => clearTimeout(t);
   return d;
 };
 
@@ -333,7 +335,10 @@ function drawSent(sid, extra = {}) {
   const s = findSent(sid);
   const hi = $(`.sent[data-id="${sid}"] .hi`, main);
   if (!s || !hi) return;
-  drawLinks(hi, s.links || [], { selected: lkSel?.sid === s.id ? lkSel.id : null, fresh: lkFresh, ...extra });
+  drawLinks(hi, s.links || [], {
+    selected: lkSel?.sid === s.id ? lkSel.id : null, fresh: lkFresh,
+    phrases: s.phrases || [], marks: s.marks || [], phSel: phState?.sid === s.id ? phState.id : null, ...extra,
+  });
   drawMarks(hi, s.marks || []); // 화살표가 줄 간격을 바꾼 뒤에 잼
   refreshSelBand(hi, s.id);     // 선택 띠는 펜 표시보다 아래 층이라 펜 표시 다음에
 }
@@ -468,13 +473,15 @@ penBar.innerHTML = `
   <button data-pen="circle" title="동그라미"><svg viewBox="0 0 20 20" width="18" height="18"><path d="M13.8 4.6C12.6 3.9 11.3 3.6 10 3.6 5.9 3.6 3 6.4 3 10s2.9 6.4 7 6.4 7-2.8 7-6.4c0-1.8-.7-3.2-2-4.4-.9-.8-2.3-1.4-3.6-1.6" fill="none" stroke="var(--pen)" stroke-width="1.6" stroke-linecap="round"/></svg></button>
   <button data-pen="strike" title="취소선"><svg viewBox="0 0 20 20" width="18" height="18"><path d="M13.5 6c-.6-1.3-1.9-2-3.6-2-2 0-3.4 1.1-3.4 2.6 0 3.3 7.2 2 7.2 5.8 0 1.6-1.5 2.9-3.7 2.9-1.9 0-3.3-.8-3.9-2.3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M3.5 10h13" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
   <span class="pb-sep"></span>
+  <button data-pen="phrase" class="pb-txt" title="구 뜻">구 뜻</button>
+  <span class="pb-sep"></span>
   <button data-pen="clear" title="표시 지우기"><svg viewBox="0 0 20 20" width="18" height="18"><path d="M8.2 15.5 3.9 11.2a1.4 1.4 0 0 1 0-2l5.5-5.5a1.4 1.4 0 0 1 2 0l4.3 4.3a1.4 1.4 0 0 1 0 2l-6 6M7 7l6.2 6.2M8.2 15.5H16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>`;
 document.body.appendChild(penBar);
 let penSel = null; // { sid, idxs }
 
 function showPenBar(selInfo) {
   penSel = selInfo;
-  if (!selInfo || popState || !lkMenu.hidden) { penBar.hidden = true; return; }
+  if (!selInfo || popState || phState || !lkMenu.hidden) { penBar.hidden = true; return; }
   syncPenBar();
   placePenBar();
 }
@@ -484,10 +491,22 @@ function syncPenBar() {
   const s = penSel && findSent(penSel.sid);
   if (!s) return;
   const marks = s.marks || [];
+  const span = phraseSpan(penSel.idxs);
   $$('button', penBar).forEach((b) => {
     const k = b.dataset.pen;
+    if (k === 'phrase') {
+      b.disabled = !span;
+      b.classList.toggle('on', !!span && (s.phrases || []).some((p) => p.a === span[0] && p.b === span[1]));
+      return;
+    }
     b.classList.toggle('on', k !== 'clear' && hasMark(marks, penSel.idxs, k, k === 'hl' ? b.dataset.c : undefined));
   });
+}
+/** 구가 될 수 있는 선택: 이어진 단어 두 개 이상 → [a, b] */
+function phraseSpan(idxs) {
+  const u = [...new Set(idxs)].sort((x, y) => x - y);
+  if (u.length < 2 || u[u.length - 1] - u[0] !== u.length - 1) return null;
+  return [u[0], u[u.length - 1]];
 }
 
 /** 선택한 단어들 위(첫 줄 기준) 가운데. 위에 자리가 없으면 아래 */
@@ -513,6 +532,14 @@ penBar.addEventListener('click', async (e) => {
   const s = findSent(penSel.sid);
   if (!s) return;
   const kind = b.dataset.pen, color = b.dataset.c;
+  if (kind === 'phrase') {
+    const span = phraseSpan(penSel.idxs);
+    if (!span) return;
+    const r = await api('POST', `/api/sentences/${s.id}/phrases`, { a: span[0], b: span[1] });
+    s.phrases = r.phrases;
+    openPhrase(s.id, r.id);
+    return;
+  }
   const on = kind === 'clear' ? false : !b.classList.contains('on');
   const r = await api('POST', `/api/sentences/${s.id}/marks`, { kind, color, idxs: penSel.idxs, on });
   s.marks = r.marks;
@@ -878,6 +905,117 @@ document.addEventListener('keydown', (e) => {
 window.addEventListener('resize', closePop);
 main.addEventListener('scroll', closePop);
 
+// ───────────────────────── 구 뜻 팝업
+// 만들기: 이어진 단어 두 개 이상 선택 → 도구 막대 "구 뜻" / 고치기: 구 뜻 글자 클릭
+// 뜻·메모를 다 비우고 닫으면 구도 지워짐
+const phEl = (sid, id) => $(`.sent[data-id="${sid}"] .hi .phg[data-id="${id}"]`, main);
+
+async function openPhrase(sid, id) {
+  closePop();
+  closeLinkMenu();
+  closePhrase();
+  hidePenBar();
+  const s = findSent(sid);
+  const p = s?.phrases?.find((x) => x.id === id);
+  if (!p) return;
+  phState = { sid, id, gloss: p.gloss || '', note: p.note || '', surface: p.surface };
+  drawSent(sid);
+  pop.innerHTML = `
+    <div class="pop-h"><span class="pop-w" lang="hi">${esc(p.surface)}</span><span class="pop-k">구</span></div>
+    <div class="lbl"><span>뜻</span></div>
+    <input class="in" id="phGloss" maxlength="80" value="${esc(phState.gloss)}" />
+    <div class="lbl"><span>메모</span></div>
+    <textarea class="in pop-note" id="phNote">${esc(phState.note)}</textarea>
+    <div class="sugg" id="phSugg"></div>
+    <div class="pop-f"><span>Esc 닫기 · Enter 저장</span><span class="sp"></span><button id="phDel">구 지우기</button></div>`;
+  pop.hidden = false;
+  placePhrasePop();
+  const gl = $('#phGloss'), note = $('#phNote');
+  gl.focus();
+  gl.addEventListener('input', () => { phState.gloss = gl.value; savePhraseSoon(); });
+  gl.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); closePhrase(); } });
+  const grow = () => { note.style.height = 'auto'; note.style.height = Math.min(note.scrollHeight + 2, 260) + 'px'; };
+  grow();
+  note.addEventListener('input', () => { phState.note = note.value; grow(); savePhraseSoon(); });
+  $('#phDel').addEventListener('click', async () => {
+    const st = phState;
+    savePhraseSoon.cancel();
+    phState = null;
+    pop.hidden = true;
+    const r = await api('DELETE', `/api/phrases/${st.id}`);
+    const t = findSent(r.sid);
+    if (t) { t.phrases = r.phrases; drawSent(t.id); }
+    if (penSel) showPenBar(penSel);
+  });
+
+  const { items } = await api('GET', `/api/phrase-lookup?s=${encodeURIComponent(p.surface)}&id=${id}`);
+  if (phState?.id !== id || !items.length) return;
+  const seen = new Set();
+  $('#phSugg').innerHTML =
+    `<div class="lbl" style="margin:0"><span>이전에 단 뜻</span></div>` +
+    items.map((it, i) => ({ it, i }))
+      .filter(({ it }) => it.gloss && !seen.has(it.gloss) && seen.add(it.gloss))
+      .map(({ it, i }) => `<button data-i="${i}">${esc(it.gloss)}<span class="when">${fmtDate(it.date, 'short')} · 적용</span></button>`)
+      .join('');
+  $$('#phSugg button').forEach((b) => b.addEventListener('click', () => {
+    phState.gloss = items[Number(b.dataset.i)].gloss;
+    gl.value = phState.gloss;
+    savePhraseSoon.flush();
+  }));
+  placePhrasePop();
+}
+
+function placePhrasePop() {
+  if (!phState) return;
+  const lab = phEl(phState.sid, phState.id);
+  const p = findSent(phState.sid)?.phrases?.find((x) => x.id === phState.id);
+  const w = p && $(`.sent[data-id="${phState.sid}"] .hi .w[data-i="${p.a}"]`, main);
+  if (lab || w) placePop(lab || w);
+}
+
+/** keep: 입력 중에는 비어도 지우지 않음 (닫을 때 비어 있으면 서버가 지움) */
+async function savePhrase(st, keep) {
+  const r = await api('PATCH', `/api/phrases/${st.id}`, { gloss: st.gloss, note: st.note, keep });
+  const s = findSent(r.sid);
+  if (s) { s.phrases = r.phrases; drawSent(s.id); }
+  if (keep) placePhrasePop();
+}
+const savePhraseSoon = debounce(() => { if (phState) savePhrase({ ...phState }, true); }, 450);
+
+function closePhrase() {
+  if (!phState) return;
+  const st = { ...phState };
+  phState = null;
+  pop.hidden = true;
+  savePhraseSoon.cancel();
+  savePhrase(st, false);
+  if (penSel) showPenBar(penSel);
+}
+
+main.addEventListener('click', (e) => {
+  const g = e.target.closest?.('.phg');
+  if (!g) return;
+  const sid = Number(g.closest('.sent').dataset.id), id = Number(g.dataset.id);
+  if (phState?.id === id) return closePhrase();
+  openPhrase(sid, id);
+});
+document.addEventListener('mousedown', (e) => {
+  if (phState && !pop.contains(e.target) && !e.target.closest('.phg, .penbar')) closePhrase();
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && phState) closePhrase(); });
+window.addEventListener('resize', () => { if (phState) placePhrasePop(); });
+main.addEventListener('scroll', () => { if (phState) closePhrase(); }, { passive: true });
+
+// 구 뜻에 마우스 → 그 구의 단어들 강조
+main.addEventListener('mouseover', (e) => {
+  const g = e.target.closest?.('.phg');
+  $$('.sent .hi > svg.bd-phh', main).forEach((b) => b.remove());
+  if (!g) return;
+  const sent = g.closest('.sent');
+  const p = findSent(sent.dataset.id)?.phrases?.find((x) => x.id === Number(g.dataset.id));
+  if (p) drawBand($('.hi', sent), Array.from({ length: p.b - p.a + 1 }, (_, k) => p.a + k), 'phh');
+});
+
 // ───────────────────────── search
 async function renderSearch(q) {
   const { items } = await api('GET', `/api/search?q=${encodeURIComponent(q)}`);
@@ -943,6 +1081,12 @@ function renderHelp() {
         ['단어 선택', '위에 도구 막대: 형광펜 4색 · 밑줄 · 동그라미 · 취소선 · 지우기'],
         ['같은 버튼 다시', '그 표시 지우기 (선택은 그대로라 여러 표시를 겹칠 수 있음)'],
       ])}
+      ${sec('구 뜻', [
+        ['이어진 단어 선택', '도구 막대 "구 뜻" → 여러 단어 묶음에 뜻·메모'],
+        ['자리', '단어 뜻이 없으면 단어 뜻 자리에, 있으면 그 아래 줄에 괄호와 함께'],
+        ['구 뜻 클릭', '고치기 · 지우기. 뜻과 메모를 다 비우면 구도 지워짐'],
+        ['단어장', '"구"로 따로 모임'],
+      ])}
       ${sec('연결 화살표', [
         ['단어를 다른 단어 위에 놓기', '같은 문장 안에서 끌어다 놓으면 화살표. 여러 단어를 선택해서 끌면 그 묶음에서 출발'],
         ['화살표 클릭', '방향 (→ ← ↔ —) · 라벨 · 삭제'],
@@ -978,13 +1122,15 @@ async function renderVocab() {
   const items = data.items;
   const nm = items.filter((i) => i.genders.includes('m')).length;
   const nf = items.filter((i) => i.genders.includes('f')).length;
+  const nph = items.filter((i) => i.phrase).length;
+  if (vocabUI.g === 'ph' && !nph) vocabUI.g = 'all';
   const chip = (v, label) => `<button class="chip ${vocabUI.g === v ? 'on' : ''}" data-vg="${v}">${label}</button>`;
   main.innerHTML = `
     <div class="page wide">
       <div class="crumb">단어장</div>
       <h1 class="title">단어장</h1>
       <div class="meta">
-        <span>${items.length}개 단어</span><span class="dot"></span>
+        <span>${items.length - nph}개 단어${nph ? ` · ${nph}개 구` : ''}</span><span class="dot"></span>
         <span class="mstat">${badge('m')} ${nm}</span><span class="mstat">${badge('f')} ${nf}</span>
       </div>
       ${items.length ? `
@@ -993,7 +1139,7 @@ async function renderVocab() {
           <svg viewBox="0 0 16 16" width="14" height="14"><circle cx="7" cy="7" r="4.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.4 10.4 14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
           <input id="vq" type="search" placeholder="검색" value="${esc(vocabUI.q)}" autocomplete="off" />
         </label>
-        <div class="chips">${chip('all', '전체')}${chip('m', `${badge('m')} 남성`)}${chip('f', `${badge('f')} 여성`)}${chip('none', '성별 없음')}</div>
+        <div class="chips">${chip('all', '전체')}${chip('m', `${badge('m')} 남성`)}${chip('f', `${badge('f')} 여성`)}${chip('none', '성별 없음')}${nph ? chip('ph', '구') : ''}</div>
         <span class="sp"></span>
         <select id="vsort" class="sel">
           <option value="recent">최근 표시순</option>
@@ -1017,7 +1163,8 @@ async function renderVocab() {
     let list = items.filter((it) => {
       if (vocabUI.g === 'm' && !it.genders.includes('m')) return false;
       if (vocabUI.g === 'f' && !it.genders.includes('f')) return false;
-      if (vocabUI.g === 'none' && it.genders.length) return false;
+      if (vocabUI.g === 'none' && (it.genders.length || it.phrase)) return false;
+      if (vocabUI.g === 'ph' && !it.phrase) return false;
       if (!q) return true;
       return [it.key, ...it.forms, ...it.glosses, ...it.notes].some((s) => s.toLowerCase().includes(q));
     });
@@ -1058,11 +1205,11 @@ async function renderVocab() {
 function vrowHTML(it, sentences) {
   const open = vocabUI.open.has(it.key);
   const others = it.forms.filter((f) => f !== it.key);
-  const occHTML = it.occ.map(({ sid, idx }) => {
+  const occHTML = it.occ.map(({ sid, idx, b }) => {
     const s = sentences[sid];
     const tmp = document.createElement('p');
     tmp.innerHTML = renderHindi(s.hi, s.words);
-    $(`.w[data-i="${idx}"]`, tmp)?.classList.add('hl');
+    for (let i = idx; i <= (b ?? idx); i++) $(`.w[data-i="${i}"]`, tmp)?.classList.add('hl');
     return `<div class="vocc" data-date="${s.date}" data-sid="${sid}" data-idx="${idx}" title="이 문장으로 이동">
       <div class="d">${fmtDate(s.date, 'short')} · ${s.pos}번 <span class="go">문장으로 →</span></div>
       <p class="hi" lang="hi">${tmp.innerHTML}</p>
@@ -1072,7 +1219,7 @@ function vrowHTML(it, sentences) {
     <div class="vrow ${open ? 'open' : ''}" data-key="${esc(it.key)}">
       <div class="vword">
         <span class="caret">›</span>
-        ${it.genders.map(badge).join('')}
+        ${it.phrase ? '<span class="vph">구</span>' : it.genders.map(badge).join('')}
         <b lang="hi">${esc(it.key)}</b>
         ${others.length ? `<span class="vforms" lang="hi">${others.map(esc).join(' · ')}</span>` : ''}
       </div>

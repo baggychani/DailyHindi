@@ -2,7 +2,7 @@
 //
 // 형광펜 · 밑줄 · 동그라미는 글자 뒤(아래 층), 취소선만 글자 위(위 층)
 // 모두 단어 상자(.wt) 위치로 그리고, 줄이 바뀌면 줄마다 따로 그림
-// 손으로 그은 느낌: 형광펜 끝은 살짝 비스듬, 밑줄은 살짝 휘고, 동그라미는 끝이 겹치게 한 바퀴 조금 더
+// 형광펜 끝은 살짝 비스듬, 밑줄은 곧은 선, 동그라미는 끝이 겹치게 한 바퀴 조금 더
 
 const NS = 'http://www.w3.org/2000/svg';
 const ORDER = { hl: 0, ul: 1, circle: 2, strike: 3 };
@@ -76,9 +76,9 @@ export function drawMarks(hi, marks = []) {
         const y1 = s.t + h * 0.18, y2 = s.b - h * 0.1, x1 = s.l - 3, x2 = s.r + 3;
         el('path', { class: `mk-hl mk-hl-${m.color || 'y'}`, d: `M${f(x1 + 2)} ${f(y1)}L${f(x2)} ${f(y1 + 0.6)}L${f(x2 - 2)} ${f(y2)}L${f(x1)} ${f(y2 - 0.6)}Z` }, under);
       } else if (m.kind === 'ul') {
-        // 밑줄: 단어 상자 바닥(뜻 바로 위), 가운데가 아주 살짝 처짐
+        // 밑줄: 단어 상자 바닥(뜻 바로 위)에 곧은 선
         const y = s.b - 1;
-        el('path', { class: 'mk-ul', d: `M${f(s.l - 1)} ${f(y)}Q${f((s.l + s.r) / 2)} ${f(y + 1.6)} ${f(s.r + 1)} ${f(y - 0.4)}` }, under);
+        el('path', { class: 'mk-ul', d: `M${f(s.l - 1)} ${f(y)}L${f(s.r + 1)} ${f(y)}` }, under);
       } else if (m.kind === 'circle') {
         el('path', { class: 'mk-circle', d: loop(s.l, s.t, s.r, s.b) }, under);
       } else if (m.kind === 'strike') {

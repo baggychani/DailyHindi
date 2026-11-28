@@ -55,13 +55,11 @@ function rectFn(hi) {
 
 /**
  * 빗금 자리만큼 같은 줄 뒷단어를 옮김 (화살표·펜·구 뜻을 그리기 전에 불러야 함)
- * hover: 마우스를 올린 단어 사이 (빗금이 있는 것처럼 미리 벌림)
  */
-export function applyBreakSpace(hi, breaks = [], hover = null) {
+export function applyBreakSpace(hi, breaks = []) {
   const items = [...hi.querySelectorAll(':scope > .w, :scope > .p')];
   for (const e of items) e.style.left = '';
   const cut = new Set(breaks.map((b) => b.after));
-  if (hover != null) cut.add(hover);
   if (!cut.size) return;
   const { W, px } = rectFn(hi);
   const bw = parseFloat(getComputedStyle(hi).getPropertyValue('--brk-w')) || 8;
@@ -116,6 +114,7 @@ function drawBreaks(hi, layer, rect, px, breaks) {
 
 /**
  * 앱 화면 전용: 단어 사이마다 보이지 않는 클릭 자리 (마우스를 올리면 흐린 빗금, 누르면 / ↔ 없음).
+ * 단어는 안 움직이고, 누르기 쉽게 단어 양 끝을 조금 덮는 넓이 (단어 가운데는 그대로 단어 클릭).
  * 마우스를 올린 자리가 다시 그려져도 사라지지 않게 있는 요소를 고쳐 씀
  */
 export function drawGaps(hi, breaks = []) {
@@ -137,7 +136,7 @@ export function drawGaps(hi, breaks = []) {
     if (!g) continue;
     d.dataset.after = i;
     d.dataset.level = on.has(i) ? 1 : 0;
-    const w = Math.max(12, g.r - g.l);
+    const w = Math.max(18, g.r - g.l);
     Object.assign(d.style, { left: `${f(g.x - w / 2)}px`, width: `${f(w)}px`, top: `${f(g.a.t)}px`, height: `${f(g.a.b - g.a.t)}px` });
   }
 }

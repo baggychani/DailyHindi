@@ -249,7 +249,7 @@ h1.title { font-size: 40px; font-weight: 700; letter-spacing: -0.025em; line-hei
 .mk-brk { fill: none; stroke: var(--pen); stroke-width: 1.8; stroke-linecap: round; }
 .hi { --brk-w: 9px; }
 .hi > .p { position: relative; }
-/* 단어 사이 클릭 자리: 올리면 흐린 빗금(자리도 미리 벌어짐), 누르면 / ↔ 없음 */
+/* 단어 사이 클릭 자리: 올리면 흐린 빗금(단어는 그대로), 누르면 / ↔ 없음 */
 .gap-layer { position: absolute; left: 0; top: 0; width: 0; height: 0; z-index: 1; }
 .gap { position: absolute; cursor: pointer; }
 .gap[data-level="0"]:hover::after {

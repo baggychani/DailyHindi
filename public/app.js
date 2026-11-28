@@ -363,15 +363,11 @@ function rerenderHi(sid) {
 // 클릭: 작은 메뉴(방향 · 라벨 · 삭제) / 마우스 올리기: 양 끝 단어 강조
 let lkSel = null;   // { sid, id } 메뉴가 열린 화살표
 let lkFresh = null; // 방금 만든 화살표 (그려지는 애니메이션 한 번)
-let brkHov = null;  // { sid, after, el } 마우스를 올린 단어 사이 (끊어 읽기)
-
 function drawSent(sid, extra = {}) {
   const s = findSent(sid);
   const hi = $(`.sent[data-id="${sid}"] .hi`, main);
   if (!s || !hi) return;
-  if (brkHov && !brkHov.el.isConnected) brkHov = null;
-  // 빗금 자리를 먼저 벌려야 화살표·펜이 맞는 위치에 (마우스를 올린 단어 사이도 미리 벌림)
-  applyBreakSpace(hi, s.breaks || [], brkHov?.sid === s.id ? brkHov.after : null);
+  applyBreakSpace(hi, s.breaks || []); // 빗금 자리를 먼저 벌려야 화살표·펜이 맞는 위치에
   drawLinks(hi, s.links || [], {
     selected: lkSel?.sid === s.id ? lkSel.id : null, fresh: lkFresh,
     phrases: s.phrases || [], marks: s.marks || [], phSel: phState?.sid === s.id ? phState.id : null, ...extra,
@@ -381,22 +377,7 @@ function drawSent(sid, extra = {}) {
   refreshSelBand(hi, s.id);     // 선택 띠는 펜 표시보다 아래 층이라 펜 표시 다음에
 }
 
-// 끊어 읽기: 단어 사이에 마우스를 올리면 빗금이 들어간 것처럼 미리 벌리고, 누르면 / ↔ 없음
-main.addEventListener('mouseover', (e) => {
-  const g = e.target.closest?.('.sent .hi .gap');
-  if (!g || brkHov?.el === g) return;
-  const prev = brkHov;
-  brkHov = { sid: Number(g.closest('.sent').dataset.id), after: Number(g.dataset.after), el: g };
-  if (prev && prev.sid !== brkHov.sid) drawSent(prev.sid);
-  drawSent(brkHov.sid);
-});
-main.addEventListener('mouseout', (e) => {
-  const g = e.target.closest?.('.sent .hi .gap');
-  if (!g || brkHov?.el !== g) return;
-  const sid = brkHov.sid;
-  brkHov = null;
-  drawSent(sid);
-});
+// 끊어 읽기: 단어 사이를 누르면 / ↔ 없음. 마우스를 올려도 단어는 안 움직임 (흐린 빗금만)
 main.addEventListener('click', async (e) => {
   const g = e.target.closest?.('.sent .hi .gap');
   if (!g) return;

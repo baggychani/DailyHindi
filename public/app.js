@@ -1709,8 +1709,6 @@ async function renderVocab(my) {
   const data = await api('GET', '/api/vocab');
   if (stale(my)) return;
   const items = data.items;
-  const nm = items.filter((i) => i.genders.includes('m')).length;
-  const nf = items.filter((i) => i.genders.includes('f')).length;
   const nph = items.filter((i) => i.phrase).length;
   if (vocabUI.g === 'ph' && !nph) vocabUI.g = 'all';
   const allTags = [...new Set(items.flatMap((i) => i.tags || []))].sort((a, b) => a.localeCompare(b, 'ko'));
@@ -1721,8 +1719,7 @@ async function renderVocab(my) {
       <div class="crumb">단어장</div>
       <h1 class="title">단어장</h1>
       <div class="meta">
-        <span>${items.length - nph}개 단어${nph ? ` · ${nph}개 구` : ''}</span><span class="dot"></span>
-        <span class="mstat">${badge('m')} ${nm}</span><span class="mstat">${badge('f')} ${nf}</span>
+        <span>단어 ${items.length - nph}개</span><span class="dot"></span><span>구 ${nph}개</span>
       </div>
       ${items.length ? `
       <div class="vbar">

@@ -203,11 +203,39 @@ function renderWall(info) {
       <p>${prov} 앱이 켜져 있는지 확인해 주세요.</p>
       <p class="sy-wpath"><code class="sy-path">${esc(info.dir)}</code></p>
       <div class="sy-acts"><button class="btn primary" data-retry>다시 확인</button><button class="btn ghost" data-off>연결 끊기</button></div>`;
+  } else if (info.state === 'broken') {
+    icon = I.warn;
+    body = `<h2>기록 파일을 열 수 없어요</h2>
+      <p>파일이 손상됐을 수 있어요. 손상된 파일은 건드리지 않고 그대로 보관해요.</p>
+      <div class="sy-rec">백업 찾는 중…</div>`;
+    loadRecover();
   } else body = '<h2>여는 중…</h2>';
-  wall.innerHTML = `<div class="sywall-card"><span class="sy-big ${info.state === 'missing' ? 'warn' : ''}">${icon}</span>${body}</div>`;
+  wall.innerHTML = `<div class="sywall-card"><span class="sy-big ${info.state === 'missing' || info.state === 'broken' ? 'warn' : ''}">${icon}</span>${body}</div>`;
 }
 
+/** 손상: 가장 최근의 정상 백업을 보여 주고 되돌리기 */
+async function loadRecover() {
+  let r = null;
+  try { r = await j('GET', '/api/recover'); } catch {}
+  const el = $('.sy-rec', wall);
+  if (!el) return;
+  if (!r?.backup) {
+    el.outerHTML = `<p class="sy-wpath">되돌릴 백업이 없어요. <code class="sy-path">data/backups</code> 폴더를 확인해 주세요.</p>`;
+    return;
+  }
+  const b = r.backup, s = b.summary;
+  const when = new Date(b.at);
+  el.outerHTML = `
+    <div class="sy-bk"><b>${when.getMonth() + 1}월 ${when.getDate()}일 ${String(when.getHours()).padStart(2, '0')}:${String(when.getMinutes()).padStart(2, '0')} 백업</b>
+      <span>${s ? `${s.sentences}문장 · ${s.days}일${s.last ? ` · 마지막 ${fmtDate(s.last, 'short')}` : ''}` : ''}</span></div>
+    <div class="sy-acts"><button class="btn primary" data-recover>이 백업으로 되돌리기</button></div>
+    <small class="sy-fine">손상된 파일은 data/backups에 따로 남겨요</small>`;
+  wallTimerPause = true;
+}
+let wallTimerPause = false;
+
 async function checkWall() {
+  if (wallTimerPause) return; // 복구 안내를 보는 중에는 다시 그리지 않음
   const r = await fetch('/api/days').catch(() => null);
   if (!r) return;
   if (r.ok) { location.reload(); return; }
@@ -220,6 +248,12 @@ async function onWallClick(e) {
   if (b.hasAttribute('data-retry')) { b.disabled = true; await checkWall(); b.disabled = false; return; }
   if (b.hasAttribute('data-off') && !b.dataset.sure) { b.dataset.sure = '1'; b.textContent = '이 컴퓨터의 예전 기록으로 열기'; return; }
   b.disabled = true;
+  if (b.hasAttribute('data-recover')) {
+    b.textContent = '되돌리는 중…';
+    try { await j('POST', '/api/recover'); clearInterval(wallTimer); location.reload(); }
+    catch (x) { b.disabled = false; b.textContent = '이 백업으로 되돌리기'; const f = $('.sy-fine', wall); if (f) f.textContent = x.message; }
+    return;
+  }
   try {
     await j('POST', b.hasAttribute('data-off') ? '/api/sync/disconnect' : '/api/sync/takeover');
     clearInterval(wallTimer);

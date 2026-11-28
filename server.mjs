@@ -7,7 +7,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { wordsOf, parsePaste, todayStr, lastOpenStr, remapNoteChips, tagList, noteToPlain } from './public/shared.js';
+import { wordsOf, parsePaste, todayStr, lastOpenStr, remapNoteChips, tagList, noteToPlain, VERSION } from './public/shared.js';
 import { parseCode } from './public/dhcode.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -43,9 +43,44 @@ if (!CFG.machineId) { CFG.machineId = randomUUID(); writeCfg(CFG); }
 // ───────────────────────── DB
 let DB_PATH = path.join(CFG.dataDir || DATA, 'hindi.db');
 let db = null, Q;
+const BACKUP_DIR = path.join(DATA, 'backups');
+const stamp = () => { const n = new Date(); return `${todayStr(n)}_${String(n.getHours()).padStart(2, '0')}${String(n.getMinutes()).padStart(2, '0')}${String(n.getSeconds()).padStart(2, '0')}`; };
+
+// ── 비상 대비
+// 1) 파일 검사: 열기 전에 SQLite 무결성 검사(quick_check). 깨졌으면 열지 않고(덮어쓰지 않고) 화면에 복구 안내
+// 2) 코드가 바뀐 뒤 처음 열 때: 새 코드가 기록을 건드리기 전에 파일을 그대로 복사해 둠 (backups/updates, 최근 20개)
+//    → 새 코드의 표 고치기(마이그레이션)나 로직에 실수가 있어도 바로 전 상태로 돌아갈 수 있음
+let BROKEN = null; // { reason } 기록 파일을 열 수 없을 때
+/** 파일이 SQLite로서 멀쩡한지. needData: 문장 표까지 있어야 함 (백업 후보 고를 때) */
+function fileOk(file, needData = false) {
+  let d;
+  try {
+    d = new DatabaseSync(file, { readOnly: true });
+    if (Object.values(d.prepare('PRAGMA quick_check').get())[0] !== 'ok') return false;
+    return !needData || !!d.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sentences'`).get();
+  } catch { return false; } finally { try { d?.close(); } catch {} }
+}
+const CODE_FP = createHash('sha1').update(['server.mjs', 'public/shared.js', 'public/dhcode.js']
+  .map((f) => { try { return fs.readFileSync(path.join(ROOT, f)); } catch { return ''; } }).join('\0')).digest('hex').slice(0, 12);
+const UPDATE_DIR = path.join(BACKUP_DIR, 'updates');
+function guardOpen() {
+  if (!fs.existsSync(DB_PATH) || !fs.statSync(DB_PATH).size) return; // 새 파일
+  if (!fileOk(DB_PATH)) throw Object.assign(new Error('기록 파일이 손상됐어요'), { broken: true });
+  const seen = CFG.codeSeen?.[DB_PATH];
+  if (seen === CODE_FP) return;
+  {
+    fs.mkdirSync(UPDATE_DIR, { recursive: true });
+    fs.copyFileSync(DB_PATH, path.join(UPDATE_DIR, `before-update_${stamp()}_${CODE_FP}.db`));
+    for (const f of fs.readdirSync(UPDATE_DIR).filter((x) => x.endsWith('.db')).sort().slice(0, -20)) fs.rmSync(path.join(UPDATE_DIR, f), { force: true });
+    log(`코드가 바뀌어 시작 전 백업: ${CODE_FP}`);
+  }
+  CFG.codeSeen = { ...CFG.codeSeen, [DB_PATH]: CODE_FP };
+  writeCfg(CFG);
+}
 
 /** DB 열기 + 표 만들기/고치기 + 자주 쓰는 쿼리 준비. 불러오기(복원) 뒤에도 다시 부름 */
 function openDb() {
+  guardOpen();
   db = new DatabaseSync(DB_PATH);
   db.exec(`
     PRAGMA journal_mode = DELETE; -- 파일 하나(hindi.db)에 전부. 복사만으로 백업 가능
@@ -221,7 +256,17 @@ function openDb() {
     totalWords: db.prepare(`SELECT COUNT(DISTINCT CASE WHEN lemma <> '' THEN lemma ELSE surface END) AS c FROM words WHERE gloss <> '' AND novocab = 0`),
   };
 }
-if (!CFG.dataDir) openDb(); // 기기 연동 중이면 처음 쓸 때 사용 중 표시를 확인하고 엶
+/** 열다가 실패: 파일을 건드리지 않고 '손상' 상태로 (화면이 복구 안내를 띄움) */
+function openSafe() {
+  try { openDb(); BROKEN = null; return true; } catch (e) {
+    try { db?.close(); } catch {}
+    db = null;
+    BROKEN = { reason: e.message };
+    log('기록 파일을 열 수 없음', DB_PATH, e.stack || e);
+    return false;
+  }
+}
+if (!CFG.dataDir) openSafe(); // 기기 연동 중이면 처음 쓸 때 사용 중 표시를 확인하고 엶
 
 // 글자 수 제한 (터무니없이 큰 값이 저장되지 않게)
 const LIM = { gloss: 120, note: 20000, sent: 2000, memo: 50000, rom: 100 };
@@ -1063,19 +1108,13 @@ route('POST', '/api/pdf/:date', async ({ date }, body) => {
 
 route('POST', '/api/open-folder', () => { openPath(PDF_DIR); return { ok: true }; });
 
-route('GET', '/api/export', () => {
-  const all = db.prepare(`SELECT * FROM sentences ORDER BY date, pos`).all()
-    .map((s) => ({ ...s, ...extrasOf(s.id) }));
-  return { exported_at: new Date().toISOString(), sentences: all };
-});
+route('GET', '/api/export', () => exportAll());
 
 // ───────────────────────── 백업 · 불러오기
 // 백업: 지금 DB를 파일 하나(.db)로 내려받음. 불러오기: 그 파일로 통째로 교체 (교체 전 지금 데이터는 data/backups에 보관)
-const BACKUP_DIR = path.join(DATA, 'backups');
 const MAX_BODY = 200 * 1024 * 1024; // 불러오기 파일
 const MAX_JSON = 2 * 1024 * 1024;    // 그 밖의 요청 (표시 코드 전체도 넉넉히 들어감)
 const sqlStr = (s) => `'${String(s).replace(/'/g, "''")}'`;
-const stamp = () => { const n = new Date(); return `${todayStr(n)}_${String(n.getHours()).padStart(2, '0')}${String(n.getMinutes()).padStart(2, '0')}${String(n.getSeconds()).padStart(2, '0')}`; };
 
 /** DB 내용 요약 (불러오기 확인 창에 보여줄 것) */
 function summarize(d) {
@@ -1156,6 +1195,7 @@ const conflictsOf = (dir) => {
 
 function syncInfo() {
   return {
+    broken: BROKEN?.reason || null,
     on: SYNC.on, dir: SYNC.dir, local: DATA, state: SYNC.on ? SYNC.state : 'local', me: ME.name, epoch: SYNC.epoch,
     other: SYNC.other && { name: SYNC.other.name, at: SYNC.other.at },
     conflicts: SYNC.on ? conflictsOf(SYNC.dir) : [],
@@ -1172,8 +1212,8 @@ function acquire(force = false) {
   if (!force && other?.held && Date.now() - other.at < LOCK_STALE) { SYNC.state = 'busy'; return syncInfo(); }
   const cur = fileHash(DB_PATH);
   if (!force && other && !other.held && other.hash && cur !== other.hash) { SYNC.state = 'waiting'; return syncInfo(); }
+  if (!db && !openSafe()) return { ...syncInfo(), state: 'broken' };
   writeLock({ held: true });
-  if (!db) openDb();
   SYNC.held = true;
   SYNC.state = 'ok';
   SYNC.lastActive = Date.now();
@@ -1194,7 +1234,10 @@ function release() {
 
 /** /api 요청 전: 기록 파일을 쓸 수 있는지. 못 쓰면 423과 함께 보낼 상태 */
 function syncGate() {
-  if (!SYNC.on) return null;
+  if (!SYNC.on) {
+    if (!db && !openSafe()) return { ...syncInfo(), state: 'broken' };
+    return null;
+  }
   if (!SYNC.held) { const st = acquire(false); if (st) return st; }
   SYNC.lastActive = Date.now();
   if (SYNC.fresh) { SYNC.fresh = false; return { ...syncInfo(), state: 'reload' }; }
@@ -1318,6 +1361,34 @@ route('POST', '/api/sync/takeover', () => { acquire(true); return syncInfo(); },
 route('POST', '/api/sync/release', (_, body) => { if (body.now) release(); else setTimeout(release, 1500); return { ok: true }; }, { free: true });
 route('POST', '/api/sync/open-folder', () => { if (SYNC.on && fs.existsSync(SYNC.dir)) openPath(SYNC.dir); return { ok: true }; }, { free: true });
 
+// ───────────────────────── 복구
+/** 백업 폴더 전체에서 가장 최근의 멀쩡한 백업 (자동·업데이트 전·불러오기 전 등) */
+function latestGoodBackup() {
+  const files = [];
+  const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else if (e.name.endsWith('.db') && !e.name.startsWith('broken_')) files.push(p); } };
+  try { walk(BACKUP_DIR); } catch {}
+  files.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+  return files.find((f) => fileOk(f, true)) || null;
+}
+route('GET', '/api/recover', () => {
+  const f = BROKEN ? latestGoodBackup() : null;
+  return { broken: BROKEN?.reason || null, backup: f && { name: path.basename(f), at: fs.statSync(f).mtime.toISOString(), summary: summarizeFile(f) } };
+}, { free: true });
+// 손상된 파일은 backups/broken_시각.db 로 옮겨 두고 가장 최근 정상 백업으로 바꿈
+route('POST', '/api/recover', () => {
+  if (!BROKEN) return { ok: true };
+  const f = latestGoodBackup();
+  if (!f) throw httpErr(409, '되돌릴 백업이 없어요.');
+  fs.mkdirSync(BACKUP_DIR, { recursive: true });
+  if (fs.existsSync(DB_PATH)) fs.copyFileSync(DB_PATH, path.join(BACKUP_DIR, `broken_${stamp()}.db`));
+  for (const ext of ['-wal', '-shm', '-journal']) fs.rmSync(DB_PATH + ext, { force: true });
+  fs.copyFileSync(f, DB_PATH);
+  if (!openSafe()) throw httpErr(500, '복구하지 못했어요. 손상된 파일과 백업은 data/backups에 그대로 있어요.');
+  codeUndos.clear();
+  log(`recovered from ${f}`);
+  return { ok: true, from: path.basename(f) };
+}, { free: true });
+
 // ───────────────────────── static
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.woff2': 'font/woff2', '.md': 'text/markdown; charset=utf-8' };
@@ -1416,15 +1487,40 @@ server.on('error', (e) => {
 
 // 자동 백업: 하루 한 번 data/backups/auto/DailyHindi-날짜.db, 최근 14개만 보관
 const AUTO_DIR = path.join(BACKUP_DIR, 'auto');
-const AUTO_KEEP = 14;
+const AUTO_KEEP = 30;
+/** 날짜 백업 정리: 최근 30일 + 달마다 가장 이른 백업은 계속 보관 (.db와 .json 같이) */
+function pruneDaily(dir) {
+  const days = [...new Set(fs.readdirSync(dir).map((f) => /^DailyHindi-(\d{4}-\d{2}-\d{2})\.(db|json)$/.exec(f)?.[1]).filter(Boolean))].sort();
+  const firstOfMonth = new Set();
+  const months = new Set();
+  for (const d of days) if (!months.has(d.slice(0, 7))) { months.add(d.slice(0, 7)); firstOfMonth.add(d); }
+  for (const d of days.slice(0, -AUTO_KEEP)) if (!firstOfMonth.has(d)) for (const ext of ['db', 'json']) fs.rmSync(path.join(dir, `DailyHindi-${d}.${ext}`), { force: true });
+}
+/** 앱 없이도 읽을 수 있는 글자 사본: 문장·표시·메모 전부 (JSON) */
+const exportAll = () => ({
+  app: 'DailyHindi', version: VERSION, exported_at: new Date().toISOString(), pron: pronMap(),
+  sentences: db.prepare(`SELECT * FROM sentences ORDER BY date, pos`).all().map((s) => ({ ...s, ...extrasOf(s.id) })),
+});
 function autoBackup() {
   try {
-    const file = path.join(AUTO_DIR, `DailyHindi-${todayStr()}.db`);
+    const day = todayStr();
+    const file = path.join(AUTO_DIR, `DailyHindi-${day}.db`);
     if (!db || fs.existsSync(file) || !Q.total.get().c) return; // 기기 연동 중 파일을 놓은 동안은 건너뜀
     fs.mkdirSync(AUTO_DIR, { recursive: true });
     snapshot(file);
-    const old = fs.readdirSync(AUTO_DIR).filter((f) => /^DailyHindi-\d{4}-\d{2}-\d{2}\.db$/.test(f)).sort().slice(0, -AUTO_KEEP);
-    for (const f of old) fs.rmSync(path.join(AUTO_DIR, f), { force: true });
+    if (!fileOk(file, true)) { fs.rmSync(file, { force: true }); log('자동 백업 검사 실패 — 다음에 다시'); return; }
+    fs.writeFileSync(path.join(AUTO_DIR, `DailyHindi-${day}.json`), JSON.stringify(exportAll(), null, 1));
+    pruneDaily(AUTO_DIR);
+    // 기기 연동 중이면 동기화 폴더에도 (이 컴퓨터 디스크가 고장 나도 남게)
+    if (SYNC.on && fs.existsSync(SYNC.dir)) {
+      const cloud = path.join(SYNC.dir, 'backups');
+      fs.mkdirSync(cloud, { recursive: true });
+      for (const ext of ['db', 'json']) {
+        const to = path.join(cloud, `DailyHindi-${day}.${ext}`);
+        if (!fs.existsSync(to)) fs.copyFileSync(path.join(AUTO_DIR, `DailyHindi-${day}.${ext}`), to);
+      }
+      pruneDaily(cloud);
+    }
   } catch (e) { log('자동 백업 실패', e.message); }
 }
 

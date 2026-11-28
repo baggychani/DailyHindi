@@ -1591,7 +1591,7 @@ function openCodeModal(sid) {
   wrap.innerHTML = `
     <div class="modal cm">
       <div class="cm-h">
-        <div><h2>표시 코드</h2><p class="sub">${fmtDate(d.date, 'full')} · ${no ? `${no}번 문장` : `${sents.length}문장 전체`}</p></div>
+        <div><h2><svg class="mi" viewBox="0 0 16 16" aria-hidden="true"><path d="${SENT_MENU.find((m) => m[0] === 'scode')[2]}"/></svg>표시 코드</h2><p class="sub">${fmtDate(d.date, 'full')} · ${no ? `${no}번 문장` : `${sents.length}문장 전체`}</p></div>
         <button class="ibtn" data-act="close" title="닫기">✕</button>
       </div>
       <div class="cm-tools">

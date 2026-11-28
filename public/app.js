@@ -2,6 +2,7 @@ import { VERSION, lastOpenStr, wordsOf, parsePaste, renderHindi, esc, fmtDate, w
 import { renderRoman, romanizeWord } from './roman.js';
 import { initMemo, memoToolbarHTML, serializeNote, refreshEmpty, reapplySelection, clearSelection, refreshSelBand, refreshMemoLinks } from './memo.js';
 import { drawLinks, linkWords } from './links.js';
+import { loadSync, syncChipHTML, openSyncModal, showSyncWall, releaseOnClose } from './sync.js';
 import { drawMarks, hasMark, drawBand, applyBreakSpace, drawGaps, fitGloss } from './marks.js';
 import { parseCode, toCode, promptFor, planApply } from './dhcode.js';
 
@@ -30,6 +31,11 @@ async function api(method, url, body) {
     throw e;
   }
   $('#offline').hidden = true;
+  // 기기 연동: 다른 컴퓨터가 쓰는 중 등 → 가림막 (오류 알림 대신)
+  if (r.status === 423) {
+    showSyncWall((await r.json().catch(() => null))?.sync);
+    throw Object.assign(new Error('sync'), { status: 423 });
+  }
   if (!r.ok) {
     const msg = await r.text();
     toast(esc(msg || '오류가 났어요'));
@@ -185,7 +191,7 @@ function renderSide() {
 
   const s = state.stats;
   if (s) {
-    $('#foot').innerHTML = streakHTML(s) + `
+    $('#foot').innerHTML = streakHTML(s) + syncChipHTML() + `
       <div class="links"><a data-act="folder">PDF 폴더</a><a data-act="backup" title="파일 하나(.db)로 내려받기">백업</a><a data-act="restore" title="백업 파일로 바꾸기">불러오기</a></div>
       <div class="by">© 2026 Bae Gichan · v${VERSION}</div>`;
     if (state.ignite) { state.ignite = false; $('#foot .streak')?.classList.add('ignite'); }
@@ -259,6 +265,7 @@ $('#foot').addEventListener('click', async (e) => {
     } catch { toast('백업을 완료하지 못했어요. 메모 저장 상태와 연결을 확인해 주세요.'); }
   }
   if (a.dataset.act === 'restore') pickRestore();
+  if (a.dataset.act === 'sync') openSyncModal({ beforeSwitch: (task) => withSavedNotes(task) });
 });
 
 // 불러오기: 파일 고르기 → 서버가 검사해서 요약 → 확인 창 → 교체 → 새로고침
@@ -1061,7 +1068,7 @@ const flushAll = () => {
   retryNotes(); saveWordSoon.flush(); saveRomSoon.flush();
   if (phState) { savePhraseSoon.cancel(); savePhrase({ ...phState }, false); }
 };
-addEventListener('pagehide', flushAll);
+addEventListener('pagehide', () => { flushAll(); releaseOnClose(); });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushAll(); });
 addEventListener('online', () => { retryNotes(); retrySaves(); });
 
@@ -2062,6 +2069,6 @@ setInterval(() => fetch('/api/ping').then((r) => {
   $('#offline').hidden = true;
   retryNotes();
   retrySaves();
+  loadSync().then(() => { const c = $('#foot .sync-chip'); if (c) c.outerHTML = syncChipHTML(); });
 }).catch(() => ($('#offline').hidden = false)), 60 * 1000);
-loadDays();
-go();
+loadSync().finally(() => { loadDays(); go(); });

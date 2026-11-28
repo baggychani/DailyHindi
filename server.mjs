@@ -3,7 +3,8 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { wordsOf, parsePaste, todayStr, lastOpenStr, remapNoteChips, tagList, noteToPlain } from './public/shared.js';
@@ -31,9 +32,17 @@ const log = (...a) => {
   process.stdout.write(line);
 };
 
+// ───────────────────────── 설정 · 데이터 위치
+// DATA(이 컴퓨터): 설정·로그·백업. 기록(hindi.db)은 기본은 DATA, 기기 연동을 켜면 동기화 폴더(구글 드라이브 등)
+const CONFIG = path.join(DATA, 'config.json');
+const readCfg = () => { try { return JSON.parse(fs.readFileSync(CONFIG, 'utf8')) || {}; } catch { return {}; } };
+const writeCfg = (c) => fs.writeFileSync(CONFIG, JSON.stringify(c, null, 2));
+const CFG = readCfg();
+if (!CFG.machineId) { CFG.machineId = randomUUID(); writeCfg(CFG); }
+
 // ───────────────────────── DB
-const DB_PATH = path.join(DATA, 'hindi.db');
-let db, Q;
+let DB_PATH = path.join(CFG.dataDir || DATA, 'hindi.db');
+let db = null, Q;
 
 /** DB 열기 + 표 만들기/고치기 + 자주 쓰는 쿼리 준비. 불러오기(복원) 뒤에도 다시 부름 */
 function openDb() {
@@ -210,7 +219,7 @@ function openDb() {
     totalWords: db.prepare(`SELECT COUNT(DISTINCT CASE WHEN lemma <> '' THEN lemma ELSE surface END) AS c FROM words`),
   };
 }
-openDb();
+if (!CFG.dataDir) openDb(); // 기기 연동 중이면 처음 쓸 때 사용 중 표시를 확인하고 엶
 
 // 글자 수 제한 (터무니없이 큰 값이 저장되지 않게)
 const LIM = { gloss: 120, note: 20000, sent: 2000, memo: 50000, rom: 100 };
@@ -519,7 +528,7 @@ const routes = [];
 const route = (method, pattern, handler, opts = {}) =>
   routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), handler, ...opts });
 
-route('GET', '/api/ping', () => ({ ok: true, app: 'DailyHindi' }));
+route('GET', '/api/ping', () => ({ ok: true, app: 'DailyHindi' }), { free: true });
 route('GET', '/api/days', () => ({ days: Q.days.all().map((r) => ({ ...r })), stats: stats() }));
 route('GET', '/api/saved', () => ({ items: Q.saved.all() }));
 
@@ -1121,6 +1130,189 @@ route('POST', '/api/restore', (_, buf, url) => {
   } finally { fs.rmSync(tmp, { force: true }); }
 }, { raw: true });
 
+// ───────────────────────── 기기 연동 (구글 드라이브 같은 동기화 폴더)
+// 기록 파일(hindi.db)을 동기화 폴더에 두고, 두 컴퓨터가 동시에 고치지 않도록 같은 폴더에 사용 중 표시(DailyHindi.lock)를 둠.
+// - 쓰는 동안 30초마다 표시를 새로 씀. 다른 컴퓨터의 표시가 2.5분 안에 새로 쓰였으면 "사용 중"
+// - 10분 동안 아무것도 안 하거나 앱을 닫으면 표시를 내려놓고 파일을 닫음 (그때의 파일 지문 hash를 남김)
+// - 다른 컴퓨터가 남긴 지문과 내 파일이 다르면 아직 동기화가 안 끝난 것 → "받는 중"으로 기다림
+// - 다시 열었을 때 파일이 내가 놓았을 때와 다르면 화면을 새로 불러오게 함 (낡은 화면으로 덮어쓰지 않게)
+const LOCK = 'DailyHindi.lock';
+const LOCK_BEAT = 30 * 1000, LOCK_STALE = 150 * 1000, SYNC_IDLE = 10 * 60 * 1000;
+const ME = { id: CFG.machineId, name: os.hostname() };
+const SYNC = { on: !!CFG.dataDir, dir: CFG.dataDir || null, held: false, myHash: null, fresh: false, lastActive: 0, epoch: 0, other: null, state: 'idle' };
+const fileHash = (f) => { try { return createHash('sha1').update(fs.readFileSync(f)).digest('hex'); } catch { return null; } };
+const lockPath = () => path.join(SYNC.dir, LOCK);
+const readLock = () => { try { return JSON.parse(fs.readFileSync(lockPath(), 'utf8')); } catch { return null; } };
+const writeLock = (o) => fs.writeFileSync(lockPath(), JSON.stringify({ id: ME.id, name: ME.name, at: Date.now(), ...o }));
+/** 동기화 프로그램이 만든 충돌 사본 (예: hindi (1).db, hindi_conflict.db) */
+const conflictsOf = (dir) => {
+  try { return fs.readdirSync(dir).filter((f) => /^hindi.*\.db$/i.test(f) && f !== 'hindi.db'); } catch { return []; }
+};
+
+function syncInfo() {
+  return {
+    on: SYNC.on, dir: SYNC.dir, local: DATA, state: SYNC.on ? SYNC.state : 'local', me: ME.name, epoch: SYNC.epoch,
+    other: SYNC.other && { name: SYNC.other.name, at: SYNC.other.at },
+    conflicts: SYNC.on ? conflictsOf(SYNC.dir) : [],
+  };
+}
+
+/** 기록 파일을 잡아서 엶. 성공하면 null, 못 열면 화면에 보여줄 상태 */
+function acquire(force = false) {
+  if (!SYNC.on) return null;
+  if (!fs.existsSync(SYNC.dir)) { SYNC.state = 'missing'; return syncInfo(); }
+  const lk = readLock();
+  const other = lk && lk.id !== ME.id ? lk : null;
+  SYNC.other = other;
+  if (!force && other?.held && Date.now() - other.at < LOCK_STALE) { SYNC.state = 'busy'; return syncInfo(); }
+  const cur = fileHash(DB_PATH);
+  if (!force && other && !other.held && other.hash && cur !== other.hash) { SYNC.state = 'waiting'; return syncInfo(); }
+  writeLock({ held: true });
+  if (!db) openDb();
+  SYNC.held = true;
+  SYNC.state = 'ok';
+  SYNC.lastActive = Date.now();
+  if (SYNC.myHash && cur !== SYNC.myHash) { SYNC.fresh = true; SYNC.epoch++; codeUndos.clear(); } // 그 사이 다른 컴퓨터가 고침
+  return null;
+}
+
+/** 내려놓기: 파일을 닫고 지문을 남김 (다른 컴퓨터가 동기화 완료를 확인할 수 있게) */
+function release() {
+  if (!SYNC.on || !SYNC.held) return;
+  try { db?.close(); } catch {}
+  db = null;
+  SYNC.held = false;
+  SYNC.state = 'idle';
+  SYNC.myHash = fileHash(DB_PATH);
+  try { if (readLock()?.id === ME.id) writeLock({ held: false, hash: SYNC.myHash }); } catch (e) { log('lock release failed', e.message); }
+}
+
+/** /api 요청 전: 기록 파일을 쓸 수 있는지. 못 쓰면 423과 함께 보낼 상태 */
+function syncGate() {
+  if (!SYNC.on) return null;
+  if (!SYNC.held) { const st = acquire(false); if (st) return st; }
+  SYNC.lastActive = Date.now();
+  if (SYNC.fresh) { SYNC.fresh = false; return { ...syncInfo(), state: 'reload' }; }
+  return null;
+}
+
+// 30초마다: 쓰는 중이면 표시 새로 쓰기, 10분 쉬었으면 내려놓기, 다른 컴퓨터가 가져갔으면 손 떼기
+setInterval(() => {
+  if (!SYNC.on || !SYNC.held) return;
+  const lk = readLock();
+  if (lk && lk.id !== ME.id && lk.held) { // 다른 컴퓨터에서 "여기서 쓰기"를 누름
+    try { db?.close(); } catch {}
+    db = null; SYNC.held = false; SYNC.state = 'busy'; SYNC.other = lk; SYNC.myHash = null;
+    log(`sync: taken over by ${lk.name}`);
+    return;
+  }
+  if (Date.now() - SYNC.lastActive > SYNC_IDLE) { release(); log('sync: idle, released'); return; }
+  try { writeLock({ held: true }); } catch (e) { log('lock write failed', e.message); }
+}, LOCK_BEAT).unref?.();
+
+/** 고른 폴더 → 실제로 쓸 폴더 (이미 hindi.db가 있거나 이름이 DailyHindi면 그대로, 아니면 그 안에 DailyHindi) */
+const syncTarget = (p) => (fs.existsSync(path.join(p, 'hindi.db')) || path.basename(p) === 'DailyHindi' ? p : path.join(p, 'DailyHindi'));
+function summarizeFile(file) {
+  if (!fs.existsSync(file)) return null;
+  let d;
+  try { d = new DatabaseSync(file, { readOnly: true }); return summarize(d); } catch { return null; } finally { try { d?.close(); } catch {} }
+}
+/** 구글 드라이브 · OneDrive · Dropbox 폴더 찾기 */
+function syncCandidates() {
+  const out = [];
+  const add = (kind, label, p) => { if (p && fs.existsSync(p) && !out.some((c) => c.path === p)) out.push({ kind, label, path: p }); };
+  for (const L of 'DEFGHIJKLMNOPQRSTUVWXYZ') for (const n of ['My Drive', '내 드라이브']) add('gdrive', 'Google Drive', `${L}:\\${n}`);
+  const home = process.env.USERPROFILE || '';
+  for (const n of ['My Drive', '내 드라이브']) add('gdrive', 'Google Drive', path.join(home, 'Google Drive', n));
+  add('gdrive', 'Google Drive', path.join(home, 'Google Drive'));
+  add('onedrive', 'OneDrive', process.env.OneDrive);
+  add('dropbox', 'Dropbox', path.join(home, 'Dropbox'));
+  return out;
+}
+
+route('GET', '/api/sync', () => ({ ...syncInfo(), candidates: SYNC.on ? [] : syncCandidates() }), { free: true });
+
+// 폴더 고르기 창 (Windows)
+route('POST', '/api/sync/pick', () => new Promise((resolve) => {
+  const ps = [
+    '[Console]::OutputEncoding = [Text.Encoding]::UTF8',
+    'Add-Type -AssemblyName System.Windows.Forms',
+    '$f = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }',
+    '$d = New-Object System.Windows.Forms.FolderBrowserDialog',
+    "$d.Description = 'DailyHindi 기록을 둘 동기화 폴더'",
+    '$d.ShowNewFolderButton = $true',
+    "if ($d.ShowDialog($f) -eq 'OK') { $d.SelectedPath }",
+  ].join('; ');
+  let out = '';
+  const p = spawn('powershell.exe', ['-NoProfile', '-STA', '-Command', ps], { windowsHide: true });
+  p.stdout.on('data', (c) => (out += c));
+  p.on('close', () => resolve({ path: out.trim() || null }));
+  p.on('error', () => resolve({ path: null }));
+}), { free: true });
+
+// 고른 폴더 미리보기: 그 폴더의 기록과 지금 기록 비교
+route('POST', '/api/sync/preview', (_, body) => {
+  const p = String(body.path || '');
+  if (!p || !path.isAbsolute(p) || !fs.existsSync(p)) throw httpErr(400, '폴더를 찾을 수 없어요.');
+  const target = syncTarget(p);
+  return { target, there: summarizeFile(path.join(target, 'hindi.db')), here: db ? summarize(db) : summarizeFile(DB_PATH) };
+}, { free: true });
+
+// 연결: use='there' 폴더의 기록을 씀 / 'here' 지금 기록을 폴더로 옮김. 바뀌는 쪽은 data/backups에 보관
+route('POST', '/api/sync/connect', (_, body) => {
+  const p = String(body.path || '');
+  if (!p || !path.isAbsolute(p) || !fs.existsSync(p)) throw httpErr(400, '폴더를 찾을 수 없어요.');
+  const target = syncTarget(p), file = path.join(target, 'hindi.db');
+  const useThere = body.use === 'there' && fs.existsSync(file);
+  if (useThere && !summarizeFile(file)) throw httpErr(400, '폴더에 있는 기록 파일이 손상됐어요.');
+  if (!db) openDb();
+  fs.mkdirSync(BACKUP_DIR, { recursive: true });
+  snapshot(path.join(BACKUP_DIR, `before-sync_${stamp()}.db`)); // 지금 기록 보관
+  fs.mkdirSync(target, { recursive: true });
+  if (!useThere) {
+    if (fs.existsSync(file)) fs.copyFileSync(file, path.join(BACKUP_DIR, `sync-folder-before_${stamp()}.db`));
+    snapshot(file);
+  }
+  release();
+  try { db?.close(); } catch {}
+  db = null;
+  Object.assign(SYNC, { on: true, dir: target, held: false, myHash: null, fresh: false, other: null, state: 'idle' });
+  DB_PATH = file;
+  CFG.dataDir = target; writeCfg(CFG);
+  codeUndos.clear();
+  acquire(true);
+  log(`sync: connected ${target} (${useThere ? 'folder data' : 'this computer data'})`);
+  return syncInfo();
+}, { free: true });
+
+// 연결 끊기: 지금 기록을 이 컴퓨터(data/hindi.db)로 가져와서 씀 (폴더를 못 찾으면 이 컴퓨터의 예전 기록)
+route('POST', '/api/sync/disconnect', () => {
+  if (!SYNC.on) return syncInfo();
+  const local = path.join(DATA, 'hindi.db');
+  if (fs.existsSync(SYNC.dir) && fs.existsSync(DB_PATH)) {
+    if (!db) acquire(true);
+    if (fs.existsSync(local)) { fs.mkdirSync(BACKUP_DIR, { recursive: true }); fs.copyFileSync(local, path.join(BACKUP_DIR, `before-unsync_${stamp()}.db`)); }
+    snapshot(local);
+  }
+  release();
+  try { db?.close(); } catch {}
+  db = null;
+  Object.assign(SYNC, { on: false, dir: null, held: false, myHash: null, other: null, state: 'idle' });
+  DB_PATH = local;
+  delete CFG.dataDir; writeCfg(CFG);
+  codeUndos.clear();
+  openDb();
+  log('sync: disconnected');
+  return syncInfo();
+}, { free: true });
+
+// 다른 컴퓨터가 쓰는 중이어도 여기서 쓰기 / 기다리지 않고 열기
+route('POST', '/api/sync/takeover', () => { acquire(true); return syncInfo(); }, { free: true });
+// 앱 창을 닫을 때 (sendBeacon)
+// 잠깐 뒤에 놓음: 창을 닫으며 보낸 마지막 저장이 먼저 끝나게 (now=true면 바로)
+route('POST', '/api/sync/release', (_, body) => { if (body.now) release(); else setTimeout(release, 1500); return { ok: true }; }, { free: true });
+route('POST', '/api/sync/open-folder', () => { if (SYNC.on && fs.existsSync(SYNC.dir)) openPath(SYNC.dir); return { ok: true }; }, { free: true });
+
 // ───────────────────────── static
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.woff2': 'font/woff2', '.md': 'text/markdown; charset=utf-8' };
@@ -1168,6 +1360,13 @@ const server = http.createServer(async (req, res) => {
   const r = routes.find((x) => x.method === req.method && x.re.test(url.pathname));
   try {
     if (!r) throw httpErr(404, 'no route');
+    // 기기 연동: 다른 컴퓨터가 쓰는 중 등으로 기록 파일을 못 쓰면 423 + 상태 (화면이 안내를 띄움)
+    const gate = r.free ? null : syncGate();
+    if (gate) {
+      res.writeHead(423, { 'content-type': 'application/json; charset=utf-8', connection: 'close' });
+      res.end(JSON.stringify({ sync: gate }));
+      return;
+    }
     let body = {};
     if (req.method !== 'GET') {
       const chunks = [];
@@ -1216,7 +1415,7 @@ const AUTO_KEEP = 14;
 function autoBackup() {
   try {
     const file = path.join(AUTO_DIR, `DailyHindi-${todayStr()}.db`);
-    if (fs.existsSync(file) || !Q.total.get().c) return;
+    if (!db || fs.existsSync(file) || !Q.total.get().c) return; // 기기 연동 중 파일을 놓은 동안은 건너뜀
     fs.mkdirSync(AUTO_DIR, { recursive: true });
     snapshot(file);
     const old = fs.readdirSync(AUTO_DIR).filter((f) => /^DailyHindi-\d{4}-\d{2}-\d{2}\.db$/.test(f)).sort().slice(0, -AUTO_KEEP);
@@ -1231,7 +1430,7 @@ setInterval(() => {
   autoBackup(); // 밤새 켜 두어도 날짜가 바뀌면 그날 백업
 }, 60 * 1000).unref?.();
 
-process.on('exit', () => { try { db.close(); } catch {} });
+process.on('exit', () => { release(); try { db?.close(); } catch {} });
 // 예상 못 한 오류도 로그에 남김 (요청 처리 중 오류는 위에서 따로 잡음)
 process.on('unhandledRejection', (e) => log('UNHANDLED', e?.stack || e));
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => process.exit(0));

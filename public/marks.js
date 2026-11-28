@@ -62,7 +62,9 @@ export function fitGloss(hi) {
     const w = wt.offsetWidth, cap = Math.min(150, Math.max(64, w * 1.6));
     const parts = [...gl.querySelectorAll(':scope > .gt, :scope > .tgs')];
     const gw = Math.max(0, ...parts.map((p) => Math.min(cap, p.scrollWidth)));
-    plan.push({ wt, cap, parts, side: (gw - w) / 2 - 2 });
+    // 메모 점이 있으면 점 자리(약 7px)를 양쪽에 똑같이 잡음 → 뜻은 가운데 그대로, 점은 옆 뜻을 안 가림
+    const nd = gl.querySelector(':scope > .gt + .nd') ? 14 : 0;
+    plan.push({ wt, cap, parts, side: (gw + nd - w) / 2 - 2 });
   }
   for (const { wt, cap, parts, side } of plan) {
     for (const p of parts) if (p.scrollWidth > cap) p.style.maxWidth = `${cap}px`;

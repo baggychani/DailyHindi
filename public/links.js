@@ -35,6 +35,13 @@ function el(tag, attrs, parent) {
   return e;
 }
 
+/** 곡선이 높이 y를 지나는 점 (줄 넘는 곡선은 위아래로 한 방향이라 이분 탐색) */
+const atY = (P, y) => {
+  let lo = 0, hi = 1;
+  const up = P[3][1] >= P[0][1];
+  for (let i = 0; i < 30; i++) { const m = (lo + hi) / 2; if ((bez(P, m)[1] < y) === up) lo = m; else hi = m; }
+  return bez(P, (lo + hi) / 2);
+};
 const bez = (P, t) => {
   const u = 1 - t;
   return [0, 1].map((k) => u * u * u * P[0][k] + 3 * u * u * t * P[1][k] + 3 * u * t * t * P[2][k] + t * t * t * P[3][k]);
@@ -356,8 +363,8 @@ export function drawLinks(hi, links = [], opt = {}) {
     else if (l.dir === 'both') { headAtA(); headAtB(); }
 
     if (l.label) {
-      // 아치는 꼭대기, 줄 넘기는 도착 앞 줄 사이(lane)의 가운데
-      const q = it.kind === 'arc' ? bez(P, 0.5) : [(p0[0] + p3[0]) / 2, c1[1]];
+      // 아치는 꼭대기. 줄 넘기는 곡선 위: 바로 다음 줄이면 출발·도착 높이 가운데, 여러 줄이면 도착 앞 줄 사이(lane) 높이
+      const q = it.kind === 'arc' ? bez(P, 0.5) : atY(P, Math.abs(B.line - A.line) <= 1 ? (p0[1] + p3[1]) / 2 : c1[1]);
       labels.push({ g, text: l.label, x: q[0], y: q[1] });
     }
   }

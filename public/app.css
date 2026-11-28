@@ -278,7 +278,7 @@ body.is-dragging .gap[data-level="0"]::after, body.is-marquee .gap[data-level="0
 }
 .phg:hover, .phg.on { background: var(--hover); }
 .phg .nd { margin-left: 3px; }
-.w.in-ph .gl { opacity: 0.72; }
+.w.in-ph .gl { opacity: 0.88; }
 
 /* 펜 도구 막대: 단어를 선택하면 그 위에 */
 .penbar {
@@ -489,6 +489,9 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
 /* 메모 글씨 서식 */
 .note b { font-weight: 650; }
 .note mark { background: var(--hl-y); color: inherit; border-radius: 2px; padding: 0 1px; }
+/* 메모 자동 서식: 글머리 · cf. ex. */
+.note .bul, .vnotes .bul { margin-right: .35em; color: var(--muted); }
+.note .cfx, .vnotes .cfx { font-weight: 700; color: #e8590c; }
 .vgl .tg { margin-left: 5px; vertical-align: 1px; }
 .vgl .tg:first-child { margin-left: 0; }
 

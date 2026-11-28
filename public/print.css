@@ -78,7 +78,7 @@ html, body { margin: 0; background: #fff; color: var(--ink); font-family: var(--
 .ph-br { fill: none; stroke: #a5a49f; stroke-width: 1; stroke-linecap: round; stroke-linejoin: round; }
 .phg { position: absolute; left: 0; top: 0; transform: translateX(-50%); visibility: hidden; font: 600 7pt/1 var(--ui); color: var(--ink); white-space: nowrap; }
 .phg .nd { display: none; }
-.w.in-ph .gl { opacity: .72; }
+.w.in-ph .gl { opacity: .88; }
 .rom { margin: .3mm 0 0; font-size: 9.5pt; line-height: 1.55; color: var(--muted); letter-spacing: .01em; overflow-wrap: anywhere; }
 .ans .rom { font-size: 8.5pt; margin: 0 0 1mm; }
 .ko { margin: 2.2mm 0 0; font-size: 10pt; line-height: 1.65; color: var(--muted); overflow-wrap: anywhere; }
@@ -106,6 +106,8 @@ html, body { margin: 0; background: #fff; color: var(--ink); font-family: var(--
 .gl > .gt + .nd { position: absolute; top: 4px; } /* 메모 점은 자리 차지 없이 뜻 바로 뒤 → 뜻이 단어 가운데에 */
 .tgs { display: block; margin: .8mm auto 0; }
 .nt b { font-weight: 650; }
+.nt .bul { margin-right: .35em; color: var(--muted); }
+.nt .cfx { font-weight: 700; color: #e8590c; }
 .nt mark { background: rgba(255, 212, 0, .38); color: inherit; border-radius: .5mm; padding: 0 .3mm; }
 
 /* 필기 공간 */

@@ -1,5 +1,5 @@
 // 단어 선택 · 메모 칸(칩 편집기) · 끌어다 넣기
-import { chipHTML, chipMarkup, chipLabel } from './shared.js';
+import { chipHTML, chipMarkup, chipLabel, bulHTML, arrHTML, cfxHTML } from './shared.js';
 import { drawBand } from './marks.js';
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -19,6 +19,56 @@ function toggleMark(note) {
   document.execCommand('insertHTML', false, `<mark>${box.innerHTML}</mark>`);
 }
 
+// ───────────────────────── 자동 서식 (쓰는 중): 줄 맨 앞 "- " → •, -> <- => → 화살표, cf. ex. → 강조
+// 바뀐 바로 뒤에 Backspace를 누르면 쓴 글자 그대로 되돌림 (Ctrl+Z도 됨)
+let lastAuto = null; // { el, literal }
+function lineStartAt(node, i) {
+  if (i > 0) return node.nodeValue[i - 1] === '\n';
+  const p = node.previousSibling;
+  return !p || p.nodeName === 'BR' || (p.nodeType === 3 && p.nodeValue.endsWith('\n'));
+}
+function autoFormat(note, e) {
+  if (e.inputType !== 'insertText' || e.isComposing || !e.data) return;
+  const sel = getSelection();
+  if (!sel.rangeCount || !sel.isCollapsed) return;
+  const node = sel.anchorNode, off = sel.anchorOffset;
+  if (node?.nodeType !== 3 || !note.contains(node)) return;
+  const t = node.nodeValue.slice(0, off);
+  const before = (n) => t[t.length - n - 1] ?? ''; // 바꿀 글자 바로 앞 글자
+  let literal = '', html = '';
+  if (e.data === ' ' && t.endsWith('- ') && lineStartAt(node, off - 2)) { literal = '- '; html = bulHTML; }
+  else if (/^[>-]$/.test(e.data) && /(?:->|=>|<-)$/.test(t) && before(2) !== '\\') { literal = t.slice(-2); html = arrHTML(literal); }
+  else if (e.data === '.' && /(?:cf|ex)\.$/i.test(t) && !/[A-Za-z0-9\\]/.test(before(3))) { literal = t.slice(-3); html = cfxHTML(literal); }
+  if (!html) return;
+  const r = document.createRange();
+  r.setStart(node, off - literal.length);
+  r.setEnd(node, off);
+  sel.removeAllRanges();
+  sel.addRange(r);
+  document.execCommand('insertHTML', false, html.replace('<span ', '<span data-auto="1" '));
+  const el = note.querySelector('[data-auto]');
+  el?.removeAttribute('data-auto');
+  lastAuto = el ? { el, literal } : null;
+}
+/** 방금 바뀐 자동 서식 바로 뒤에서 Backspace → 쓴 글자로 되돌림 */
+function undoAuto(e) {
+  const a = lastAuto;
+  lastAuto = null;
+  if (e.key !== 'Backspace' || !a?.el.isConnected) return false;
+  const sel = getSelection();
+  if (!sel.isCollapsed) return false;
+  const n = sel.anchorNode, o = sel.anchorOffset;
+  const after = (n === a.el.parentNode && n.childNodes[o - 1] === a.el) || (n.nodeType === 3 && o === 0 && n.previousSibling === a.el);
+  if (!after) return false;
+  e.preventDefault();
+  const r = document.createRange();
+  r.selectNode(a.el);
+  sel.removeAllRanges();
+  sel.addRange(r);
+  document.execCommand('insertText', false, a.literal);
+  return true;
+}
+
 // ───────────────────────── 직렬화
 const WRAP = { B: '**', STRONG: '**', I: '*', EM: '*', U: '__', MARK: '==' };
 export function serializeNote(el) {
@@ -30,7 +80,10 @@ export function serializeNote(el) {
       else if (c.classList?.contains('mchip')) {
         const [sid, idx] = c.dataset.ref.split(':');
         out += chipMarkup(c.dataset.w, sid, idx);
-      } else if (WRAP[c.nodeName]) {
+      } else if (c.classList?.contains('bul')) out += '\uE000';
+      else if (c.classList?.contains('arr')) out += { '->': '\uE001', '<-': '\uE002', '=>': '\uE003' }[c.dataset.k] || c.textContent;
+      else if (c.classList?.contains('cfx')) out += c.textContent.replace(/\./g, '\uE005');
+      else if (WRAP[c.nodeName]) {
         // 굵게·기울임·밑줄·형광펜 → 기호. 줄이 바뀌면 줄마다 따로 감쌈
         const at = out.length, k = WRAP[c.nodeName];
         walk(c);
@@ -43,6 +96,9 @@ export function serializeNote(el) {
     }
   };
   walk(el);
+  // 자동 서식이 아닌 그냥 글자로 쓴 "- " "->" "cf." 는 \ 를 붙여 저장 (다시 열어도 글자 그대로)
+  out = out.replace(/(^|\n)- /g, '$1\\- ').replace(/->|<-|=>/g, '\\$&').replace(/(^|[^A-Za-z0-9\\])((?:cf|ex)\.)/gi, '$1\\$2')
+    .replace(/\uE000/g, '- ').replace(/\uE001/g, '->').replace(/\uE002/g, '<-').replace(/\uE003/g, '=>').replace(/\uE005/g, '.');
   return out.replace(/ /g, ' ').replace(/\s+$/, '');
 }
 
@@ -527,6 +583,7 @@ export function initMemo({ root: r, scroller, onDragStart, onLinkPreview, onLink
   // 메모 안: Enter는 줄바꿈, 붙여넣기는 일반 텍스트로
   root.addEventListener('keydown', (e) => {
     if (!e.target.classList?.contains('note')) return;
+    if (undoAuto(e)) return;
     if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); document.execCommand('insertLineBreak'); }
     // 글씨 서식 (한글 자판이어도 되게 e.code로)
     if ((e.ctrlKey || e.metaKey) && !e.altKey) {
@@ -535,6 +592,8 @@ export function initMemo({ root: r, scroller, onDragStart, onLinkPreview, onLink
       else if (e.shiftKey && e.code === 'KeyH') { e.preventDefault(); toggleMark(e.target); }
     }
   });
+  root.addEventListener('input', (e) => { if (e.target.classList?.contains('note')) autoFormat(e.target, e); });
+  root.addEventListener('mousedown', () => { lastAuto = null; });
   root.addEventListener('paste', (e) => {
     if (!e.target.closest?.('.note')) return;
     e.preventDefault();

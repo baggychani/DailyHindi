@@ -87,7 +87,8 @@ export const CHIP_RE = /\[\[([^\]|\n]+)\|(\d+):([\d,]+)\]\]/g;
 // 칩 글자에 [ ] | 줄바꿈이 들어가면 저장 형식이 깨지므로 뺌 (칩 글자를 직접 고칠 때 등)
 export const chipLabel = (w) => String(w ?? '').replace(/[[\]|\n]+/g, ' ').replace(/\s+/g, ' ').trim();
 export const chipMarkup = (w, sid, idx) => `[[${chipLabel(w) || '…'}|${sid}:${idx}]]`;
-export const noteToPlain = (n) => fmt(String(n ?? '').replace(CHIP_RE, '$1'), (_, x) => x);
+const UNESC = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'" };
+export const noteToPlain = (n) => noteToHTML(n).replace(/<span class="bul"[^>]*>•<\/span>/g, '• ').replace(/<[^>]+>/g, '').replace(/&(?:amp|lt|gt|quot|#39);/g, (c) => UNESC[c]);
 
 export function remapNoteChips(note, sid, map) {
   return note.replace(CHIP_RE, (markup, label, source, indices) => {
@@ -109,18 +110,26 @@ const FMT = [
 ];
 const fmt = (s, wrap) => FMT.reduce((t, [re, tag]) => t.replace(re, (...m) => (tag === 'i' ? m[1] + wrap(tag, m[2]) : wrap(tag, m[1]))), s);
 
-/** 저장된 메모 → HTML (칩은 span, 글씨 서식은 b·i·u·mark, 줄바꿈은 그대로 두고 pre-wrap으로 표시) */
+// 메모 자동 서식: 줄 맨 앞 "- " → 글머리 •, -> ← => → ⇒ 화살표, cf. ex. → 강조.
+// 저장은 이 글자 그대로 (표시 코드에서도 똑같이 씀). 앞에 \ 를 붙이면 바꾸지 않고 글자 그대로
+export const ARROWS = { '->': '→', '<-': '←', '=>': '⇒' };
+export const bulHTML = '<span class="bul" contenteditable="false">•</span>';
+export const arrHTML = (k) => `<span class="arr" contenteditable="false" data-k="${esc(k)}">${ARROWS[k]}</span>`;
+export const cfxHTML = (t) => `<span class="cfx" contenteditable="false">${esc(t)}</span>`;
+
+/** 저장된 메모 → HTML (칩·자동 서식은 span, 글씨 서식은 b·i·u·mark, 줄바꿈은 그대로 두고 pre-wrap으로 표시) */
 export function noteToHTML(n) {
-  const s = String(n ?? '');
-  const chips = [];
-  let html = '', last = 0;
-  for (const m of s.matchAll(CHIP_RE)) {
-    html += esc(s.slice(last, m.index)) + `\u0001${chips.length}\u0002`; // 칩은 잠시 자리표시 (서식 기호와 안 섞이게)
-    chips.push(chipHTML(m[1], m[2], m[3]));
-    last = m.index + m[0].length;
-  }
-  html = fmt(html + esc(s.slice(last)), (tag, x) => `<${tag}>${x}</${tag}>`);
-  return html.replace(/\u0001(\d+)\u0002/g, (_, i) => chips[i]);
+  const toks = [];
+  const put = (html) => `\u0003${toks.push(html) - 1}\u0004`; // 잠시 자리표시 (서식 기호와 안 섞이게)
+  const s = String(n ?? '')
+    .replace(CHIP_RE, (_, w, sid, idx) => put(chipHTML(w, sid, idx)))
+    .replace(/\\(->|<-|=>)/g, (_, k) => put(esc(k)))
+    .replace(/\\((?:cf|ex)\.)/gi, (_, k) => put(esc(k)))
+    .replace(/(^|\n)\\- /g, (_, a) => a + put('- '))
+    .replace(/(^|\n)- /g, (_, a) => a + put(bulHTML))
+    .replace(/->|<-|=>/g, (k) => put(arrHTML(k)))
+    .replace(/(^|[^A-Za-z0-9])((?:cf|ex)\.)/gi, (_, a, k) => a + put(cfxHTML(k)));
+  return fmt(esc(s), (tag, x) => `<${tag}>${x}</${tag}>`).replace(/\u0003(\d+)\u0004/g, (_, i) => toks[i]);
 }
 
 const WD = ['일', '월', '화', '수', '목', '금', '토'];

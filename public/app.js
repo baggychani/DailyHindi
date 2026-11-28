@@ -551,6 +551,30 @@ main.addEventListener('click', async (e) => {
   s.breaks = r.breaks;
   drawSent(sid);
 });
+// 단어·구 메모 글 상자: 줄 맨 앞 "- " → "• ", -> <- => → → ← ⇒ (바로 Backspace면 되돌림)
+let taAuto = null;
+document.addEventListener('input', (e) => {
+  const ta = e.target;
+  if (!ta.matches?.('textarea.pop-note') || e.inputType !== 'insertText' || e.isComposing) return;
+  const off = ta.selectionStart;
+  if (off !== ta.selectionEnd) return;
+  const t = ta.value.slice(0, off);
+  let rep = '';
+  if (e.data === ' ' && t.endsWith('- ') && (off === 2 || t[off - 3] === '\n')) rep = '• ';
+  else if (/(?:->|=>|<-)$/.test(t) && t[off - 3] !== '\\') rep = { '->': '→', '=>': '⇒', '<-': '←' }[t.slice(-2)];
+  if (!rep) return;
+  ta.setSelectionRange(off - 2, off);
+  document.execCommand('insertText', false, rep);
+  taAuto = { ta, pos: ta.selectionStart, literal: t.slice(-2), n: rep.length };
+});
+document.addEventListener('keydown', (e) => {
+  const a = taAuto;
+  taAuto = null;
+  if (e.key !== 'Backspace' || a?.ta !== e.target || a.ta.selectionStart !== a.pos || a.ta.selectionEnd !== a.pos) return;
+  e.preventDefault();
+  a.ta.setSelectionRange(a.pos - a.n, a.pos);
+  document.execCommand('insertText', false, a.literal);
+}, true);
 function drawAllLinks() { for (const s of state.day?.sentences || []) drawSent(s.id); }
 // 글꼴이 늦게 로딩되면 단어 폭이 바뀌어도 .hi 크기는 그대로일 수 있어 따로 다시 그림
 document.fonts?.addEventListener('loadingdone', () => drawAllLinks());
@@ -1442,7 +1466,7 @@ function codeRefHTML() {
       [hc('ul') + ' ' + hc('strike'), `밑줄 · 취소선. ${hc('ul पसंद..है')}`],
       [hc('circle'), `동그라미 (이어진 단어). ${hc('circle "सुबह की चाय"')}`],
       [hc('link'), `화살표. 방향 <code>-&gt;</code> <code>&lt;-</code> <code>&lt;-&gt;</code> <code>--</code>. ${hc('link मुझे -> पसंद label="주어"')}`],
-      [hc('memo'), `문장 메모. 한 줄은 ${hc('memo "…"')}, 여러 줄은 <code>memo """</code> 와 <code>"""</code> 사이. 글씨: <code>**굵게**</code> <code>*기울임*</code> <code>__밑줄__</code> <code>==형광펜==</code>`],
+      [hc('memo'), `문장 메모. 한 줄은 ${hc('memo "…"')}, 여러 줄은 <code>memo """</code> 와 <code>"""</code> 사이. 글씨: <code>**굵게**</code> <code>*기울임*</code> <code>__밑줄__</code> <code>==형광펜==</code>, 줄 맨 앞 <code>- </code> 글머리, <code>-&gt;</code> 화살표, <code>cf.</code> <code>ex.</code> 강조 (그대로 쓰려면 앞에 <code>\\</code>)`],
       [hc('cut'), `끊어 읽기. 문장(또는 일부)에 <code>/</code> 를 끼워 씀. ${hc('cut "मुझे सुबह की चाय / बहुत पसंद है"')}`],
       [hc('pron'), `로마자 발음 고치기 (그 단어가 나오는 모든 문장). ${hc('pron चाय chaay')}`],
     ])}
@@ -1542,6 +1566,9 @@ function renderHelp() {
         [k('Ctrl+B') + ' · ' + k('Ctrl+I') + ' · ' + k('Ctrl+U'), '굵게 · 기울임 · 밑줄'],
         [k('Ctrl+Shift+H'), '형광펜 (형광펜 안에서 다시 누르면 풂)'],
         ['기호로 쓰기', '<code>**굵게**</code> <code>*기울임*</code> <code>__밑줄__</code> <code>==형광펜==</code>'],
+        ['자동 변환', '줄 맨 앞 <code>- </code> → 글머리 •, <code>-&gt;</code> <code>&lt;-</code> <code>=&gt;</code> → 화살표, <code>cf.</code> <code>ex.</code> → 강조. 바뀐 바로 뒤 ' + k('Backspace') + '면 되돌림'],
+        ['그대로 쓰기', '앞에 <code>\\</code> (예: <code>\\-&gt;</code> <code>\\cf.</code> 줄 맨 앞 <code>\\- </code>)'],
+        ['단어·구 메모', '<code>- </code> → • 와 화살표만 (글자로 바뀜)'],
       ])}
       ${sec('메모 속 칩', [
         ['클릭', '칩 앞(왼쪽 절반) 또는 뒤(오른쪽 절반)에 커서'],
@@ -1713,7 +1740,7 @@ function vrowHTML(it, sentences) {
       <div class="vdate">${fmtDate(it.last, 'short')}</div>
     </div>
     <div class="vdetail" ${open ? '' : 'hidden'}>
-      ${it.notes.length ? `<div class="vnotes">${it.notes.map((n) => `<div>📝 ${esc(n)}</div>`).join('')}</div>` : ''}
+      ${it.notes.length ? `<div class="vnotes">${it.notes.map((n) => `<div>📝 ${noteToHTML(n)}</div>`).join('')}</div>` : ''}
       ${occHTML}
     </div>`;
 }

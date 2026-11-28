@@ -159,6 +159,8 @@ function openDb() {
   `);
   // 마이그레이션: 구 태그 · 화살표 끝을 구(구 뜻 자리)로 · 화살표 선 모양(점선)
   if (!db.prepare(`PRAGMA table_info(phrases)`).all().some((c) => c.name === 'tags')) db.exec(`ALTER TABLE phrases ADD COLUMN tags TEXT NOT NULL DEFAULT ''`);
+  // 마이그레이션: 단어장에서 빼기 (표시 코드 vocab=no)
+  for (const t of ['words', 'phrases']) if (!db.prepare(`PRAGMA table_info(${t})`).all().some((c) => c.name === 'novocab')) db.exec(`ALTER TABLE ${t} ADD COLUMN novocab INTEGER NOT NULL DEFAULT 0`);
   const lkCols = db.prepare(`PRAGMA table_info(links)`).all().map((c) => c.name);
   if (!lkCols.includes('a_ph')) db.exec(`ALTER TABLE links ADD COLUMN a_ph INTEGER NOT NULL DEFAULT 0`);
   if (!lkCols.includes('b_ph')) db.exec(`ALTER TABLE links ADD COLUMN b_ph INTEGER NOT NULL DEFAULT 0`);
@@ -174,7 +176,7 @@ function openDb() {
     saved: db.prepare(`SELECT id, date, pos, ko, hi FROM sentences WHERE saved_at IS NOT NULL ORDER BY saved_at DESC, id DESC`),
     save: db.prepare(`UPDATE sentences SET saved_at = COALESCE(saved_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) WHERE id = ? RETURNING saved_at`),
     unsave: db.prepare(`UPDATE sentences SET saved_at = NULL WHERE id = ? RETURNING saved_at`),
-    words: db.prepare(`SELECT idx, surface, lemma, gender, gloss, note, tags FROM words WHERE sentence_id = ? ORDER BY idx`),
+    words: db.prepare(`SELECT idx, surface, lemma, gender, gloss, note, tags, novocab FROM words WHERE sentence_id = ? ORDER BY idx`),
     before: db.prepare(`SELECT COUNT(*) AS c FROM sentences WHERE date < ?`),
     daysBefore: db.prepare(`SELECT COUNT(DISTINCT date) AS c FROM sentences WHERE date < ?`),
     maxPos: db.prepare(`SELECT COALESCE(MAX(pos), 0) AS m FROM sentences WHERE date = ?`),
@@ -204,7 +206,7 @@ function openDb() {
     marksDelAll: db.prepare(`DELETE FROM marks WHERE sentence_id = ?`),
     markAdd: db.prepare(`INSERT INTO marks (sentence_id, kind, color, a, b) VALUES (?, ?, ?, ?, ?)`),
     markDel: db.prepare(`DELETE FROM marks WHERE id = ?`),
-    phrases: db.prepare(`SELECT id, a, b, surface, gloss, note, tags FROM phrases WHERE sentence_id = ? ORDER BY a, b`),
+    phrases: db.prepare(`SELECT id, a, b, surface, gloss, note, tags, novocab FROM phrases WHERE sentence_id = ? ORDER BY a, b`),
     phraseGet: db.prepare(`SELECT * FROM phrases WHERE id = ?`),
     phraseFind: db.prepare(`SELECT id FROM phrases WHERE sentence_id = ? AND a = ? AND b = ?`),
     phraseAdd: db.prepare(`INSERT INTO phrases (sentence_id, a, b, surface) VALUES (?, ?, ?, ?)`),
@@ -216,7 +218,7 @@ function openDb() {
     total: db.prepare(`SELECT COUNT(*) AS c FROM sentences`),
     breaksGet: db.prepare(`SELECT breaks FROM sentences WHERE id = ?`),
     breaksSet: db.prepare(`UPDATE sentences SET breaks = ? WHERE id = ?`),
-    totalWords: db.prepare(`SELECT COUNT(DISTINCT CASE WHEN lemma <> '' THEN lemma ELSE surface END) AS c FROM words`),
+    totalWords: db.prepare(`SELECT COUNT(DISTINCT CASE WHEN lemma <> '' THEN lemma ELSE surface END) AS c FROM words WHERE gloss <> '' AND novocab = 0`),
   };
 }
 if (!CFG.dataDir) openDb(); // 기기 연동 중이면 처음 쓸 때 사용 중 표시를 확인하고 엶
@@ -678,13 +680,15 @@ function applyBlock(b) {
   const toks = wordsOf(s.hi);
   for (const w of b.words) {
     const gender = w.gender || null, gloss = cut(w.gloss, LIM.gloss), note = cut(w.note, LIM.note), tags = cleanTags(w.tags);
-    if (gender || gloss || note || tags) Q.wordUpsert.run(sid, w.idx, toks[w.idx].text, '', gender, gloss, note, tags);
+    if (!(gender || gloss || note || tags)) continue;
+    Q.wordUpsert.run(sid, w.idx, toks[w.idx].text, '', gender, gloss, note, tags);
+    db.prepare(`UPDATE words SET novocab = ? WHERE sentence_id = ? AND idx = ?`).run(w.novocab ? 1 : 0, sid, w.idx);
   }
   for (const p of b.phrases) {
     const tags = cleanTags(p.tags);
     if (!p.gloss && !p.note && !tags) continue;
     const id = Number(Q.phraseAdd.run(sid, p.a, p.b, spanText(s.hi, p.a, p.b)).lastInsertRowid);
-    db.prepare(`UPDATE phrases SET gloss = ?, note = ?, tags = ? WHERE id = ?`).run(p.gloss || '', p.note || '', tags, id);
+    db.prepare(`UPDATE phrases SET gloss = ?, note = ?, tags = ?, novocab = ? WHERE id = ?`).run(p.gloss || '', p.note || '', tags, p.novocab ? 1 : 0, id);
   }
   for (const m of b.marks) {
     if (m.kind === 'circle') setCircles(sid, m.idxs, true);
@@ -919,6 +923,7 @@ route('GET', '/api/vocab', () => {
   const rows = db.prepare(`
     SELECT w.sentence_id AS sid, w.idx, w.surface, w.lemma, w.gender, w.gloss, w.note, w.tags, w.updated_at, s.date
     FROM words w JOIN sentences s ON s.id = w.sentence_id
+    WHERE w.gloss <> '' AND w.novocab = 0 -- 뜻 없이 성별·태그·메모만 단 단어는 단어장에 안 넣음
     ORDER BY s.date, s.pos, w.idx`).all();
   const groups = new Map();
   const sids = new Set();
@@ -939,7 +944,7 @@ route('GET', '/api/vocab', () => {
   for (const r of db.prepare(`
     SELECT p.sentence_id AS sid, p.a, p.b, p.surface, p.gloss, p.note, p.tags, p.updated_at, s.date
     FROM phrases p JOIN sentences s ON s.id = p.sentence_id
-    WHERE p.gloss <> '' OR p.note <> '' OR p.tags <> ''
+    WHERE p.gloss <> '' AND p.novocab = 0 -- 뜻 없는 구(태그만 등)는 단어장에 안 넣음
     ORDER BY s.date, s.pos, p.a`).all()) {
     let g = pgroups.get(r.surface);
     if (!g) pgroups.set(r.surface, (g = { key: r.surface, phrase: true, forms: [r.surface], genders: [], glosses: [], notes: [], tags: [], occ: [], first: r.date, last: r.date, updated: r.updated_at }));

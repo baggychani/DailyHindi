@@ -94,6 +94,15 @@ test('표시 코드 적용 · 되돌리기', async () => {
   assert.equal(u.sentences[0].words.find((w) => w.idx === 2).gloss, '차!');
 });
 
+test('단어장: 뜻 단 것만, vocab=no는 빼기', async () => {
+  const d = await ok('GET', `/api/day/${DATE}`);
+  const code = 'sentence 1\nword अब gloss="지금"\nword मुझे g=f tag="여격"\nword चाय gloss="차" vocab=no\nphrase "बहुत पसंद" tag="부사구"\nphrase "पसंद है" gloss="좋아하다"';
+  await ok('POST', `/api/day/${DATE}/code`, { code, source: d.sentences.map((s) => [s.id, s.hi]) });
+  const v = await ok('GET', '/api/vocab');
+  assert.deepEqual(v.items.map((i) => i.key).sort(), ['अब', 'पसंद है']);
+  assert.equal((await ok('GET', '/api/days')).stats.words, 1);
+});
+
 test('검색: 메모 칩 속 번호는 안 걸림', async () => {
   await ok('PATCH', `/api/sentences/${sid}`, { note: `칩 [[चाय|${sid}:2]] 설명` });
   assert.equal((await ok('GET', `/api/search?q=${encodeURIComponent(`${sid}:2`)}`)).items.length, 0);

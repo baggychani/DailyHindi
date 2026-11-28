@@ -753,7 +753,7 @@ penBar.innerHTML = `
   <button data-pen="clause" title="절 괄호"><svg viewBox="0 0 20 20" width="18" height="18"><path d="M7 4H4.5v12H7M13 4h2.5v12H13" fill="none" stroke="var(--structure-pen)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.5 10h3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-dasharray="0.1 2.4"/></svg></button>
   <button data-pen="strike" title="취소선"><svg viewBox="0 0 20 20" width="18" height="18"><path d="M13.5 6c-.6-1.3-1.9-2-3.6-2-2 0-3.4 1.1-3.4 2.6 0 3.3 7.2 2 7.2 5.8 0 1.6-1.5 2.9-3.7 2.9-1.9 0-3.3-.8-3.9-2.3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M3.5 10h13" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
   <span class="pb-sep"></span>
-  <button data-pen="phrase" class="pb-txt" title="구 뜻">구 뜻</button>
+  <button data-pen="phrase" class="pb-txt" title="구로 묶기">구</button>
   <span class="pb-sep"></span>
   <button data-pen="clear" title="표시 지우기"><svg viewBox="0 0 20 20" width="18" height="18"><path d="M8.2 15.5 3.9 11.2a1.4 1.4 0 0 1 0-2l5.5-5.5a1.4 1.4 0 0 1 2 0l4.3 4.3a1.4 1.4 0 0 1 0 2l-6 6M7 7l6.2 6.2M8.2 15.5H16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>`;
 document.body.appendChild(penBar);
@@ -1538,7 +1538,8 @@ function codeRefHTML() {
     ${helpSec('명령', [
       [hc('word'), `단어 성별·뜻·태그·메모. ${hc('word चाय g=f gloss="차" note="चाय पीना 차를 마시다"')} · 성별 지우기는 <code>g=-</code>`],
       [hc('tag='), `태그 (쉼표로 여러 개, 빈 값이면 지우기). ${hc('word मुझे gloss="나에게" tag="여격"')}`],
-      [hc('phrase'), `구 뜻·태그 (이어진 단어 둘 이상). ${hc('phrase "पसंद है" gloss="좋아하다"')}`],
+      [hc('vocab=no'), `word·phrase 줄 끝에 붙이면 단어장에 안 넣음. 뜻 없는 단어·구는 원래 안 들어감. ${hc('word है gloss="이다" vocab=no')}`],
+      [hc('phrase'), `구: 뜻·태그·메모 (이어진 단어 둘 이상). ${hc('phrase "पसंद है" gloss="좋아하다"')}`],
       [hc('hl'), `형광펜. <code>color=</code> y 노랑 · g 초록 · p 분홍 · o 주황 (없으면 노랑). ${hc('hl "सुबह की चाय" color=g')}`],
       [hc('ul') + ' ' + hc('strike'), `밑줄 · 취소선. ${hc('ul पसंद..है')}`],
       [hc('circle'), `동그라미 (이어진 단어). ${hc('circle "सुबह की चाय"')}`],
@@ -1619,10 +1620,10 @@ function renderHelp() {
         ['단어 선택', '위에 도구 막대: 형광펜 4색 · 밑줄 · 동그라미 · 절 괄호 · 취소선 · 지우기'],
         ['같은 버튼 다시', '그 표시 지우기 (선택은 그대로라 여러 표시를 겹칠 수 있음)'],
       ])}
-      ${sec('구 뜻', [
-        ['이어진 단어 선택', '도구 막대 "구 뜻" → 여러 단어 묶음에 뜻·메모'],
+      ${sec('구', [
+        ['이어진 단어 선택', '도구 막대 "구" → 여러 단어를 묶어 뜻·태그·메모'],
         ['자리', '단어 뜻이 없으면 단어 뜻 자리에, 있으면 그 아래 줄에 괄호와 함께'],
-        ['구 뜻 클릭', '고치기 · 지우기. 뜻과 메모를 다 비우면 구도 지워짐'],
+        ['괄호 아래 글자 클릭', '고치기 · 지우기. 뜻·태그·메모를 다 비우면 구도 지워짐'],
       ])}
       ${sec('끊어 읽기', [
         ['단어 사이 누르기', '잠깐 머무르면 흐린 빗금. 누르면 넣기 · 빼기'],

@@ -4,7 +4,7 @@
 // 한 줄에 명령 하나. 빈 줄과 # 으로 시작하는 줄은 무시
 //   sentence 2                          이 아래는 2번 문장 (문장 하나만 고칠 때는 생략 가능)
 //   word चाय g=f gloss="차" tag="…" note="…"  단어 성별·뜻·태그·메모 (g=- 는 성별 지우기, 태그는 쉼표로 여러 개)
-//   phrase "पसंद है" gloss="좋아하다"       구 뜻
+//   phrase "पसंद है" gloss="좋아하다"       구 (뜻·태그·메모)
 //   hl 단어들 color=y|g|p|o · ul 단어들 · strike 단어들 · circle "이어진 단어" · clause "이어진 단어" (절 괄호)
 //   link 단어들 -> 단어들 label="주어"     화살표 ->  <-  <->  --
 //   memo "한 줄"  또는  memo """ … """   메모. 안의 {단어}는 칩, {2:단어}는 2번 문장 단어 칩
@@ -25,7 +25,9 @@ export const KIND_LABEL = { hl: '형광펜', ul: '밑줄', circle: '동그라미
 const COLORS = { y: 'y', g: 'g', p: 'p', o: 'o', yellow: 'y', green: 'g', pink: 'p', orange: 'o', 노랑: 'y', 초록: 'g', 분홍: 'p', 주황: 'o' };
 const DIRS = { '->': 'fwd', '<-': 'back', '<->': 'both', '--': 'none' };
 const ARROW = Object.fromEntries(Object.entries(DIRS).map(([k, v]) => [v, k]));
-const KEYS = { g: 'g', gender: 'g', 성별: 'g', gloss: 'gloss', 뜻: 'gloss', note: 'note', 메모: 'note', color: 'color', c: 'color', 색: 'color', label: 'label', 라벨: 'label', rom: 'rom', tag: 'tag', tags: 'tag', 태그: 'tag', to: 'to', from: 'from', style: 'style', 선: 'style' };
+const KEYS = { g: 'g', gender: 'g', 성별: 'g', gloss: 'gloss', 뜻: 'gloss', note: 'note', 메모: 'note', color: 'color', c: 'color', 색: 'color', label: 'label', 라벨: 'label', rom: 'rom', tag: 'tag', tags: 'tag', 태그: 'tag', to: 'to', from: 'from', style: 'style', 선: 'style', vocab: 'vocab', 단어장: 'vocab' };
+/** vocab=no → 단어장에서 뺌 */
+const NOVOCAB = (v) => { const x = String(v).trim().toLowerCase(); if (['no', 'off', 'n', '0', 'x', '아니오', '안함', '빼기'].includes(x)) return true; if (['yes', 'on', 'y', '1', 'o', '예', '넣기', ''].includes(x)) return false; return null; };
 const PH_WORDS = new Set(['phrase', '구']);
 const STYLES = { dash: 'dash', 점선: 'dash', solid: '', 실선: '', '': '' };
 const CMDS = {
@@ -331,6 +333,7 @@ export function parseCode(code, sentences, opt = {}) {
         if ('gloss' in kv) w.gloss = kv.gloss.trim();
         if ('note' in kv) w.note = kv.note.trim();
         if ('tag' in kv) w.tags = tagList(kv.tag);
+        if ('vocab' in kv) { w.novocab = NOVOCAB(kv.vocab); if (w.novocab == null) fail('vocab은 no(단어장에서 빼기)나 yes예요'); }
         if (!('g' in kv || 'gloss' in kv || 'note' in kv || 'tag' in kv)) fail('g, gloss, tag, note 중 하나는 있어야 해요');
         B.words.set(w.idx, w);
       } else if (cmd === 'phrase') {
@@ -341,6 +344,7 @@ export function parseCode(code, sentences, opt = {}) {
         if ('gloss' in kv) p.gloss = kv.gloss.replace(/\s+/g, ' ').trim().slice(0, 80);
         if ('note' in kv) p.note = kv.note.trim();
         if ('tag' in kv) p.tags = tagList(kv.tag);
+        if ('vocab' in kv) { p.novocab = NOVOCAB(kv.vocab); if (p.novocab == null) fail('vocab은 no(단어장에서 빼기)나 yes예요'); }
         B.phrases.set(key, p);
       } else if (cmd === 'link') {
         if (r.idxs.some((x) => r2.idxs.includes(x))) fail('화살표 양 끝에 같은 단어가 있어요');
@@ -392,8 +396,8 @@ function canon(x) {
     else for (const i of idxs) pen.set(`${m.kind}${i}`, m.color || '');
   }
   return {
-    words: x.words.map((w) => `${w.idx}|${w.gender || ''}|${w.gloss || ''}|${tagList(Array.isArray(w.tags) ? w.tags.join(',') : w.tags).join(',')}|${w.note || ''}`).sort(),
-    phrases: x.phrases.map((p) => `${p.a}-${p.b}|${p.gloss || ''}|${tagList(Array.isArray(p.tags) ? p.tags.join(',') : p.tags).join(',')}|${p.note || ''}`).sort(),
+    words: x.words.map((w) => `${w.idx}|${w.gender || ''}|${w.gloss || ''}|${tagList(Array.isArray(w.tags) ? w.tags.join(',') : w.tags).join(',')}|${w.note || ''}|${w.novocab ? 1 : 0}`).sort(),
+    phrases: x.phrases.map((p) => `${p.a}-${p.b}|${p.gloss || ''}|${tagList(Array.isArray(p.tags) ? p.tags.join(',') : p.tags).join(',')}|${p.note || ''}|${p.novocab ? 1 : 0}`).sort(),
     pen: [...[...pen].map(([k, c]) => `${k}${c}`), ...[...circles].map((c) => `o${c}`)].sort(),
     links: x.links.map((l) => `${l.a.join(',')}>${l.b.join(',')}|${l.dir}|${l.label || ''}|${l.aPh ? 1 : 0}${l.bPh ? 1 : 0}|${l.style || ''}`).sort(),
     breaks: (x.breaks || []).map((b) => `${b.after}:${b.level}`).sort(),
@@ -472,6 +476,7 @@ export function toCode(sentences, only = null, opt = {}) {
       if (a.gloss) kv.push(`gloss=${quote(a.gloss)}`);
       if (tagList(a.tags).length) kv.push(`tag=${quote(tagList(a.tags).join(', '))}`);
       if (a.note) kv.push(`note=${quote(a.note)}`);
+      if (kv.length && a.novocab) kv.push('vocab=no');
       if (kv.length) L.push(`word ${w.ref(a.idx)} ${kv.join(' ')}`);
     }
     for (const p of s.phrases || []) {
@@ -479,6 +484,7 @@ export function toCode(sentences, only = null, opt = {}) {
       if (p.gloss) kv.push(`gloss=${quote(p.gloss)}`);
       if (tagList(p.tags).length) kv.push(`tag=${quote(tagList(p.tags).join(', '))}`);
       if (p.note) kv.push(`note=${quote(p.note)}`);
+      if (kv.length && p.novocab) kv.push('vocab=no');
       if (kv.length) L.push(`phrase ${w.span(p.a, p.b)} ${kv.join(' ')}`);
     }
     for (const m of s.marks || []) {
@@ -520,8 +526,9 @@ ul 단어들                                     밑줄
 circle "이어진 단어"                          동그라미
 clause "이어진 단어"                          절 괄호 [ ] (관계절·종속절 등. 안에 또 넣을 수 있음)
 strike 단어들                                 취소선
+vocab=no                                    word·phrase 줄 끝에 붙이면 단어장에 안 넣음 (뜻 없는 단어·구는 원래 안 들어감)
 link 단어들 -> 단어들 label="라벨"             화살표. 방향은 -> <- <-> -- 중 하나
-                                            to=phrase / from=phrase: 그쪽 끝을 구(구 뜻 자리)로. style=dash: 점선
+                                            to=phrase / from=phrase: 그쪽 끝을 구로. style=dash: 점선
 memo """
 여러 줄 메모. {단어} 는 원문 단어 칩, {3:단어} 는 3번 문장의 단어 칩
 글씨는 **굵게** *기울임* __밑줄__ ==형광펜== (꼭 필요한 곳에만)
@@ -567,7 +574,7 @@ export function promptFor(sentences, only = null, pron = {}) {
   }).join('\n\n');
   const now = list.map(({ s }) => toCode(sentences, s.id, { pron })).filter((c) => c.split('\n').length > 1).join('\n\n');
   return `내 힌디어 공부 앱(DailyHindi)에 넣을 "표시 코드"를 만들어 줘.
-지금까지 우리가 같이 공부한 내용을 바탕으로, 아래 문장${list.length > 1 ? '들' : ''}에 단어 뜻·성별, 구 뜻, 형광펜·밑줄·동그라미, 화살표(문법 관계), 메모를 정리해 줘.
+지금까지 우리가 같이 공부한 내용을 바탕으로, 아래 문장${list.length > 1 ? '들' : ''}에 단어 뜻·성별, 구(뜻·태그), 형광펜·밑줄·동그라미, 화살표(문법 관계), 메모를 정리해 줘.
 
 규칙
 - 답은 코드 블록 하나로만. 설명은 코드 안에 # 주석으로.

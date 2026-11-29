@@ -21,8 +21,8 @@ const call = async (method, url, body) => {
   try { json = JSON.parse(text); } catch {}
   return { status: r.status, json, text };
 };
-const lockFile = () => path.join(cloud, 'DailyHindi', 'DailyHindi.lock');
-const dbFile = () => path.join(cloud, 'DailyHindi', 'hindi.db');
+const lockFile = () => path.join(cloud, 'DailyLanguages', 'DailyHindi.lock');
+const dbFile = () => path.join(cloud, 'DailyLanguages', 'hindi.db');
 const hash = (f) => createHash('sha1').update(fs.readFileSync(f)).digest('hex');
 const otherLock = (o) => fs.writeFileSync(lockFile(), JSON.stringify({ id: 'other-pc', name: 'LAPTOP', at: Date.now(), ...o }));
 
@@ -31,7 +31,8 @@ before(async () => {
   cloud = fs.mkdtempSync(path.join(os.tmpdir(), 'dh-cloud-'));
   proc = spawn(process.execPath, ['--no-warnings', 'server.mjs'], { cwd: ROOT, env: { ...process.env, PORT: String(PORT), DAILYHINDI_DATA: data }, stdio: 'ignore' });
   for (let i = 0; i < 100; i++) {
-    try { if ((await fetch(B + '/api/ping')).ok) return; } catch {}
+    // 처음 켠 서버는 언어부터 골라야 함 (어느 언어도 기본이 아님) → 테스트는 힌디어로
+    try { if ((await fetch(B + '/api/ping')).ok) { await fetch(B + '/api/lang', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ lang: 'hi' }) }); return; } } catch {}
     await new Promise((r) => setTimeout(r, 100));
   }
   throw new Error('server did not start');
@@ -57,7 +58,7 @@ test('연결: 지금 기록을 동기화 폴더로 옮기고 사용 중 표시�
   assert.equal(JSON.parse(fs.readFileSync(lockFile(), 'utf8')).held, true);
   assert.equal((await call('GET', `/api/day/${todayStr()}`)).json.sentences.length, 1);
   assert.ok(fs.readdirSync(path.join(data, 'backups')).some((f) => f.startsWith('before-sync_')));
-  assert.ok(fs.existsSync(path.join(cloud, 'DailyHindi', 'spanish.db')), '다른 언어 기록도 동기화 폴더로');
+  assert.ok(fs.existsSync(path.join(cloud, 'DailyLanguages', 'spanish.db')), '다른 언어 기록도 동기화 폴더로');
   // 스페인어로 바꾸면 동기화 폴더의 스페인어 기록을 씀
   await call('POST', '/api/lang', { lang: 'es' });
   assert.equal((await call('GET', `/api/day/${todayStr()}`)).json.sentences[0].hi, 'El té');
@@ -97,7 +98,7 @@ test('다른 컴퓨터가 고친 파일이 아직 안 왔으면 waiting, 오면 
 });
 
 test('충돌 사본 알림 · 연결 끊기', async () => {
-  fs.writeFileSync(path.join(cloud, 'DailyHindi', 'hindi (1).db'), '');
+  fs.writeFileSync(path.join(cloud, 'DailyLanguages', 'hindi (1).db'), '');
   assert.deepEqual((await call('GET', '/api/sync')).json.conflicts, ['hindi (1).db']);
   const r = (await call('POST', '/api/sync/disconnect')).json;
   assert.equal(r.on, false);

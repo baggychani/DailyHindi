@@ -52,7 +52,14 @@ test('표시 코드 설명·AI 요청문은 그 언어 예문으로', () => {
 });
 
 test('언어 바꾸기: 기록 파일이 따로, 서로 안 섞임', async () => {
-  assert.match((await fetch(B + '/boot.js').then((r) => r.text())), /"hi"/);
+  // 처음 켬: 어느 언어도 기본이 아님 → 언어부터 고르게 함 (기록 파일도 안 만듦)
+  assert.match((await fetch(B + '/boot.js').then((r) => r.text())), /BOOT_PICK = true/);
+  const pick = await call('GET', '/api/days');
+  assert.equal(pick.status, 423);
+  assert.equal(pick.json.sync.state, 'pick');
+  assert.equal(fs.existsSync(path.join(data, 'hindi.db')), false);
+  await call('POST', '/api/lang', { lang: 'hi' });
+  assert.match((await fetch(B + '/boot.js').then((r) => r.text())), /BOOT_LANG = "hi"[\s\S]*BOOT_PICK = false/);
   await call('POST', `/api/day/${DATE}/import`, { text: '나는 차를 좋아해\tमुझे चाय पसंद है।' });
   assert.equal((await call('POST', '/api/lang', { lang: 'es' })).json.lang, 'es');
   assert.match((await fetch(B + '/boot.js').then((r) => r.text())), /"es"/);
@@ -99,4 +106,22 @@ test('불러오기: 다른 언어 백업은 거절 · 복구는 같은 언어 �
   const meta = new DatabaseSync(path.join(data, 'spanish.db'), { readOnly: true });
   assert.equal(meta.prepare(`SELECT value FROM meta WHERE key = 'lang'`).get().value, 'es');
   meta.close();
+});
+
+test('시작 언어: 정해 두면 다음에 켤 때 그 언어로 (서버를 새로 켜서 확인)', async () => {
+  assert.equal((await call('POST', '/api/lang/start', { start: 'es' })).json.start, 'es');
+  assert.equal((await call('GET', '/api/lang')).json.start, 'es');
+  const port2 = PORT + 100;
+  const p2 = spawn(process.execPath, ['--no-warnings', 'server.mjs'], { cwd: ROOT, env: { ...process.env, PORT: String(port2), DAILYHINDI_DATA: data }, stdio: 'ignore' });
+  try {
+    let boot = '';
+    for (let i = 0; i < 100 && !boot; i++) {
+      try { boot = await fetch(`http://127.0.0.1:${port2}/boot.js`).then((r) => r.text()); } catch { await new Promise((r) => setTimeout(r, 100)); }
+    }
+    assert.match(boot, /BOOT_LANG = "es"/);
+    assert.match(boot, /BOOT_START = "es"/);
+  } finally { p2.kill(); }
+  // 마지막으로 쓴 언어로 되돌림
+  assert.equal((await call('POST', '/api/lang/start', { start: 'last' })).json.start, 'last');
+  assert.equal((await call('POST', '/api/lang/start', { start: 'xx' })).status, 400);
 });

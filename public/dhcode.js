@@ -20,7 +20,6 @@
 //   a + b      떨어진 단어 묶음
 
 import { wordsOf, chipMarkup, CHIP_RE, tagList } from './shared.js';
-import { langOf } from './lang.js';
 
 export const KIND_LABEL = { hl: '형광펜', ul: '밑줄', circle: '동그라미', strike: '취소선', clause: '절 괄호' };
 const COLORS = { y: 'y', g: 'g', p: 'p', o: 'o', yellow: 'y', green: 'g', pink: 'p', orange: 'o', 노랑: 'y', 초록: 'g', 분홍: 'p', 주황: 'o' };
@@ -523,7 +522,7 @@ export function toCode(sentences, only = null, opt = {}) {
 
 // ───────────────────────── AI용 요청문 (예문은 언어 설정 lang.js의 ex)
 /** 표시 코드 문법 설명. L: 언어 설정 */
-export function specFor(L = langOf()) {
+export function specFor(L) {
   const E = L.ex;
   return `## 문법 (한 줄에 명령 하나, # 으로 시작하면 주석)
 sentence 2                                  이 아래는 2번 문장
@@ -559,7 +558,7 @@ ${exampleCode(L)}`;
 }
 
 /** 예시 표시 코드 (사용법 화면에도 씀) */
-export function exampleCode(L = langOf()) {
+export function exampleCode(L) {
   const E = L.ex;
   return `(문장: ${E.sent})
 sentence 1
@@ -582,7 +581,7 @@ ${E.chips}: ${E.chipNote}
 }
 
 /** AI에게 붙여넣을 요청문. sentences: 그 날 문장 전부, only: 이 문장만, L: 언어 설정 */
-export function promptFor(sentences, only = null, pron = {}, L = langOf()) {
+export function promptFor(sentences, only, pron, L) {
   const list = sentences.map((s, k) => ({ s, no: k + 1 })).filter(({ s }) => only == null || s.id === only);
   const body = list.map(({ s, no }) => {
     const ws = wordsOf(s.hi).map((t, k) => `${t.text}@${k + 1}`).join(' ');

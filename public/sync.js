@@ -1,6 +1,9 @@
 // 기기 연동 화면: 사이드바 한 줄 · 연동 창 · 다른 컴퓨터가 쓰는 중일 때 가림막
 // 모양은 "백업 불러오기" 창(.modal.rs)과 같은 톤: 제목 + 짧은 설명 + 줄 목록 + 아래 버튼
 import { esc, fmtDate } from './shared.js';
+import { BOOT_LANG } from './boot.js';
+import { LANGS, langVars } from './lang.js';
+import { safeReload } from './reload.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 
@@ -16,10 +19,11 @@ const GDRIVE_DL = 'https://www.google.com/drive/download/';
 
 export let sync = null;
 
-const LANG = document.documentElement.dataset.lang || 'hi';
+// 지금 언어: 서버가 준 boot.js에서 (화면 속성은 이 파일을 읽을 때 아직 안 정해져 있어서 쓰면 안 됨)
+const LANG = BOOT_LANG;
 const j = async (method, url, body) => {
   const r = await fetch(url, { method, headers: { 'x-dh-lang': LANG, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
-  if (r.headers.get('x-dh-lang-changed')) { location.reload(); throw new Error('lang'); }
+  if (r.headers.get('x-dh-lang-changed')) { safeReload(); throw new Error('lang'); }
   const text = await r.text();
   let json = null;
   try { json = JSON.parse(text); } catch {}
@@ -171,7 +175,7 @@ let wall = null, wallTimer = null, wallSince = 0;
 
 export function showSyncWall(info) {
   if (!info) return;
-  if (info.state === 'reload') { location.reload(); return; }
+  if (info.state === 'reload') { safeReload(); return; }
   if (!wall) {
     wall = document.createElement('div');
     wall.className = 'sywall';
@@ -211,6 +215,14 @@ function renderWall(info) {
       <p>파일이 손상됐을 수 있어요. 손상된 파일은 건드리지 않고 그대로 보관해요.</p>
       <div class="sy-rec">백업 찾는 중…</div>`;
     loadRecover();
+  } else if (info.state === 'pick') {
+    // 처음 켬: 어느 언어도 기본이 아니라서 고르게 함
+    wall.innerHTML = `<div class="sywall-card sy-pick">
+      <h2>어떤 언어를 공부할까요?</h2>
+      <p>나중에 왼쪽 위 이름을 눌러 언제든 바꿀 수 있어요.</p>
+      <div class="sy-langs">${Object.values(LANGS).map((x) => `<button class="lm-item" data-pick="${x.id}" style="${langVars(x)}">
+        <span class="logo">${esc(x.glyph)}</span><span class="lm-n">Daily<i>${esc(x.appIt)}</i></span><small>${esc(x.name)}</small></button>`).join('')}</div></div>`;
+    return;
   } else body = '<h2>여는 중…</h2>';
   wall.innerHTML = `<div class="sywall-card"><span class="sy-big ${info.state === 'missing' || info.state === 'broken' ? 'warn' : ''}">${icon}</span>${body}</div>`;
 }
@@ -240,13 +252,19 @@ async function checkWall() {
   if (wallTimerPause) return; // 복구 안내를 보는 중에는 다시 그리지 않음
   const r = await fetch('/api/days', { headers: { 'x-dh-lang': LANG } }).catch(() => null);
   if (!r) return;
-  if (r.ok || r.headers.get('x-dh-lang-changed')) { location.reload(); return; }
-  if (r.status === 423) { const { sync: s } = await r.json(); if (s.state === 'reload') location.reload(); else renderWall(s); }
+  if (r.ok || r.headers.get('x-dh-lang-changed')) { safeReload(); return; }
+  if (r.status === 423) { const { sync: s } = await r.json(); if (s.state === 'reload') safeReload(); else renderWall(s); }
 }
 
 async function onWallClick(e) {
   const b = e.target.closest('button');
   if (!b) return;
+  if (b.dataset.pick) {
+    wall.querySelectorAll('button').forEach((x) => (x.disabled = true));
+    try { await j('POST', '/api/lang', { lang: b.dataset.pick }); clearInterval(wallTimer); location.reload(); }
+    catch { wall.querySelectorAll('button').forEach((x) => (x.disabled = false)); }
+    return;
+  }
   if (b.hasAttribute('data-retry')) { b.disabled = true; await checkWall(); b.disabled = false; return; }
   if (b.hasAttribute('data-off') && !b.dataset.sure) { b.dataset.sure = '1'; b.textContent = '이 컴퓨터의 예전 기록으로 열기'; return; }
   b.disabled = true;

@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { wordsOf, parsePaste, todayStr, lastOpenStr, remapNoteChips, tagList, noteToPlain, VERSION } from './public/shared.js';
 import { parseCode } from './public/dhcode.js';
-import { LANGS, LANG_IDS, langOf, foldKey } from './public/lang.js';
+import { LANGS, LANG_IDS, langOf, foldKey, APP_NAME } from './public/lang.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUB = path.join(ROOT, 'public');
@@ -43,7 +43,13 @@ if (!CFG.machineId) { CFG.machineId = randomUUID(); writeCfg(CFG); }
 
 // ───────────────────────── DB
 // 언어마다 기록 파일이 따로 (hindi.db, spanish.db …). 지금 언어는 이 컴퓨터 설정에
-let L = langOf(CFG.lang);
+// 시작 언어: 고정해 둔 언어(startLang) → 마지막으로 쓴 언어(lang) → 기록 파일이 하나뿐인 예전 설치 → 없으면 처음 화면에서 고름
+const hasLangDb = (id) => fs.existsSync(path.join(CFG.dataDir || DATA, LANGS[id].db));
+const startId = (LANGS[CFG.startLang] && CFG.startLang) || (LANGS[CFG.lang] && CFG.lang)
+  || (LANG_IDS.filter(hasLangDb).length === 1 ? LANG_IDS.find(hasLangDb) : null);
+let NEED_PICK = !startId; // 아직 어느 언어도 안 고름 → 화면이 언어 고르기를 띄움
+let L = LANGS[startId || LANG_IDS[0]]; // 고르기 전에는 자리만 (파일을 열지 않음)
+if (startId && CFG.lang !== startId) { CFG.lang = startId; writeCfg(CFG); }
 let DB_PATH = path.join(CFG.dataDir || DATA, L.db);
 let db = null, Q;
 const BACKUP_DIR = path.join(DATA, 'backups');
@@ -88,7 +94,7 @@ function guardOpen() {
   if (!fileOk(DB_PATH)) throw Object.assign(new Error('기록 파일이 손상됐어요'), { broken: true });
   // 다른 언어 기록이 이 자리에 들어와 있으면 열지 않음 (섞이지 않게)
   const fl = fileLang(DB_PATH);
-  if (fl && fl !== L.id) throw Object.assign(new Error(`이 자리에 ${langOf(fl).app} 기록 파일이 들어와 있어요`), { broken: true });
+  if (fl && fl !== L.id) throw Object.assign(new Error(`이 자리에 ${langOf(fl)?.app || fl} 기록 파일이 들어와 있어요`), { broken: true });
   const seen = CFG.codeSeen?.[DB_PATH];
   if (seen === CODE_FP) return;
   {
@@ -303,7 +309,7 @@ function openSafe() {
     return false;
   }
 }
-if (!CFG.dataDir) openSafe(); // 기기 연동 중이면 처음 쓸 때 사용 중 표시를 확인하고 엶
+if (!CFG.dataDir && !NEED_PICK) openSafe(); // 기기 연동 중이면 처음 쓸 때 사용 중 표시를 확인하고 엶
 
 // 글자 수 제한 (터무니없이 큰 값이 저장되지 않게)
 const LIM = { gloss: 120, note: 20000, sent: 2000, memo: 50000, rom: 100 };
@@ -509,8 +515,8 @@ async function makePdf(date, opts, keepSeparate) {
   const portFile = path.join(profile, 'DevToolsActivePort');
   const id = randomUUID();
   const tmp = path.join(PDF_DIR, '.' + date + '-' + id + '.tmp');
-  const fallback = path.join(PDF_DIR, (L.id === 'hi' ? '' : L.app + '-') + date + '_' + id.slice(0, 8) + '.pdf');
-  let out = keepSeparate ? fallback : path.join(PDF_DIR, (L.id === 'hi' ? '' : L.app + '-') + date + '.pdf');
+  const fallback = path.join(PDF_DIR, `${L.app}-${date}_${id.slice(0, 8)}.pdf`);
+  let out = keepSeparate ? fallback : path.join(PDF_DIR, `${L.app}-${date}.pdf`);
   const qs = new URLSearchParams({ ...opts, date, preview: '0' });
   const url = 'http://127.0.0.1:' + PORT + '/print.html?' + qs;
 
@@ -615,7 +621,7 @@ const routes = [];
 const route = (method, pattern, handler, opts = {}) =>
   routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), handler, ...opts });
 
-route('GET', '/api/ping', () => ({ ok: true, app: 'DailyHindi', lang: L.id }), { free: true, anyLang: true });
+route('GET', '/api/ping', () => ({ ok: true, app: APP_NAME, lang: L.id }), { free: true, anyLang: true });
 route('GET', '/api/days', () => ({ days: Q.days.all().map((r) => ({ ...r })), stats: stats() }));
 route('GET', '/api/saved', () => ({ items: Q.saved.all() }));
 
@@ -1183,7 +1189,7 @@ route('GET', '/api/backup', () => {
 
 // ?apply=0 → 파일 검사하고 요약만 / ?apply=1 → 실제로 교체
 route('POST', '/api/restore', (_, buf, url) => {
-  const bad = () => httpErr(400, 'DailyHindi 백업 파일이 아니거나 손상된 파일이에요.');
+  const bad = () => httpErr(400, `${APP_NAME} 백업 파일이 아니거나 손상된 파일이에요.`);
   if (!Buffer.isBuffer(buf) || buf.length < 512 || buf.subarray(0, 16).toString('latin1') !== 'SQLite format 3\0') throw bad();
   const tmp = path.join(DATA, `.restore-${process.pid}.db`);
   fs.writeFileSync(tmp, buf);
@@ -1197,7 +1203,7 @@ route('POST', '/api/restore', (_, buf, url) => {
     for (const ext of ['-wal', '-shm', '-journal']) fs.rmSync(tmp + ext, { force: true });
     if (!incoming) throw bad();
     const il = backupLang(tmp) || L.id; // 언어가 안 적힌 예전 백업: 문장이 있으면 힌디어, 비었으면 상관없음
-    if (il !== L.id) throw httpErr(400, `이 파일은 ${langOf(il).app} 기록이에요. 왼쪽 위에서 ${langOf(il).app}로 바꾼 뒤 불러오세요.`);
+    if (il !== L.id) throw httpErr(400, `이 파일은 ${langOf(il)?.app || il} 기록이에요. 왼쪽 위에서 ${langOf(il)?.app || il}로 바꾼 뒤 불러오세요.`);
     if (url.searchParams.get('apply') !== '1') return { incoming, current: summarize(db) };
 
     // 지금 데이터 보관 → 닫고 → 파일 교체 → 다시 열기 (실패하면 보관본으로 되돌림)
@@ -1282,6 +1288,7 @@ function release() {
 
 /** /api 요청 전: 기록 파일을 쓸 수 있는지. 못 쓰면 423과 함께 보낼 상태 */
 function syncGate() {
+  if (NEED_PICK) return { ...syncInfo(), state: 'pick' }; // 처음: 언어부터 고르기
   if (!SYNC.on) {
     if (!db && !openSafe()) return { ...syncInfo(), state: 'broken' };
     return null;
@@ -1306,8 +1313,8 @@ setInterval(() => {
   try { writeLock({ held: true }); } catch (e) { log('lock write failed', e.message); }
 }, LOCK_BEAT).unref?.();
 
-/** 고른 폴더 → 실제로 쓸 폴더 (이미 hindi.db가 있거나 이름이 DailyHindi면 그대로, 아니면 그 안에 DailyHindi) */
-const syncTarget = (p) => (Object.values(LANGS).some((x) => fs.existsSync(path.join(p, x.db))) || path.basename(p) === 'DailyHindi' ? p : path.join(p, 'DailyHindi'));
+/** 고른 폴더 → 실제로 쓸 폴더 (이미 기록 파일이 있거나 이름이 DailyLanguages면 그대로, 아니면 그 안에 DailyLanguages) */
+const syncTarget = (p) => (Object.values(LANGS).some((x) => fs.existsSync(path.join(p, x.db))) || [APP_NAME, 'DailyHindi'].includes(path.basename(p)) ? p : path.join(p, APP_NAME));
 function summarizeFile(file) {
   if (!fs.existsSync(file)) return null;
   let d;
@@ -1335,7 +1342,7 @@ route('POST', '/api/sync/pick', () => new Promise((resolve) => {
     'Add-Type -AssemblyName System.Windows.Forms',
     '$f = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }',
     '$d = New-Object System.Windows.Forms.FolderBrowserDialog',
-    "$d.Description = 'DailyHindi 기록을 둘 동기화 폴더'",
+    `$d.Description = '${APP_NAME} 기록을 둘 동기화 폴더'`,
     '$d.ShowNewFolderButton = $true',
     "if ($d.ShowDialog($f) -eq 'OK') { $d.SelectedPath }",
   ].join('; ');
@@ -1428,14 +1435,16 @@ route('POST', '/api/sync/open-folder', () => { if (SYNC.on && fs.existsSync(SYNC
 // ───────────────────────── 언어
 // 지금 언어와 언어 목록 (각 언어의 기록이 있는지)
 route('GET', '/api/lang', () => ({
-  lang: L.id,
+  lang: NEED_PICK ? null : L.id,
+  start: CFG.startLang || 'last',
   langs: LANG_IDS.map((id) => ({ id, app: LANGS[id].app, name: LANGS[id].name, glyph: LANGS[id].glyph, has: fs.existsSync(path.join(SYNC.on ? SYNC.dir : DATA, LANGS[id].db)) })),
 }), { free: true, anyLang: true });
 // 언어 바꾸기: 지금 기록 파일을 닫고(기기 연동 중이면 사용 중 표시도 내려놓고) 그 언어 파일을 엶
 route('POST', '/api/lang', (_, body) => {
   const id = String(body.lang || '');
   if (!LANGS[id]) throw httpErr(400, '모르는 언어예요.');
-  if (id === L.id) return { lang: L.id };
+  if (id === L.id && !NEED_PICK) return { lang: L.id };
+  NEED_PICK = false;
   release();
   try { db?.close(); } catch {}
   db = null;
@@ -1448,6 +1457,14 @@ route('POST', '/api/lang', (_, body) => {
   if (!SYNC.on) openSafe();
   log(`language: ${L.app}`);
   return { lang: L.id };
+}, { free: true, anyLang: true });
+// 시작 언어: 'last'(마지막으로 쓴 언어) 또는 언어 id
+route('POST', '/api/lang/start', (_, body) => {
+  const v = String(body.start || 'last');
+  if (v !== 'last' && !LANGS[v]) throw httpErr(400, '모르는 언어예요.');
+  if (v === 'last') delete CFG.startLang; else CFG.startLang = v;
+  writeCfg(CFG);
+  return { start: CFG.startLang || 'last' };
 }, { free: true, anyLang: true });
 
 // ───────────────────────── 복구
@@ -1523,7 +1540,7 @@ const server = http.createServer(async (req, res) => {
   // 화면이 처음부터 지금 언어를 알도록 (언어를 바꾸면 화면을 새로 불러옴)
   if (url.pathname === '/boot.js') {
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
-    res.end(`export const BOOT_LANG = ${JSON.stringify(L.id)};\n`);
+    res.end(`export const BOOT_LANG = ${JSON.stringify(L.id)};\nexport const BOOT_START = ${JSON.stringify(CFG.startLang || 'last')};\nexport const BOOT_PICK = ${NEED_PICK};\n`);
     return;
   }
   if (!url.pathname.startsWith('/api/')) return serveStatic(url.pathname, res);
@@ -1627,7 +1644,7 @@ function autoBackup() {
   } catch (e) { log('자동 백업 실패', e.message); }
 }
 
-server.listen(PORT, '127.0.0.1', () => { log(`DailyHindi → http://localhost:${PORT}`); autoBackup(); });
+server.listen(PORT, '127.0.0.1', () => { log(`${APP_NAME} → http://localhost:${PORT}`); autoBackup(); });
 
 setInterval(() => {
   if (Date.now() - lastSeen > IDLE_MS) { log('idle — 종료'); process.exit(0); }

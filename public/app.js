@@ -1,7 +1,8 @@
 import { VERSION, lastOpenStr, wordsOf, parsePaste, renderHindi, esc, fmtDate, weekday, todayStr, noteToHTML, noteToPlain, tagList, remapNoteChips, setHtmlLang } from './shared.js';
-import { BOOT_LANG } from './boot.js';
+import { BOOT_LANG, BOOT_START, BOOT_PICK } from './boot.js';
 import { langOf } from './lang.js';
 import { initLangMenu } from './langmenu.js';
+import { safeReload } from './reload.js';
 import { renderRoman, romanizeWord } from './roman.js';
 import { initMemo, memoToolbarHTML, serializeNote, refreshEmpty, reapplySelection, clearSelection, refreshSelBand, refreshMemoLinks } from './memo.js';
 import { drawLinks, linkWords } from './links.js';
@@ -47,7 +48,7 @@ async function api(method, url, body) {
     throw Object.assign(new Error('sync'), { status: 423 });
   }
   // 다른 창에서 언어를 바꿈 → 이 화면은 낡았으니 새로 불러옴 (메모 초안은 언어별로 보관돼 있음)
-  if (r.headers.get('x-dh-lang-changed')) { location.reload(); throw Object.assign(new Error('lang'), { status: 409 }); }
+  if (r.headers.get('x-dh-lang-changed')) { safeReload(); throw Object.assign(new Error('lang'), { status: 409 }); }
   if (!r.ok) {
     const msg = await r.text();
     toast(esc(msg || '오류가 났어요'));
@@ -951,7 +952,7 @@ function bindPaste() {
 }
 
 // 초안은 화면과 따로 보관하고, 같은 문장의 저장은 한 번에 하나씩 보냄.
-const NOTE_DRAFTS_KEY = L.id === 'hi' ? 'dailyhindi-note-drafts' : `${L.app.toLowerCase()}-note-drafts`;
+const NOTE_DRAFTS_KEY = `${L.app.toLowerCase()}-note-drafts`; // 언어마다 따로 (힌디어는 예전 이름 dailyhindi-note-drafts 그대로)
 const noteSavers = new Map();
 try {
   for (const [sid, base, text, attempts] of JSON.parse(sessionStorage.getItem(NOTE_DRAFTS_KEY) || '[]')) {
@@ -2070,4 +2071,10 @@ setInterval(() => fetch('/api/ping').then((r) => {
   retrySaves();
   loadSync().then(() => { const c = $('#foot .sync-line'); if (c) c.outerHTML = syncChipHTML(); });
 }).catch(() => ($('#offline').hidden = false)), 60 * 1000);
-loadSync().finally(() => { loadDays(); go(); });
+// 바로가기로 켬(?start): 시작 언어를 정해 뒀고 지금과 다르면 그 언어로 바꾸고 다시 불러옴 (서버가 이미 켜져 있던 경우)
+const startReq = new URLSearchParams(location.search).has('start');
+if (startReq) history.replaceState(null, '', location.pathname + location.hash);
+if (startReq && !BOOT_PICK && BOOT_START !== 'last' && BOOT_START !== L.id) {
+  fetch('/api/lang', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ lang: BOOT_START }) })
+    .finally(() => location.reload());
+} else loadSync().finally(() => { loadDays(); go(); });

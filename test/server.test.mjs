@@ -36,7 +36,8 @@ before(async () => {
     cwd: ROOT, env: { ...process.env, PORT: String(PORT), DAILYHINDI_DATA: dir }, stdio: 'ignore',
   });
   for (let i = 0; i < 100; i++) {
-    try { if ((await fetch(B + '/api/ping')).ok) return; } catch {}
+    // 처음 켠 서버는 언어부터 골라야 함 (어느 언어도 기본이 아님) → 테스트는 힌디어로
+    try { if ((await fetch(B + '/api/ping')).ok) { await fetch(B + '/api/lang', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ lang: 'hi' }) }); return; } } catch {}
     await new Promise((r) => setTimeout(r, 100));
   }
   throw new Error('test server did not start');

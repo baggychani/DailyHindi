@@ -1,4 +1,4 @@
-﻿# DailyHindi launcher: wait for the local server before opening the app window.
+﻿# DailyLanguages launcher: wait for the local server before opening the app window.
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $port = 5178
 $url = "http://127.0.0.1:$port/"
@@ -10,19 +10,19 @@ function Test-Up {
   try {
     $response = Invoke-WebRequest -UseBasicParsing -TimeoutSec 1 -Uri ($url + 'api/ping') -ErrorAction Stop
     $ping = $response.Content | ConvertFrom-Json -ErrorAction Stop
-    return $response.StatusCode -eq 200 -and $ping.ok -eq $true -and $ping.app -eq 'DailyHindi'
+    return $response.StatusCode -eq 200 -and $ping.ok -eq $true -and $ping.app -in @('DailyLanguages', 'DailyHindi')
   } catch { return $false }
 }
 
 function Show-LaunchError($message) {
   Add-Type -AssemblyName PresentationFramework
-  [System.Windows.MessageBox]::Show($message, 'DailyHindi') | Out-Null
+  [System.Windows.MessageBox]::Show($message, 'DailyLanguages') | Out-Null
 }
 
 if (-not (Test-Up)) {
   $node = (Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
   if (-not $node) {
-    Show-LaunchError 'DailyHindi를 시작하려면 Node.js 22.13 이상이 필요합니다. https://nodejs.org 에서 설치해 주세요.'
+    Show-LaunchError 'DailyLanguages를 시작하려면 Node.js 22.13 이상이 필요합니다. https://nodejs.org 에서 설치해 주세요.'
     exit 1
   }
 
@@ -73,5 +73,6 @@ $edge = @(
   "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe"
 ) | Where-Object { Test-Path $_ } | Select-Object -First 1
 
-if ($edge) { Start-Process -FilePath $edge -ArgumentList @("--app=$url", '--window-size=1360,920') }
-else { Start-Process $url }
+$open = $url + '?start=1' # 시작 언어 설정을 따르라는 표시
+if ($edge) { Start-Process -FilePath $edge -ArgumentList @("--app=$open", '--window-size=1360,920') }
+else { Start-Process $open }

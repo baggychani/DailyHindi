@@ -1,5 +1,7 @@
 // 단어 선택 · 메모 칸(칩 편집기) · 끌어다 넣기
 import { chipHTML, chipMarkup, chipLabel, bulHTML, arrHTML, cfxHTML, esc } from './shared.js';
+import { BOOT_LANG } from './boot.js';
+import { langOf } from './lang.js';
 import { drawBand } from './marks.js';
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -493,7 +495,7 @@ function updatePicker(note) {
     picker.panel.innerHTML = choices.length ? choices.map(({ text, idx, gloss }, i) => {
       const repeated = words.some((word) => word.idx !== idx && word.text === text);
       return `<button type="button" id="memo-word-${i}" role="option" aria-selected="false" tabindex="-1" data-word-choice="${i}">
-        <span lang="${document.documentElement.dataset.lang || 'hi'}">${esc(text)}</span>${gloss ? `<small>${esc(gloss)}</small>` : ''}${repeated ? `<small class="word-position">${idx + 1}번째</small>` : ''}</button>`;
+        <span lang="${langOf(BOOT_LANG).html}">${esc(text)}</span>${gloss ? `<small>${esc(gloss)}</small>` : ''}${repeated ? `<small class="word-position">${idx + 1}번째</small>` : ''}</button>`;
     }).join('') : '<small class="no-words" role="status">일치하는 단어가 없어요.</small>';
     note.removeAttribute('aria-activedescendant');
     positionPicker();

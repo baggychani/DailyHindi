@@ -1,9 +1,9 @@
 {
-  "name": "dailyhindi",
+  "name": "dailylanguages",
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "DailyHindi - 하루 다섯 문장씩",
+  "description": "DailyLanguages - 하루 다섯 문장씩 (DailyHindi, DailySpanish …)",
   "author": "Bae Gichan",
   "license": "UNLICENSED",
   "scripts": {

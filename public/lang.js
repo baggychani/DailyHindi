@@ -1,4 +1,5 @@
 // 언어 설정: 언어마다 다른 것은 전부 여기에. 서버와 화면이 함께 씀 (DOM 없음)
+// 프로그램 이름은 APP_NAME. 어느 언어도 기본이 아님 (처음 켜면 고름, 그다음은 시작 언어 설정)
 // 기록은 언어마다 다른 파일(db)이라 서로 섞이지 않음
 //
 // 새 언어를 넣으려면: 아래에 항목 하나 추가 (예문 ex는 표시 코드 설명·사용법·AI 요청문에 쓰임)
@@ -50,8 +51,9 @@ export const LANGS = {
   },
 };
 export const LANG_IDS = Object.keys(LANGS);
-export const DEFAULT_LANG = 'hi';
-export const langOf = (id) => LANGS[id] || LANGS[DEFAULT_LANG];
+export const APP_NAME = 'DailyLanguages';
+/** 언어 설정. 모르는 id면 null (호출하는 쪽이 정해야 함) */
+export const langOf = (id) => LANGS[id] || null;
 
 /** 언어 색 CSS 변수 (style 속성에 넣음) */
 export const langVars = (L) => `--lc:${L.color.text};--lcd:${L.color.dark};--lg:${L.color.glyph}`;

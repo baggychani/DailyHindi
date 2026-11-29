@@ -1,5 +1,6 @@
 // 사이드바 맨 위 앱 이름(DailyHindi)을 누르면 언어 목록 → 고르면 그 언어 기록으로 바꾸고 새로고침
 import { LANGS, langVars } from './lang.js';
+import { BOOT_START } from './boot.js';
 import { esc } from './shared.js';
 
 const CHECK = '<svg class="lm-check" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.4 3 3 6-6.4"/></svg>';
@@ -21,6 +22,7 @@ export function initLangMenu(L, hooks = {}) {
   old.replaceWith(brand);
 
   let menu = null;
+  let start = BOOT_START; // 'last' 또는 언어 id
   const close = () => {
     menu?.remove(); menu = null;
     brand.setAttribute('aria-expanded', 'false');
@@ -40,8 +42,19 @@ export function initLangMenu(L, hooks = {}) {
         <span class="lm-n">Daily<i>${esc(x.appIt)}</i></span>
         <small>${esc(x.name)}</small>
         ${x.id === L.id ? CHECK : ''}
-      </button>`).join('');
+      </button>`).join('') + `
+      <div class="lm-sep"></div>
+      <label class="lm-start"><span>시작 언어</span>
+        <select>${[['last', '마지막으로 쓴 언어'], ...Object.values(LANGS).map((x) => [x.id, x.app])].map(([v, t]) => `<option value="${v}" ${v === start ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>`;
     brand.after(menu);
+    menu.querySelector('.lm-start select').addEventListener('change', async (e) => {
+      const v = e.target.value;
+      try {
+        const r = await fetch('/api/lang/start', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ start: v }) });
+        if (r.ok) start = (await r.json()).start;
+      } catch {}
+      e.target.value = start;
+    });
     brand.setAttribute('aria-expanded', 'true');
     addEventListener('mousedown', outside, true);
     addEventListener('keydown', onKey, true);

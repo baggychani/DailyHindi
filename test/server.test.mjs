@@ -103,6 +103,20 @@ test('단어장: 뜻 단 것만, vocab=no는 빼기', async () => {
   assert.equal((await ok('GET', '/api/days')).stats.words, 1);
 });
 
+test('원형: 저장 · 단어장은 원형으로 묶음 · 표시 코드', async () => {
+  const d = await ok('GET', `/api/day/${DATE}`);
+  const w = d.sentences[0].words.find((x) => x.idx === 1) || {};
+  const before = [w.gender || null, w.gloss || '', w.note || '', (w.tags || '').split(',').filter(Boolean), w.lemma || ''];
+  await ok('PUT', `/api/sentences/${sid}/words/1`, { gender: w.gender, gloss: '나를', note: w.note, tags: before[3], lemma: 'मैं', before });
+  // 원형을 안 보던 예전 화면(before 4칸)이어도 원형이 비어 있으면 통과, 원형이 다르면 막음
+  assert.equal((await call('PUT', `/api/sentences/${sid}/words/1`, { gloss: 'x', before: [w.gender || null, '나를', w.note || '', before[3], ''] })).status, 409);
+  const v = await ok('GET', '/api/vocab');
+  const it = v.items.find((i) => i.key === 'मैं');
+  assert.ok(it && it.forms.includes('मुझे'));
+  const code = await ok('GET', `/api/day/${DATE}`);
+  assert.equal(code.sentences[0].words.find((x) => x.idx === 1).lemma, 'मैं');
+});
+
 test('검색: 메모 칩 속 번호는 안 걸림', async () => {
   await ok('PATCH', `/api/sentences/${sid}`, { note: `칩 [[चाय|${sid}:2]] 설명` });
   assert.equal((await ok('GET', `/api/search?q=${encodeURIComponent(`${sid}:2`)}`)).items.length, 0);
@@ -113,7 +127,9 @@ test('보안: 다른 사이트 요청 · 잘못된 Host · 이상한 요청', as
   assert.equal((await call('GET', '/api/backup', undefined, { 'sec-fetch-site': 'cross-site' })).status, 403);
   assert.equal((await call('POST', `/api/sentences/${sid}/move`, { dir: 1 }, { origin: 'https://evil.example' })).status, 403);
   assert.equal((await call('PATCH', '/api/phrases/1', 'null')).status, 400);
-  assert.equal((await call('POST', `/api/day/${DATE}/import`, { text: 'x'.repeat(3 * 1024 * 1024) })).status, 413);
+  // 너무 큰 요청: 서버가 413을 보내고 연결을 끊음. 보내는 도중에 끊기면 연결 오류로 보일 수도 있음 (둘 다 거절된 것)
+  const big = await call('POST', `/api/day/${DATE}/import`, { text: 'x'.repeat(3 * 1024 * 1024) }).catch(() => ({ status: 413 }));
+  assert.equal(big.status, 413);
   assert.equal((await ok('GET', '/api/ping')).ok, true); // 큰 요청 뒤에도 정상
   assert.equal((await call('GET', '/../server.mjs')).status, 404);
 });

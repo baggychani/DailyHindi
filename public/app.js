@@ -1205,7 +1205,7 @@ async function openPop(sid, idx, el) {
   el.classList.add('active');
 
   pop.innerHTML = `
-    <div class="pop-h"><span class="pop-w" lang="hi">${esc(tok.text)}</span></div>
+    <div class="pop-h"><span class="pop-w" lang="hi">${esc(tok.text)}</span><button class="pop-x" id="popClear" title="표시 지우기" aria-label="표시 지우기"><svg viewBox="0 0 20 20" width="16" height="16"><path d="M8.2 15.5 3.9 11.2a1.4 1.4 0 0 1 0-2l5.5-5.5a1.4 1.4 0 0 1 2 0l4.3 4.3a1.4 1.4 0 0 1 0 2l-6 6M7 7l6.2 6.2M8.2 15.5H16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
     <div class="lbl"><span>성별</span></div>
     <div class="seg">
       <button data-g="" title="단축키 0">없음</button>
@@ -1214,33 +1214,35 @@ async function openPop(sid, idx, el) {
     </div>
     <div class="lbl"><span>뜻</span></div>
     <input class="in" id="popGloss" maxlength="120" value="${esc(popState.gloss)}" />
-    <label class="lbl" for="popTags">태그</label>
-    <input class="in" id="popTags" value="${esc(popState.tags)}" spellcheck="false" autocomplete="off" />
+    <div class="pop-2">
+      <div><label class="lbl" for="popLemma">원형</label><input class="in" id="popLemma" lang="hi" maxlength="120" value="${esc(popState.lemma)}" spellcheck="false" autocomplete="off" /></div>
+      <div><label class="lbl" for="popTags">태그</label><input class="in" id="popTags" value="${esc(popState.tags)}" spellcheck="false" autocomplete="off" /></div>
+    </div>
     <div class="lbl"><span>발음</span><kbd id="romState">${romNow === romAuto ? '자동' : '수정됨'}</kbd></div>
     <input class="in" id="popRom" value="${esc(romNow)}" spellcheck="false" />
     <div class="lbl"><span>메모</span></div>
     <textarea class="in pop-note" id="popNote">${esc(popState.note)}</textarea>
-    <div class="sugg" id="popSugg"></div>
-    <div class="pop-f"><span>Esc 닫기 · Enter 저장</span><span class="sp"></span><button id="popClear">표시 지우기</button></div>`;
+    <div class="sugg" id="popSugg"></div>`;
   pop.hidden = false;
   syncSeg();
   placePop(el);
 
   $('#popGloss').addEventListener('input', (e) => { popState.gloss = e.target.value; saveWordSoon(); });
   $('#popTags').addEventListener('input', (e) => { popState.tags = e.target.value; saveWordSoon(); });
+  $('#popLemma').addEventListener('input', (e) => { popState.lemma = e.target.value; saveWordSoon(); });
   const note = $('#popNote');
   const grow = () => { note.style.height = 'auto'; note.style.height = Math.min(note.scrollHeight + 2, 260) + 'px'; };
   grow();
   note.addEventListener('input', (e) => { popState.note = e.target.value; grow(); saveWordSoon(); });
   $('#popRom').addEventListener('input', (e) => { popState.rom = e.target.value; saveRomSoon(); });
-  for (const id of ['#popGloss', '#popTags', '#popRom'])
+  for (const id of ['#popGloss', '#popLemma', '#popTags', '#popRom'])
     $(id).addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
       e.preventDefault();
       closePop();
     });
   $('#popClear').addEventListener('click', () => {
-    Object.assign(popState, { gender: null, gloss: '', note: '', tags: '' });
+    Object.assign(popState, { gender: null, gloss: '', note: '', tags: '', lemma: '' });
     saveWordSoon.flush();
     closePop();
   });
@@ -1260,6 +1262,7 @@ async function openPop(sid, idx, el) {
     popState.gender = it.gender;
     popState.gloss = it.gloss || popState.gloss;
     $('#popGloss').value = popState.gloss;
+    if (it.lemma && !popState.lemma.trim()) { popState.lemma = it.lemma; $('#popLemma').value = it.lemma; }
     syncSeg();
     saveWordSoon.flush();
   }));
@@ -1290,7 +1293,7 @@ function setGender(g) {
 }
 
 // 팝업에서 실제로 바뀐 게 있을 때만 저장 (열고 닫기만 하면 저장·다시 그리기·최근 표시 시각 갱신 없음)
-const wordKey = (p) => JSON.stringify([p.gender || null, p.gloss.trim(), p.note.trim(), tagList(p.tags)]);
+const wordKey = (p) => JSON.stringify([p.gender || null, p.gloss.trim(), p.note.trim(), tagList(p.tags), p.lemma.trim() === p.surface ? '' : p.lemma.trim()]);
 // 저장은 한 줄로 차례대로 (앞 저장이 끝난 값을 before로 보내야 서버의 "다른 창에서 바뀜" 검사가 맞음)
 let wordChain = Promise.resolve();
 const saveWordSoon = debounce(() => {
@@ -1305,7 +1308,7 @@ const saveWordSoon = debounce(() => {
 }, 450);
 async function putWord(p, key, before) {
   try {
-    const r = await api('PUT', `/api/sentences/${p.sid}/words/${p.idx}`, { gender: p.gender, gloss: p.gloss, note: p.note, tags: tagList(p.tags), before: JSON.parse(before) });
+    const r = await api('PUT', `/api/sentences/${p.sid}/words/${p.idx}`, { gender: p.gender, gloss: p.gloss, note: p.note, tags: tagList(p.tags), lemma: p.lemma, before: JSON.parse(before) });
     const s = findSent(p.sid);
     if (s) { s.words = r.words; rerenderHi(p.sid); }
     loadDays();
@@ -1384,7 +1387,7 @@ async function openPhrase(sid, id) {
   phState = { sid, id, gloss: p.gloss || '', note: p.note || '', tags: tagList(p.tags).join(', '), surface: p.surface };
   drawSent(sid);
   pop.innerHTML = `
-    <div class="pop-h"><span class="pop-w" lang="hi">${esc(p.surface)}</span><span class="pop-k">구</span></div>
+    <div class="pop-h"><span class="pop-w" lang="hi">${esc(p.surface)}</span><span class="pop-k">구</span><button class="pop-x" id="phDel" title="구 지우기" aria-label="구 지우기"><svg viewBox="0 0 20 20" width="16" height="16"><path d="M8.2 15.5 3.9 11.2a1.4 1.4 0 0 1 0-2l5.5-5.5a1.4 1.4 0 0 1 2 0l4.3 4.3a1.4 1.4 0 0 1 0 2l-6 6M7 7l6.2 6.2M8.2 15.5H16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
     <div class="lbl"><span>뜻</span></div>
     <input class="in" id="phGloss" maxlength="80" value="${esc(phState.gloss)}" />
     <label class="lbl" for="phTags">태그</label>
@@ -1392,7 +1395,7 @@ async function openPhrase(sid, id) {
     <div class="lbl"><span>메모</span></div>
     <textarea class="in pop-note" id="phNote">${esc(phState.note)}</textarea>
     <div class="sugg" id="phSugg"></div>
-    <div class="pop-f"><span>Esc 닫기 · Enter 저장</span><span class="sp"></span><button id="phDel">구 지우기</button></div>`;
+`;
   pop.hidden = false;
   placePhrasePop();
   const gl = $('#phGloss'), note = $('#phNote');
@@ -1537,6 +1540,7 @@ function codeRefHTML() {
     ])}
     ${helpSec('명령', [
       [hc('word'), `단어 성별·뜻·태그·메모. ${hc('word चाय g=f gloss="차" note="चाय पीना 차를 마시다"')} · 성별 지우기는 <code>g=-</code>`],
+      [hc('lemma='), `원형 (사전형). 단어장은 원형으로 묶임. ${hc('word गया gloss="갔다" lemma="जाना"')}`],
       [hc('tag='), `태그 (쉼표로 여러 개, 빈 값이면 지우기). ${hc('word मुझे gloss="나에게" tag="여격"')}`],
       [hc('vocab=no'), `word·phrase 줄 끝에 붙이면 단어장에 안 넣음. 뜻 없는 단어·구는 원래 안 들어감. ${hc('word है gloss="이다" vocab=no')}`],
       [hc('phrase'), `구: 뜻·태그·메모 (이어진 단어 둘 이상). ${hc('phrase "पसंद है" gloss="좋아하다"')}`],

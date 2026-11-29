@@ -124,8 +124,15 @@ function openDb() {
   if (!db.prepare(`PRAGMA table_info(words)`).all().some((c) => c.name === 'tags')) {
     db.exec(`ALTER TABLE words ADD COLUMN tags TEXT NOT NULL DEFAULT ''`);
   }
-  // 원형 칸은 화면에서 뺐음 → 남아 있던 원형은 메모로 옮김 (한 번만 일어남)
-  db.exec(`UPDATE words SET note = CASE WHEN note = '' THEN '원형: ' || lemma ELSE note || char(10) || '원형: ' || lemma END, lemma = '' WHERE lemma <> ''`);
+  // 원형 칸 다시 씀: 예전에 메모로 옮겨 두었던 "원형: …" 줄을 원형 칸으로 되돌림 (파일마다 한 번, user_version 1)
+  if (db.prepare('PRAGMA user_version').get().user_version < 1) {
+    const up = db.prepare(`UPDATE words SET lemma = ?, note = ? WHERE id = ?`);
+    for (const w of db.prepare(`SELECT id, note FROM words WHERE lemma = '' AND note LIKE '%원형:%'`).all()) {
+      const m = /^원형:[ \t]*(\S[^\n]*?)[ \t]*$/m.exec(w.note);
+      if (m) up.run(m[1].slice(0, 120), w.note.replace(m[0], '').replace(/\n{2,}/g, '\n').trim(), w.id);
+    }
+    db.exec('PRAGMA user_version = 1');
+  }
 
   // 발음(로마자) 수정값: 단어 표기형 하나당 하나, 모든 문장에 공통 적용
   db.exec(`CREATE TABLE IF NOT EXISTS pron (surface TEXT PRIMARY KEY, rom TEXT NOT NULL)`);
@@ -228,7 +235,7 @@ function openDb() {
         surface = excluded.surface, lemma = excluded.lemma, gender = excluded.gender, gloss = excluded.gloss,
         note = excluded.note, tags = excluded.tags, updated_at = datetime('now','localtime')`),
     lookup: db.prepare(`
-      SELECT w.gender, w.gloss, s.date FROM words w JOIN sentences s ON s.id = w.sentence_id
+      SELECT w.gender, w.gloss, w.lemma, s.date FROM words w JOIN sentences s ON s.id = w.sentence_id
       WHERE w.surface = ? AND NOT (w.sentence_id = ? AND w.idx = ?) AND (w.gender IS NOT NULL OR w.gloss <> '')
       ORDER BY s.date DESC, w.updated_at DESC LIMIT 6`),
     links: db.prepare(`SELECT id, a, b, dir, label, a_ph, b_ph, style FROM links WHERE sentence_id = ? ORDER BY id`),
@@ -285,8 +292,11 @@ const cleanTags = (v) => [...new Set((Array.isArray(v) ? v : String(v ?? '').spl
   .map((t) => String(t).replace(/[,\s]+/g, ' ').trim().slice(0, 20)).filter(Boolean))].slice(0, 6).join(',');
 
 /** 단어 표시 비교용: 저장할 때와 같은 방식으로 다듬은 [성별, 뜻, 메모, 태그] */
-const wordKey = (w) => JSON.stringify([w.gender === 'm' || w.gender === 'f' ? w.gender : null,
-  cut(String(w.gloss || '').trim(), LIM.gloss), cut(String(w.note || '').trim(), LIM.note), tagList(cleanTags(w.tags))]);
+const wordKey = (w, surface = '') => {
+  const lemma = cut(String(w.lemma || '').trim(), LIM.gloss);
+  return JSON.stringify([w.gender === 'm' || w.gender === 'f' ? w.gender : null,
+    cut(String(w.gloss || '').trim(), LIM.gloss), cut(String(w.note || '').trim(), LIM.note), tagList(cleanTags(w.tags)), lemma === surface ? '' : lemma]);
+};
 
 const idxList = (s) => String(s).split(',').filter(Boolean).map(Number);
 const marksOf = (sid) => Q.marks.all(sid).map((m) => ({ id: m.id, kind: m.kind, color: m.color, a: m.a, b: m.b }));
@@ -725,8 +735,9 @@ function applyBlock(b) {
   const toks = wordsOf(s.hi);
   for (const w of b.words) {
     const gender = w.gender || null, gloss = cut(w.gloss, LIM.gloss), note = cut(w.note, LIM.note), tags = cleanTags(w.tags);
-    if (!(gender || gloss || note || tags)) continue;
-    Q.wordUpsert.run(sid, w.idx, toks[w.idx].text, '', gender, gloss, note, tags);
+    if (!(gender || gloss || note || tags || w.lemma)) continue;
+    const lemma = cut(String(w.lemma || '').trim(), LIM.gloss);
+    Q.wordUpsert.run(sid, w.idx, toks[w.idx].text, lemma === toks[w.idx].text ? '' : lemma, gender, gloss, note, tags);
     db.prepare(`UPDATE words SET novocab = ? WHERE sentence_id = ? AND idx = ?`).run(w.novocab ? 1 : 0, sid, w.idx);
   }
   for (const p of b.phrases) {
@@ -948,8 +959,9 @@ route('PUT', '/api/sentences/:id/words/:idx', ({ id, idx }, body) => {
   if (!tok) throw httpErr(400, '단어 위치가 맞지 않아요.');
   // 창 두 개에서 같은 단어를 고칠 때: 이 창이 마지막으로 본 값(before)과 지금 저장된 값이 다르면 덮어쓰지 않음
   if (body.before) {
-    const cur = db.prepare(`SELECT gender, gloss, note, tags FROM words WHERE sentence_id = ? AND idx = ?`).get(id, Number(idx)) || {};
-    if (wordKey(cur) !== wordKey({ gender: body.before[0], gloss: body.before[1], note: body.before[2], tags: body.before[3] })) {
+    const cur = db.prepare(`SELECT gender, gloss, note, tags, lemma FROM words WHERE sentence_id = ? AND idx = ?`).get(id, Number(idx)) || {};
+    const [gender, gloss, note, tags, lemma] = body.before;
+    if (wordKey(cur, tok.text) !== wordKey({ gender, gloss, note, tags, lemma }, tok.text)) {
       throw httpErr(409, '다른 창에서 이 단어가 바뀌었어요. 새로고침 후 다시 고쳐 주세요.');
     }
   }

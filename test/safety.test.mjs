@@ -38,6 +38,8 @@ function oldDb(file) {
     CREATE TABLE phrases (id INTEGER PRIMARY KEY AUTOINCREMENT, sentence_id INTEGER NOT NULL, a INTEGER NOT NULL, b INTEGER NOT NULL, surface TEXT NOT NULL, gloss TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')), UNIQUE (sentence_id, a, b));
     INSERT INTO sentences (date, pos, ko, hi, note) VALUES ('2026-10-01', 1, '나는 차를 좋아해', 'मुझे चाय पसंद है।', '예전 메모');
     INSERT INTO words (sentence_id, idx, surface, gender, gloss) VALUES (1, 1, 'चाय', 'f', '차');
+    INSERT INTO words (sentence_id, idx, surface, gloss, note) VALUES (1, 2, 'पसंद', '좋아함', '원형: पसंद करना
+केवल 메모');
     INSERT INTO links (sentence_id, a, b, label) VALUES (1, '0', '2', '주어');
     INSERT INTO marks (sentence_id, kind, color, a, b) VALUES (1, 'hl', 'g', 1, 1);
     INSERT INTO phrases (sentence_id, a, b, surface, gloss) VALUES (1, 2, 3, 'पसंद है', '좋아하다');`);
@@ -55,6 +57,8 @@ test('예전 형식 파일: 새 코드가 고치기 전에 그대로 복사해 �
   assert.equal(x.note, '예전 메모');
   assert.equal(x.words[0].gloss, '차');
   assert.equal(x.words[0].tags, '');
+  // 예전에 메모로 옮겨 두었던 원형은 원형 칸으로 돌아옴
+  assert.deepEqual([x.words[1].lemma, x.words[1].note], ['पसंद करना', 'केवल 메모']);
   assert.deepEqual([x.links[0].label, x.links[0].bPh, x.links[0].style], ['주어', false, '']);
   assert.deepEqual([x.marks[0].kind, x.marks[0].color], ['hl', 'g']);
   assert.equal(x.phrases[0].gloss, '좋아하다');

@@ -25,7 +25,7 @@ export const KIND_LABEL = { hl: '형광펜', ul: '밑줄', circle: '동그라미
 const COLORS = { y: 'y', g: 'g', p: 'p', o: 'o', yellow: 'y', green: 'g', pink: 'p', orange: 'o', 노랑: 'y', 초록: 'g', 분홍: 'p', 주황: 'o' };
 const DIRS = { '->': 'fwd', '<-': 'back', '<->': 'both', '--': 'none' };
 const ARROW = Object.fromEntries(Object.entries(DIRS).map(([k, v]) => [v, k]));
-const KEYS = { g: 'g', gender: 'g', 성별: 'g', gloss: 'gloss', 뜻: 'gloss', note: 'note', 메모: 'note', color: 'color', c: 'color', 색: 'color', label: 'label', 라벨: 'label', rom: 'rom', tag: 'tag', tags: 'tag', 태그: 'tag', to: 'to', from: 'from', style: 'style', 선: 'style', vocab: 'vocab', 단어장: 'vocab' };
+const KEYS = { g: 'g', gender: 'g', 성별: 'g', gloss: 'gloss', 뜻: 'gloss', note: 'note', 메모: 'note', color: 'color', c: 'color', 색: 'color', label: 'label', 라벨: 'label', rom: 'rom', tag: 'tag', tags: 'tag', 태그: 'tag', lemma: 'lemma', 원형: 'lemma', to: 'to', from: 'from', style: 'style', 선: 'style', vocab: 'vocab', 단어장: 'vocab' };
 /** vocab=no → 단어장에서 뺌 */
 const NOVOCAB = (v) => { const x = String(v).trim().toLowerCase(); if (['no', 'off', 'n', '0', 'x', '아니오', '안함', '빼기'].includes(x)) return true; if (['yes', 'on', 'y', '1', 'o', '예', '넣기', ''].includes(x)) return false; return null; };
 const PH_WORDS = new Set(['phrase', '구']);
@@ -331,10 +331,11 @@ export function parseCode(code, sentences, opt = {}) {
           w.gender = g === 'm' || g === 'f' ? g : null;
         }
         if ('gloss' in kv) w.gloss = kv.gloss.trim();
+        if ('lemma' in kv) w.lemma = kv.lemma.trim();
         if ('note' in kv) w.note = kv.note.trim();
         if ('tag' in kv) w.tags = tagList(kv.tag);
         if ('vocab' in kv) { w.novocab = NOVOCAB(kv.vocab); if (w.novocab == null) fail('vocab은 no(단어장에서 빼기)나 yes예요'); }
-        if (!('g' in kv || 'gloss' in kv || 'note' in kv || 'tag' in kv)) fail('g, gloss, tag, note 중 하나는 있어야 해요');
+        if (!('g' in kv || 'gloss' in kv || 'note' in kv || 'tag' in kv || 'lemma' in kv)) fail('g, gloss, lemma, tag, note 중 하나는 있어야 해요');
         B.words.set(w.idx, w);
       } else if (cmd === 'phrase') {
         if (r.idxs.length < 2 || !contiguous(r.idxs)) fail('phrase는 이어진 단어 두 개 이상이에요');
@@ -396,7 +397,7 @@ function canon(x) {
     else for (const i of idxs) pen.set(`${m.kind}${i}`, m.color || '');
   }
   return {
-    words: x.words.map((w) => `${w.idx}|${w.gender || ''}|${w.gloss || ''}|${tagList(Array.isArray(w.tags) ? w.tags.join(',') : w.tags).join(',')}|${w.note || ''}|${w.novocab ? 1 : 0}`).sort(),
+    words: x.words.map((w) => `${w.idx}|${w.gender || ''}|${w.gloss || ''}|${w.lemma || ''}|${tagList(Array.isArray(w.tags) ? w.tags.join(',') : w.tags).join(',')}|${w.note || ''}|${w.novocab ? 1 : 0}`).sort(),
     phrases: x.phrases.map((p) => `${p.a}-${p.b}|${p.gloss || ''}|${tagList(Array.isArray(p.tags) ? p.tags.join(',') : p.tags).join(',')}|${p.note || ''}|${p.novocab ? 1 : 0}`).sort(),
     pen: [...[...pen].map(([k, c]) => `${k}${c}`), ...[...circles].map((c) => `o${c}`)].sort(),
     links: x.links.map((l) => `${l.a.join(',')}>${l.b.join(',')}|${l.dir}|${l.label || ''}|${l.aPh ? 1 : 0}${l.bPh ? 1 : 0}|${l.style || ''}`).sort(),
@@ -414,11 +415,11 @@ export function planApply(sentences, blocks, pron = {}) {
   return blocks.map((b) => {
     const s = sentences.find((x) => x.id === b.sid);
     const before = canon({
-      words: (s.words || []).filter((w) => w.gender || w.gloss || w.note || tagList(w.tags).length), phrases: s.phrases || [],
+      words: (s.words || []).filter((w) => w.gender || w.gloss || w.note || w.lemma || tagList(w.tags).length), phrases: s.phrases || [],
       marks: s.marks || [], links: s.links || [], breaks: s.breaks || [], note: s.note,
     });
     const after = canon({
-      words: b.words.filter((w) => w.gender || w.gloss || w.note || w.tags?.length), phrases: b.phrases.filter((p) => p.gloss || p.note || p.tags?.length),
+      words: b.words.filter((w) => w.gender || w.gloss || w.note || w.lemma || w.tags?.length), phrases: b.phrases.filter((p) => p.gloss || p.note || p.tags?.length),
       marks: b.marks, links: b.links, breaks: b.breaks, note: b.memo ?? '',
     });
     const parts = Object.keys(KIND_NAME)
@@ -474,6 +475,7 @@ export function toCode(sentences, only = null, opt = {}) {
       const kv = [];
       if (a.gender) kv.push(`g=${a.gender}`);
       if (a.gloss) kv.push(`gloss=${quote(a.gloss)}`);
+      if (a.lemma) kv.push(`lemma=${quote(a.lemma)}`);
       if (tagList(a.tags).length) kv.push(`tag=${quote(tagList(a.tags).join(', '))}`);
       if (a.note) kv.push(`note=${quote(a.note)}`);
       if (kv.length && a.novocab) kv.push('vocab=no');
@@ -518,7 +520,8 @@ export function toCode(sentences, only = null, opt = {}) {
 // ───────────────────────── AI용 요청문
 const SPEC = `## 문법 (한 줄에 명령 하나, # 으로 시작하면 주석)
 sentence 2                                  이 아래는 2번 문장
-word 단어 g=m gloss="뜻" tag="태그" note="설명"  단어 성별(m/f)·뜻·태그·메모. 필요한 것만 써도 됨
+word 단어 g=m gloss="뜻" lemma="원형" tag="태그" note="설명"  단어 성별(m/f)·뜻·원형·태그·메모. 필요한 것만 써도 됨
+                                            원형: 활용된 단어의 사전형 (गया → जाना, अच्छी → अच्छा). 단어장은 원형으로 묶임. 그대로면 안 씀
                                             태그: 형태·문법 같은 아주 짧은 꼬리표 (사격, 복수, 완료형 등). 하나에 한 단어, 쉼표로 여러 개
 phrase "단어 단어" gloss="뜻" tag="태그" note="설명"  이어진 여러 단어(구·숙어)의 뜻·태그(후치사구 등)
 hl 단어들 color=y                             형광펜 (y 노랑, g 초록, p 분홍, o 주황)

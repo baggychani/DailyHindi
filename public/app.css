@@ -95,17 +95,18 @@ button { font: inherit; color: inherit; cursor: pointer; user-select: none; -web
   position: absolute; z-index: 45; left: 8px; right: 8px; top: 46px; padding: 4px; border-radius: 10px;
   background: var(--card); box-shadow: var(--shadow); animation: fade .1s;
 }
-.lm-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 8px; border: 0; background: none; border-radius: 7px; text-align: left; }
+.lm-item { display: flex; align-items: center; gap: 9px; width: 100%; height: 34px; padding: 0 8px; border: 0; background: none; border-radius: 6px; text-align: left; }
 .lm-item:hover { background: var(--hover); }
 .lm-item.busy { opacity: .6; }
-.lm-item .logo { width: 28px; height: 28px; font-size: 16px; flex: none; }
-.lm-t { display: flex; flex-direction: column; min-width: 0; flex: 1; }
-.lm-n { font-family: "Instrument Serif", Georgia, serif; font-size: 19px; line-height: 1.1; font-weight: 400; }
-.lm-n i { font-style: italic; }
-.lm-t small { font-size: 11.5px; color: var(--faint); margin-top: 1px; }
-.lm-check { width: 16px; height: 16px; flex: none; fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.lm-item .logo { width: 22px; height: 22px; font-size: 13px; border-radius: 5px; flex: none; }
+.lm-n { font-family: "Instrument Serif", Georgia, serif; font-size: 17px; line-height: 1; font-weight: 400; }
+.lm-item small { font-size: 11.5px; color: var(--faint); margin-left: 2px; }
+.lm-check { width: 15px; height: 15px; margin-left: auto; flex: none; fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+/* 언어 색: 이름의 Hindi·Spanish와 아이콘 글자 */
+.brand .bn i, .lm-n i, .credit .cn i { color: var(--lc, inherit); }
+@media (prefers-color-scheme: dark) { .brand .bn i, .lm-n i, .credit .cn i { color: var(--lcd, inherit); } }
 .logo {
-  width: 24px; height: 24px; border-radius: 6px; background: #2b2a27; color: #f5efe6;
+  width: 24px; height: 24px; border-radius: 6px; background: #2b2a27; color: var(--lg, #f5efe6); /* 아이콘 글자는 언어 색 */
   display: grid; place-items: center; font-family: var(--hi); font-size: 15px; line-height: 1; padding-top: 1px;
 }
 .search {

@@ -43,6 +43,10 @@ after(() => {
 
 test('연결: 지금 기록을 동기화 폴더로 옮기고 사용 중 표시를 씀', async () => {
   assert.equal((await call('POST', `/api/day/${todayStr()}/import`, { text: '한국어\tमुझे चाय पसंद है।' })).status, 200);
+  // 이 컴퓨터에 스페인어 기록도 있음 → 연결하면 같이 옮겨져야 함
+  await call('POST', '/api/lang', { lang: 'es' });
+  await call('POST', `/api/day/${todayStr()}/import`, { text: '차\tEl té' });
+  await call('POST', '/api/lang', { lang: 'hi' });
   const pv = (await call('POST', '/api/sync/preview', { path: cloud })).json;
   assert.equal(pv.there, null);
   assert.equal(pv.here.sentences, 1);
@@ -53,6 +57,11 @@ test('연결: 지금 기록을 동기화 폴더로 옮기고 사용 중 표시�
   assert.equal(JSON.parse(fs.readFileSync(lockFile(), 'utf8')).held, true);
   assert.equal((await call('GET', `/api/day/${todayStr()}`)).json.sentences.length, 1);
   assert.ok(fs.readdirSync(path.join(data, 'backups')).some((f) => f.startsWith('before-sync_')));
+  assert.ok(fs.existsSync(path.join(cloud, 'DailyHindi', 'spanish.db')), '다른 언어 기록도 동기화 폴더로');
+  // 스페인어로 바꾸면 동기화 폴더의 스페인어 기록을 씀
+  await call('POST', '/api/lang', { lang: 'es' });
+  assert.equal((await call('GET', `/api/day/${todayStr()}`)).json.sentences[0].hi, 'El té');
+  await call('POST', '/api/lang', { lang: 'hi' });
 });
 
 test('다른 컴퓨터가 쓰는 중이면 423 busy, "여기서 쓰기"로 가져옴', async () => {
@@ -94,4 +103,8 @@ test('충돌 사본 알림 · 연결 끊기', async () => {
   assert.equal(r.on, false);
   assert.equal((await call('GET', `/api/day/${todayStr()}`)).json.sentences[0].ko, '노트북에서 고침'); // 마지막 기록을 가져옴
   assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'config.json'), 'utf8')).dataDir, undefined);
+  // 다른 언어도 동기화 폴더의 마지막 기록을 가져옴
+  await call('POST', '/api/lang', { lang: 'es' });
+  assert.equal((await call('GET', `/api/day/${todayStr()}`)).json.sentences[0].hi, 'El té');
+  await call('POST', '/api/lang', { lang: 'hi' });
 });

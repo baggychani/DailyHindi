@@ -9,6 +9,7 @@ export const LANGS = {
     app: 'DailyHindi', appIt: 'Hindi',   // 사이드바: Daily<i>Hindi</i>
     name: '힌디어',
     glyph: 'अ',                          // 아이콘 글자
+    color: { text: '#e2711d', dark: '#f39a4b', glyph: '#ff9f43' }, // 인도 국기 사프란: 이름(Hindi)·아이콘 글자 색
     html: 'hi',                          // <… lang="hi">
     locale: 'hi',                        // 가나다 정렬 기준
     alpha: 'अ→ह',                        // 단어장 정렬 이름
@@ -30,6 +31,7 @@ export const LANGS = {
     app: 'DailySpanish', appIt: 'Spanish',
     name: '스페인어',
     glyph: 'Ñ',
+    color: { text: '#c8102e', dark: '#ff6b74', glyph: '#f6c000' }, // 스페인 국기 빨강·노랑
     html: 'es',
     locale: 'es',
     alpha: 'A→Z',
@@ -50,6 +52,9 @@ export const LANGS = {
 export const LANG_IDS = Object.keys(LANGS);
 export const DEFAULT_LANG = 'hi';
 export const langOf = (id) => LANGS[id] || LANGS[DEFAULT_LANG];
+
+/** 언어 색 CSS 변수 (style 속성에 넣음) */
+export const langVars = (L) => `--lc:${L.color.text};--lcd:${L.color.dark};--lg:${L.color.glyph}`;
 
 /** 단어장에서 같은 단어로 볼 때 쓰는 열쇠 (라틴 문자 언어는 소문자로) */
 export const foldKey = (L, s) => (L.fold ? String(s).toLocaleLowerCase(L.locale) : String(s));

@@ -66,14 +66,34 @@ function fileOk(file, needData = false) {
 const CODE_FP = createHash('sha1').update(['server.mjs', 'public/shared.js', 'public/dhcode.js']
   .map((f) => { try { return fs.readFileSync(path.join(ROOT, f)); } catch { return ''; } }).join('\0')).digest('hex').slice(0, 12);
 const UPDATE_DIR = path.join(BACKUP_DIR, 'updates');
+/** 기록 파일의 언어 (meta 표). 언어를 적기 전 파일이면 null (열 때 지금 언어로 적힘) */
+function fileLang(file) {
+  let d;
+  try {
+    d = new DatabaseSync(file, { readOnly: true });
+    if (!d.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'`).get()) return null;
+    return d.prepare(`SELECT value FROM meta WHERE key = 'lang'`).get()?.value || null;
+  } catch { return null; } finally { try { d?.close(); } catch {} }
+}
+/** 백업 파일의 언어: 적혀 있으면 그것, 없으면 문장이 있는 예전 파일만 힌디어로 봄 (빈 파일은 어느 언어인지 모름) */
+function backupLang(file) {
+  const fl = fileLang(file);
+  if (fl) return fl;
+  let d;
+  try { d = new DatabaseSync(file, { readOnly: true }); return d.prepare(`SELECT COUNT(*) AS c FROM sentences`).get().c > 0 ? 'hi' : null; }
+  catch { return null; } finally { try { d?.close(); } catch {} }
+}
 function guardOpen() {
   if (!fs.existsSync(DB_PATH) || !fs.statSync(DB_PATH).size) return; // 새 파일
   if (!fileOk(DB_PATH)) throw Object.assign(new Error('기록 파일이 손상됐어요'), { broken: true });
+  // 다른 언어 기록이 이 자리에 들어와 있으면 열지 않음 (섞이지 않게)
+  const fl = fileLang(DB_PATH);
+  if (fl && fl !== L.id) throw Object.assign(new Error(`이 자리에 ${langOf(fl).app} 기록 파일이 들어와 있어요`), { broken: true });
   const seen = CFG.codeSeen?.[DB_PATH];
   if (seen === CODE_FP) return;
   {
     fs.mkdirSync(UPDATE_DIR, { recursive: true });
-    fs.copyFileSync(DB_PATH, path.join(UPDATE_DIR, `before-update_${stamp()}_${CODE_FP}.db`));
+    fs.copyFileSync(DB_PATH, path.join(UPDATE_DIR, `before-update_${L.app}_${stamp()}_${CODE_FP}.db`));
     for (const f of fs.readdirSync(UPDATE_DIR).filter((x) => x.endsWith('.db')).sort().slice(0, -20)) fs.rmSync(path.join(UPDATE_DIR, f), { force: true });
     log(`코드가 바뀌어 시작 전 백업: ${CODE_FP}`);
   }
@@ -136,6 +156,9 @@ function openDb() {
     }
     db.exec('PRAGMA user_version = 1');
   }
+  // 이 파일이 어느 언어 기록인지 (불러오기·복구가 다른 언어 파일을 섞지 않게)
+  db.exec(`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+  db.prepare(`INSERT OR IGNORE INTO meta (key, value) VALUES ('lang', ?)`).run(L.id);
 
   // 발음(로마자) 수정값: 단어 표기형 하나당 하나, 모든 문장에 공통 적용
   db.exec(`CREATE TABLE IF NOT EXISTS pron (surface TEXT PRIMARY KEY, rom TEXT NOT NULL)`);
@@ -486,8 +509,8 @@ async function makePdf(date, opts, keepSeparate) {
   const portFile = path.join(profile, 'DevToolsActivePort');
   const id = randomUUID();
   const tmp = path.join(PDF_DIR, '.' + date + '-' + id + '.tmp');
-  const fallback = path.join(PDF_DIR, date + '_' + id.slice(0, 8) + '.pdf');
-  let out = keepSeparate ? fallback : path.join(PDF_DIR, date + '.pdf');
+  const fallback = path.join(PDF_DIR, (L.id === 'hi' ? '' : L.app + '-') + date + '_' + id.slice(0, 8) + '.pdf');
+  let out = keepSeparate ? fallback : path.join(PDF_DIR, (L.id === 'hi' ? '' : L.app + '-') + date + '.pdf');
   const qs = new URLSearchParams({ ...opts, date, preview: '0' });
   const url = 'http://127.0.0.1:' + PORT + '/print.html?' + qs;
 
@@ -592,7 +615,7 @@ const routes = [];
 const route = (method, pattern, handler, opts = {}) =>
   routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), handler, ...opts });
 
-route('GET', '/api/ping', () => ({ ok: true, app: 'DailyHindi' }), { free: true });
+route('GET', '/api/ping', () => ({ ok: true, app: 'DailyHindi', lang: L.id }), { free: true, anyLang: true });
 route('GET', '/api/days', () => ({ days: Q.days.all().map((r) => ({ ...r })), stats: stats() }));
 route('GET', '/api/saved', () => ({ items: Q.saved.all() }));
 
@@ -1173,6 +1196,8 @@ route('POST', '/api/restore', (_, buf, url) => {
     } catch { incoming = null; } finally { t.close(); }
     for (const ext of ['-wal', '-shm', '-journal']) fs.rmSync(tmp + ext, { force: true });
     if (!incoming) throw bad();
+    const il = backupLang(tmp) || L.id; // 언어가 안 적힌 예전 백업: 문장이 있으면 힌디어, 비었으면 상관없음
+    if (il !== L.id) throw httpErr(400, `이 파일은 ${langOf(il).app} 기록이에요. 왼쪽 위에서 ${langOf(il).app}로 바꾼 뒤 불러오세요.`);
     if (url.searchParams.get('apply') !== '1') return { incoming, current: summarize(db) };
 
     // 지금 데이터 보관 → 닫고 → 파일 교체 → 다시 열기 (실패하면 보관본으로 되돌림)
@@ -1230,6 +1255,9 @@ function acquire(force = false) {
   const other = lk && lk.id !== ME.id ? lk : null;
   SYNC.other = other;
   if (!force && other?.held && Date.now() - other.at < LOCK_STALE) { SYNC.state = 'busy'; return syncInfo(); }
+  // 이 언어 파일이 동기화 폴더에 아직 없고 이 컴퓨터에 있으면 옮겨 둠 (연동한 뒤 처음 이 언어를 열 때)
+  const local = path.join(DATA, L.db);
+  if (!fs.existsSync(DB_PATH) && fs.existsSync(local)) { fs.copyFileSync(local, DB_PATH); log(`sync: ${L.db}를 동기화 폴더로 옮김`); }
   const cur = fileHash(DB_PATH);
   if (!force && other && !other.held && other.hash && cur !== other.hash) { SYNC.state = 'waiting'; return syncInfo(); }
   if (!db && !openSafe()) return { ...syncInfo(), state: 'broken' };
@@ -1338,8 +1366,16 @@ route('POST', '/api/sync/connect', (_, body) => {
   snapshot(path.join(BACKUP_DIR, `before-sync_${stamp()}.db`)); // 지금 기록 보관
   fs.mkdirSync(target, { recursive: true });
   if (!useThere) {
-    if (fs.existsSync(file)) fs.copyFileSync(file, path.join(BACKUP_DIR, `sync-folder-before_${stamp()}.db`));
+    if (fs.existsSync(file)) fs.copyFileSync(file, path.join(BACKUP_DIR, `sync-folder-before_${L.app}_${stamp()}.db`));
     snapshot(file);
+  }
+  // 다른 언어: 폴더에 없으면 이 컴퓨터 것을 옮기고, 둘 다 있으면 폴더 것을 쓰되 이 컴퓨터 것은 보관
+  for (const x of Object.values(LANGS)) {
+    if (x.id === L.id) continue;
+    const lf = path.join(DATA, x.db), tf = path.join(target, x.db);
+    if (!fs.existsSync(lf)) continue;
+    if (!fs.existsSync(tf)) fs.copyFileSync(lf, tf);
+    else fs.copyFileSync(lf, path.join(BACKUP_DIR, `before-sync_${x.app}_${stamp()}.db`));
   }
   release();
   try { db?.close(); } catch {}
@@ -1359,8 +1395,16 @@ route('POST', '/api/sync/disconnect', () => {
   const local = path.join(DATA, L.db);
   if (fs.existsSync(SYNC.dir) && fs.existsSync(DB_PATH)) {
     if (!db) acquire(true);
-    if (fs.existsSync(local)) { fs.mkdirSync(BACKUP_DIR, { recursive: true }); fs.copyFileSync(local, path.join(BACKUP_DIR, `before-unsync_${stamp()}.db`)); }
+    if (fs.existsSync(local)) { fs.mkdirSync(BACKUP_DIR, { recursive: true }); fs.copyFileSync(local, path.join(BACKUP_DIR, `before-unsync_${L.app}_${stamp()}.db`)); }
     snapshot(local);
+  }
+  // 다른 언어도 동기화 폴더의 마지막 기록을 이 컴퓨터로 (원래 것은 보관)
+  if (fs.existsSync(SYNC.dir)) for (const x of Object.values(LANGS)) {
+    if (x.id === L.id) continue;
+    const sf = path.join(SYNC.dir, x.db), lf = path.join(DATA, x.db);
+    if (!fs.existsSync(sf) || !fileOk(sf)) continue;
+    if (fs.existsSync(lf)) { fs.mkdirSync(BACKUP_DIR, { recursive: true }); fs.copyFileSync(lf, path.join(BACKUP_DIR, `before-unsync_${x.app}_${stamp()}.db`)); }
+    fs.copyFileSync(sf, lf);
   }
   release();
   try { db?.close(); } catch {}
@@ -1386,7 +1430,7 @@ route('POST', '/api/sync/open-folder', () => { if (SYNC.on && fs.existsSync(SYNC
 route('GET', '/api/lang', () => ({
   lang: L.id,
   langs: LANG_IDS.map((id) => ({ id, app: LANGS[id].app, name: LANGS[id].name, glyph: LANGS[id].glyph, has: fs.existsSync(path.join(SYNC.on ? SYNC.dir : DATA, LANGS[id].db)) })),
-}), { free: true });
+}), { free: true, anyLang: true });
 // 언어 바꾸기: 지금 기록 파일을 닫고(기기 연동 중이면 사용 중 표시도 내려놓고) 그 언어 파일을 엶
 route('POST', '/api/lang', (_, body) => {
   const id = String(body.lang || '');
@@ -1404,7 +1448,7 @@ route('POST', '/api/lang', (_, body) => {
   if (!SYNC.on) openSafe();
   log(`language: ${L.app}`);
   return { lang: L.id };
-}, { free: true });
+}, { free: true, anyLang: true });
 
 // ───────────────────────── 복구
 /** 백업 폴더 전체에서 가장 최근의 멀쩡한 백업 (자동·업데이트 전·불러오기 전 등) */
@@ -1413,7 +1457,7 @@ function latestGoodBackup() {
   const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else if (e.name.endsWith('.db') && !e.name.startsWith('broken_')) files.push(p); } };
   try { walk(BACKUP_DIR); } catch {}
   files.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
-  return files.find((f) => fileOk(f, true)) || null;
+  return files.find((f) => fileOk(f, true) && backupLang(f) === L.id) || null;
 }
 route('GET', '/api/recover', () => {
   const f = BROKEN ? latestGoodBackup() : null;
@@ -1487,6 +1531,13 @@ const server = http.createServer(async (req, res) => {
   const r = routes.find((x) => x.method === req.method && x.re.test(url.pathname));
   try {
     if (!r) throw httpErr(404, 'no route');
+    // 언어를 바꾼 뒤 늦게 도착한 저장, 다른 창에서 언어를 바꾼 경우: 다른 언어 기록에 쓰지 않게
+    const cl = req.headers['x-dh-lang'] || url.searchParams.get('lang');
+    if (cl && cl !== L.id && !r.anyLang) {
+      res.writeHead(409, { 'content-type': 'text/plain; charset=utf-8', 'x-dh-lang-changed': L.id, connection: 'close' });
+      res.end(`언어가 ${L.app}로 바뀌었어요. 화면을 새로 불러와요.`);
+      return;
+    }
     // 기기 연동: 다른 컴퓨터가 쓰는 중 등으로 기록 파일을 못 쓰면 423 + 상태 (화면이 안내를 띄움)
     const gate = r.free ? null : syncGate();
     if (gate) {

@@ -32,7 +32,7 @@ async function api(method, url, body) {
   try {
     r = await fetch(url, {
       method,
-      headers: body ? { 'content-type': file ? 'application/octet-stream' : 'application/json' } : {},
+      headers: { 'x-dh-lang': L.id, ...(body ? { 'content-type': file ? 'application/octet-stream' : 'application/json' } : {}) },
       body: body ? (file ? body : json) : undefined,
       keepalive: !!json && new TextEncoder().encode(json).length < 60000, // 한글도 바이트 단위로 계산
     });
@@ -46,6 +46,8 @@ async function api(method, url, body) {
     showSyncWall((await r.json().catch(() => null))?.sync);
     throw Object.assign(new Error('sync'), { status: 423 });
   }
+  // 다른 창에서 언어를 바꿈 → 이 화면은 낡았으니 새로 불러옴 (메모 초안은 언어별로 보관돼 있음)
+  if (r.headers.get('x-dh-lang-changed')) { location.reload(); throw Object.assign(new Error('lang'), { status: 409 }); }
   if (!r.ok) {
     const msg = await r.text();
     toast(esc(msg || '오류가 났어요'));
@@ -266,7 +268,7 @@ $('#foot').addEventListener('click', async (e) => {
   if (a.dataset.act === 'backup') {
     try {
       await withSavedNotes(async () => {
-        const r = await fetch('/api/backup');
+        const r = await fetch('/api/backup', { headers: { 'x-dh-lang': L.id } });
         if (!r.ok) throw new Error('backup failed');
         const url = URL.createObjectURL(await r.blob());
         Object.assign(document.createElement('a'), { href: url, download: `${L.app}-${todayStr()}.db` }).click();

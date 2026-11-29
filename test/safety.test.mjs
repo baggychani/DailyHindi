@@ -111,3 +111,21 @@ test('매일 백업 보관: 최근 30일 + 달마다 첫 백업은 계속', asyn
   assert.equal(left.length, 30 + 1); // 최근 30일(8/1~8/29 + 오늘) + 7월 첫 백업
   s.stop();
 });
+
+test('다른 언어 파일이 이 자리에 들어오면 열지 않음 → 같은 언어 백업으로만 복구', async () => {
+  const data = tmp('wronglang');
+  oldDb(path.join(data, 'hindi.db'));
+  const d = new DatabaseSync(path.join(data, 'hindi.db'));
+  d.exec(`CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO meta VALUES ('lang', 'es');`);
+  d.close();
+  const auto = path.join(data, 'backups', 'auto');
+  fs.mkdirSync(auto, { recursive: true });
+  oldDb(path.join(auto, 'DailyHindi-2026-10-03.db')); // 예전 힌디어 백업 (meta 없음 = 힌디어)
+  const s = await start(data);
+  const r = await s.call('GET', '/api/days');
+  assert.equal(r.status, 423);
+  assert.equal(r.json.sync.state, 'broken');
+  assert.match(r.json.sync.broken, /DailySpanish/);
+  assert.equal((await s.call('GET', '/api/recover')).json.backup.name, 'DailyHindi-2026-10-03.db');
+  s.stop();
+});

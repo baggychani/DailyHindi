@@ -16,8 +16,10 @@ const GDRIVE_DL = 'https://www.google.com/drive/download/';
 
 export let sync = null;
 
+const LANG = document.documentElement.dataset.lang || 'hi';
 const j = async (method, url, body) => {
-  const r = await fetch(url, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+  const r = await fetch(url, { method, headers: { 'x-dh-lang': LANG, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  if (r.headers.get('x-dh-lang-changed')) { location.reload(); throw new Error('lang'); }
   const text = await r.text();
   let json = null;
   try { json = JSON.parse(text); } catch {}
@@ -236,9 +238,9 @@ let wallTimerPause = false;
 
 async function checkWall() {
   if (wallTimerPause) return; // 복구 안내를 보는 중에는 다시 그리지 않음
-  const r = await fetch('/api/days').catch(() => null);
+  const r = await fetch('/api/days', { headers: { 'x-dh-lang': LANG } }).catch(() => null);
   if (!r) return;
-  if (r.ok) { location.reload(); return; }
+  if (r.ok || r.headers.get('x-dh-lang-changed')) { location.reload(); return; }
   if (r.status === 423) { const { sync: s } = await r.json(); if (s.state === 'reload') location.reload(); else renderWall(s); }
 }
 
@@ -263,5 +265,5 @@ async function onWallClick(e) {
 
 /** 앱 창을 닫을 때: 사용 중 표시 내려놓기 (서버가 잠깐 뒤에 놓음 → 마지막 저장이 먼저 끝나게) */
 export function releaseOnClose() {
-  if (sync?.on) navigator.sendBeacon?.('/api/sync/release');
+  if (sync?.on) navigator.sendBeacon?.(`/api/sync/release?lang=${LANG}`);
 }

@@ -1,5 +1,5 @@
 // 사이드바 맨 위 앱 이름(DailyHindi)을 누르면 언어 목록 → 고르면 그 언어 기록으로 바꾸고 새로고침
-import { LANGS } from './lang.js';
+import { LANGS, langVars } from './lang.js';
 import { esc } from './shared.js';
 
 const CHECK = '<svg class="lm-check" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.4 3 3 6-6.4"/></svg>';
@@ -7,6 +7,8 @@ const CHEV = '<svg class="bchev" viewBox="0 0 16 16" aria-hidden="true"><path d=
 
 /** hooks.beforeSwitch(task): 저장 대기 중인 메모를 먼저 보낸 뒤 task */
 export function initLangMenu(L, hooks = {}) {
+  // 언어 색은 문서 전체에 (사이드바 이름, 사용법 아래 제작자 표기 등)
+  document.documentElement.style.cssText += ';' + langVars(L);
   const old = document.querySelector('#side .brand');
   if (!old) return;
   const brand = document.createElement('button');
@@ -28,17 +30,15 @@ export function initLangMenu(L, hooks = {}) {
   const outside = (e) => { if (!menu?.contains(e.target) && !brand.contains(e.target)) close(); };
   const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
 
-  const open = async () => {
+  const open = () => {
     menu = document.createElement('div');
     menu.className = 'langmenu';
     menu.setAttribute('role', 'menu');
-    let has = {};
-    try { has = Object.fromEntries((await (await fetch('/api/lang')).json()).langs.map((x) => [x.id, x.has])); } catch {}
-    if (!menu) return; // 기다리는 사이 닫음
     menu.innerHTML = Object.values(LANGS).map((x) => `
-      <button class="lm-item ${x.id === L.id ? 'on' : ''}" role="menuitemradio" aria-checked="${x.id === L.id}" data-lang="${x.id}">
+      <button class="lm-item ${x.id === L.id ? 'on' : ''}" role="menuitemradio" aria-checked="${x.id === L.id}" data-lang="${x.id}" style="${langVars(x)}">
         <span class="logo">${esc(x.glyph)}</span>
-        <span class="lm-t"><span class="lm-n">Daily<i>${esc(x.appIt)}</i></span><small>${esc(x.name)}${x.id !== L.id && has[x.id] === false ? ' · 새로 시작' : ''}</small></span>
+        <span class="lm-n">Daily<i>${esc(x.appIt)}</i></span>
+        <small>${esc(x.name)}</small>
         ${x.id === L.id ? CHECK : ''}
       </button>`).join('');
     brand.after(menu);

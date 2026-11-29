@@ -74,3 +74,29 @@ test('언어 바꾸기: 기록 파일이 따로, 서로 안 섞임', async () =>
   assert.deepEqual(langs.map((x) => [x.id, x.has]), [['hi', true], ['es', true]]);
   assert.equal((await call('POST', '/api/lang', { lang: 'xx' })).status, 400);
 });
+
+test('언어를 바꾼 뒤 늦게 온 요청(옛 언어 화면)은 거절 → 다른 언어 기록에 안 씀', async () => {
+  const d = (await call('GET', `/api/day/${DATE}`)).json; // 지금 힌디어
+  const sid = d.sentences[0].id;
+  const r = await fetch(`${B}/api/sentences/${sid}/words/0`, { method: 'PUT', headers: { 'content-type': 'application/json', 'x-dh-lang': 'es' }, body: JSON.stringify({ gloss: '스페인어 화면에서 온 것' }) });
+  assert.equal(r.status, 409);
+  assert.equal(r.headers.get('x-dh-lang-changed'), 'hi');
+  const w = (await call('GET', `/api/day/${DATE}`)).json.sentences[0].words.find((x) => x.idx === 0);
+  assert.notEqual(w?.gloss, '스페인어 화면에서 온 것');
+  // 같은 언어면 통과
+  const ok = await fetch(`${B}/api/days`, { headers: { 'x-dh-lang': 'hi' } });
+  assert.equal(ok.status, 200);
+});
+
+test('불러오기: 다른 언어 백업은 거절 · 복구는 같은 언어 백업만', async () => {
+  // 지금(힌디어)에서 스페인어 파일을 불러오려 하면 거절
+  const es = fs.readFileSync(path.join(data, 'spanish.db'));
+  const r = await fetch(`${B}/api/restore?apply=0`, { method: 'POST', body: es });
+  assert.equal(r.status, 400);
+  assert.match(await r.text(), /DailySpanish/);
+  // 힌디어 자리에 스페인어 파일이 들어오면 열지 않음 (손상과 같이 복구 안내)
+  const { DatabaseSync } = await import('node:sqlite');
+  const meta = new DatabaseSync(path.join(data, 'spanish.db'), { readOnly: true });
+  assert.equal(meta.prepare(`SELECT value FROM meta WHERE key = 'lang'`).get().value, 'es');
+  meta.close();
+});

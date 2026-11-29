@@ -1278,12 +1278,29 @@ function acquire(force = false) {
 /** 내려놓기: 파일을 닫고 지문을 남김 (다른 컴퓨터가 동기화 완료를 확인할 수 있게) */
 function release() {
   if (!SYNC.on || !SYNC.held) return;
+  mirrorLocal();
   try { db?.close(); } catch {}
   db = null;
   SYNC.held = false;
   SYNC.state = 'idle';
   SYNC.myHash = fileHash(DB_PATH);
   try { if (readLock()?.id === ME.id) writeLock({ held: false, hash: SYNC.myHash }); } catch (e) { log('lock release failed', e.message); }
+}
+
+/** 연동 중에도 이 컴퓨터(data/)에 최신 사본을 둠: 동기화 폴더가 사라지거나 망가져도 여기 남게.
+ * 검사를 통과한 사본만 바꿔 넣음 (망가진 파일로 덮어쓰지 않게) */
+let mirroredAt = 0;
+function mirrorLocal() {
+  if (!SYNC.on || !db) return;
+  const tmp = path.join(DATA, `.mirror-${process.pid}.db`), to = path.join(DATA, L.db);
+  try {
+    fs.mkdirSync(DATA, { recursive: true });
+    snapshot(tmp);
+    if (!fileOk(tmp, true)) throw new Error('검사 실패');
+    fs.renameSync(tmp, to);
+    mirroredAt = Date.now();
+  } catch (e) { log('sync: 이 컴퓨터 사본 실패', e.message); }
+  finally { fs.rmSync(tmp, { force: true }); }
 }
 
 /** /api 요청 전: 기록 파일을 쓸 수 있는지. 못 쓰면 423과 함께 보낼 상태 */
@@ -1310,6 +1327,7 @@ setInterval(() => {
     return;
   }
   if (Date.now() - SYNC.lastActive > SYNC_IDLE) { release(); log('sync: idle, released'); return; }
+  if (Date.now() - mirroredAt > SYNC_IDLE) mirrorLocal(); // 쓰는 중에도 10분마다 이 컴퓨터 사본
   try { writeLock({ held: true }); } catch (e) { log('lock write failed', e.message); }
 }, LOCK_BEAT).unref?.();
 

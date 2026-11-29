@@ -65,6 +65,14 @@ test('연결: 지금 기록을 동기화 폴더로 옮기고 사용 중 표시�
   await call('POST', '/api/lang', { lang: 'hi' });
 });
 
+test('연동 중에도 내려놓을 때 이 컴퓨터(data)에 최신 사본', async () => {
+  assert.equal((await call('POST', `/api/day/${todayStr()}/import`, { text: '물\tपानी' })).status, 200);
+  await call('POST', '/api/sync/release', { now: true });
+  const { DatabaseSync } = await import('node:sqlite');
+  const d = new DatabaseSync(path.join(data, 'hindi.db'), { readOnly: true });
+  try { assert.equal(d.prepare('SELECT COUNT(*) c FROM sentences').get().c, 2); } finally { d.close(); }
+});
+
 test('다른 컴퓨터가 쓰는 중이면 423 busy, "여기서 쓰기"로 가져옴', async () => {
   await call('POST', '/api/sync/release', { now: true });
   assert.equal(JSON.parse(fs.readFileSync(lockFile(), 'utf8')).held, false);

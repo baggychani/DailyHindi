@@ -1,6 +1,6 @@
 import { VERSION, lastOpenStr, wordsOf, parsePaste, renderHindi, esc, fmtDate, weekday, todayStr, noteToHTML, noteToPlain, tagList, remapNoteChips, setHtmlLang } from './shared.js';
 import { BOOT_LANG, BOOT_START, BOOT_PICK } from './boot.js';
-import { langOf } from './lang.js';
+import { langOf, LANGS, langVars } from './lang.js';
 import { initLangMenu } from './langmenu.js';
 import { safeReload } from './reload.js';
 import { renderRoman, romanizeWord } from './roman.js';
@@ -100,6 +100,7 @@ function parseRoute() {
   if (h.startsWith('/vocab')) return { name: 'vocab' };
   if (h === '/saved') return { name: 'saved' };
   if (h.startsWith('/help')) return { name: 'help' };
+  if (h === '/settings') return { name: 'settings' };
   // focus=문장-단어 (단어 팝업) 또는 문장-시작-끝 (구 뜻 팝업)
   const m = h.match(/^\/day\/(\d{4}-\d{2}-\d{2})(?:\?(?:focus=(\d+)-(\d+)(?:-(\d+))?|sent=(\d+)))?/);
   return { name: 'day', date: m ? m[1] : todayStr(), focus: m?.[2] ? { sid: Number(m[2]), idx: Number(m[3]), b: m[4] != null ? Number(m[4]) : null } : null, sent: m?.[5] };
@@ -128,6 +129,8 @@ async function go() {
   state.route = parseRoute();
   if (state.route.name === 'help') {
     renderHelp();
+  } else if (state.route.name === 'settings') {
+    await renderSettings(my);
   } else if (state.route.name === 'search') {
     $('#q').value = state.route.q;
     await renderSearch(state.route.q, my);
@@ -186,6 +189,7 @@ function renderSide() {
   $('#goVocab').classList.toggle('on', state.route.name === 'vocab');
   $('#goSaved').classList.toggle('on', state.route.name === 'saved');
   $('#goHelp').classList.toggle('on', state.route.name === 'help');
+  $('#goSettings').classList.toggle('on', state.route.name === 'settings');
   $('#vocabLabel').textContent = state.stats?.words || '';
 
   let html = '', month = '';
@@ -250,6 +254,7 @@ $('#goToday').addEventListener('click', () => (location.hash = `/day/${todayStr(
 $('#goVocab').addEventListener('click', () => (location.hash = '/vocab'));
 $('#goSaved').addEventListener('click', () => (location.hash = '/saved'));
 $('#goHelp').addEventListener('click', () => (location.hash = '/help'));
+$('#goSettings').addEventListener('click', () => (location.hash = '/settings'));
 // 날짜 고르기: 오늘까지만 (앱을 켜 둔 채 날이 바뀔 수 있으니 열 때마다 다시 정함)
 const datePick = $('#datePick');
 const syncDateMax = () => { datePick.max = lastOpenStr(); };
@@ -396,6 +401,37 @@ const STAR_ICON = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="
 function bookmarkHTML(id, saved) {
   const title = saved ? '즐겨찾기 해제' : '즐겨찾기 추가';
   return `<button type="button" class="bookmark" data-act="bookmark" data-sid="${id}" aria-pressed="${saved}" aria-label="문장 즐겨찾기" title="${title}">${STAR_ICON}</button>`;
+}
+
+// ───────────────────────── 설정
+const HISTORY_IC = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.6 12a7.4 7.4 0 1 0 2.2-5.25"/><path d="M4.4 4.3v3.8h3.8"/><path d="M12 8.2v4.1l2.7 1.6"/></svg>';
+const CARD_CK = '<svg class="scard-ck" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.4 3 3 6-6.4"/></svg>';
+
+async function renderSettings(my) {
+  let start = BOOT_START;
+  try { start = (await api('GET', '/api/lang')).start; } catch {}
+  if (stale(my)) return;
+  const card = (v, inner, style = '') =>
+    `<button class="scard ${v === start ? 'on' : ''}" data-start="${v}" aria-pressed="${v === start}"${style ? ` style="${style}"` : ''}>${inner}${CARD_CK}</button>`;
+  main.innerHTML = `<div class="page">
+    <h1 class="title">설정</h1>
+    <section class="set">
+      <h2>시작 언어</h2>
+      <p class="set-sub">바로가기로 켤 때 열 언어</p>
+      <div class="scards">
+        ${card('last', `<span class="scard-ic">${HISTORY_IC}</span><b>이어서 열기</b><small>마지막에 쓰던 언어</small>`)}
+        ${Object.values(LANGS).map((x) => card(x.id, `<span class="flag">${x.flag}</span><b class="scard-n">Daily<i>${esc(x.appIt)}</i></b><small>${esc(x.name)}</small>`, langVars(x))).join('')}
+      </div>
+    </section>
+  </div>`;
+  $('.scards', main).addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-start]');
+    if (!b || b.classList.contains('on')) return;
+    try {
+      const r = await api('POST', '/api/lang/start', { start: b.dataset.start });
+      $$('.scard', main).forEach((x) => { const on = x.dataset.start === r.start; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); });
+    } catch {}
+  });
 }
 
 async function renderSaved(my) {

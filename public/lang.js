@@ -11,6 +11,7 @@ export const LANGS = {
     name: '힌디어',
     glyph: 'अ',                          // 아이콘 글자
     color: { text: '#e2711d', dark: '#f39a4b', glyph: '#ff9f43' }, // 인도 국기 사프란: 이름(Hindi)·아이콘 글자 색
+    flag: '<svg viewBox="0 0 30 20" aria-hidden="true"><rect width="30" height="20" fill="#fff"/><rect width="30" height="6.67" fill="#FF9933"/><rect y="13.33" width="30" height="6.67" fill="#138808"/><circle cx="15" cy="10" r="2.6" fill="none" stroke="#000080" stroke-width=".55"/><path d="M12.40 10.00L17.60 10.00M12.75 8.70L17.25 11.30M13.70 7.75L16.30 12.25M15.00 7.40L15.00 12.60M16.30 7.75L13.70 12.25M17.25 8.70L12.75 11.30" stroke="#000080" stroke-width=".22"/></svg>', // 인도 국기 (Windows는 국기 이모지가 글자로 보여서 그림으로)
     html: 'hi',                          // <… lang="hi">
     locale: 'hi',                        // 가나다 정렬 기준
     alpha: 'अ→ह',                        // 단어장 정렬 이름
@@ -33,6 +34,7 @@ export const LANGS = {
     name: '스페인어',
     glyph: 'Ñ',
     color: { text: '#c8102e', dark: '#ff6b74', glyph: '#f6c000' }, // 스페인 국기 빨강·노랑
+    flag: '<svg viewBox="0 0 30 20" aria-hidden="true"><rect width="30" height="20" fill="#AA151B"/><rect y="5" width="30" height="10" fill="#F1BF00"/></svg>', // 스페인 국기 (문장 없는 민간기 모양)
     html: 'es',
     locale: 'es',
     alpha: 'A→Z',

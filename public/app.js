@@ -420,7 +420,7 @@ async function renderSettings(my) {
       <p class="set-sub">바로가기로 켤 때 열 언어</p>
       <div class="scards">
         ${card('last', `<span class="scard-ic">${HISTORY_IC}</span><b>이어서 열기</b><small>마지막에 쓰던 언어</small>`)}
-        ${Object.values(LANGS).map((x) => card(x.id, `<span class="flag">${x.flag}</span><b class="scard-n">Daily<i>${esc(x.appIt)}</i></b><small>${esc(x.name)}</small>`, langVars(x))).join('')}
+        ${Object.values(LANGS).map((x) => card(x.id, `<span class="flag"><img src="${x.flag}" alt="" /></span><b class="scard-n">Daily<i>${esc(x.appIt)}</i></b><small>${esc(x.name)}</small>`, langVars(x))).join('')}
       </div>
     </section>
   </div>`;

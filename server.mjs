@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { wordsOf, parsePaste, todayStr, lastOpenStr, remapNoteChips, tagList, noteToPlain, VERSION } from './public/shared.js';
 import { parseCode } from './public/dhcode.js';
+import { LANGS, LANG_IDS, langOf, foldKey } from './public/lang.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUB = path.join(ROOT, 'public');
@@ -41,7 +42,9 @@ const CFG = readCfg();
 if (!CFG.machineId) { CFG.machineId = randomUUID(); writeCfg(CFG); }
 
 // ───────────────────────── DB
-let DB_PATH = path.join(CFG.dataDir || DATA, 'hindi.db');
+// 언어마다 기록 파일이 따로 (hindi.db, spanish.db …). 지금 언어는 이 컴퓨터 설정에
+let L = langOf(CFG.lang);
+let DB_PATH = path.join(CFG.dataDir || DATA, L.db);
 let db = null, Q;
 const BACKUP_DIR = path.join(DATA, 'backups');
 const stamp = () => { const n = new Date(); return `${todayStr(n)}_${String(n.getHours()).padStart(2, '0')}${String(n.getMinutes()).padStart(2, '0')}${String(n.getSeconds()).padStart(2, '0')}`; };
@@ -234,6 +237,10 @@ function openDb() {
       ON CONFLICT (sentence_id, idx) DO UPDATE SET
         surface = excluded.surface, lemma = excluded.lemma, gender = excluded.gender, gloss = excluded.gloss,
         note = excluded.note, tags = excluded.tags, updated_at = datetime('now','localtime')`),
+    lookupFold: db.prepare(`
+      SELECT w.gender, w.gloss, w.lemma, s.date FROM words w JOIN sentences s ON s.id = w.sentence_id
+      WHERE lower(w.surface) = lower(?) AND NOT (w.sentence_id = ? AND w.idx = ?) AND (w.gender IS NOT NULL OR w.gloss <> '')
+      ORDER BY s.date DESC, w.updated_at DESC LIMIT 6`),
     lookup: db.prepare(`
       SELECT w.gender, w.gloss, w.lemma, s.date FROM words w JOIN sentences s ON s.id = w.sentence_id
       WHERE w.surface = ? AND NOT (w.sentence_id = ? AND w.idx = ?) AND (w.gender IS NOT NULL OR w.gloss <> '')
@@ -985,9 +992,9 @@ route('GET', '/api/vocab', () => {
   const groups = new Map();
   const sids = new Set();
   for (const r of rows) {
-    const key = r.lemma || r.surface;
-    let g = groups.get(key);
-    if (!g) groups.set(key, (g = { key, forms: [], genders: [], glosses: [], notes: [], tags: [], occ: [], first: r.date, last: r.date, updated: r.updated_at }));
+    const key = r.lemma || r.surface, fk = foldKey(L, key);
+    let g = groups.get(fk);
+    if (!g) groups.set(fk, (g = { key, forms: [], genders: [], glosses: [], notes: [], tags: [], occ: [], first: r.date, last: r.date, updated: r.updated_at }));
     const add = (arr, v) => { if (v && !arr.includes(v)) arr.push(v); };
     add(g.forms, r.surface); add(g.genders, r.gender); add(g.glosses, r.gloss); add(g.notes, r.note);
     for (const t of r.tags ? r.tags.split(',') : []) add(g.tags, t);
@@ -1003,8 +1010,8 @@ route('GET', '/api/vocab', () => {
     FROM phrases p JOIN sentences s ON s.id = p.sentence_id
     WHERE p.gloss <> '' AND p.novocab = 0 -- 뜻 없는 구(태그만 등)는 단어장에 안 넣음
     ORDER BY s.date, s.pos, p.a`).all()) {
-    let g = pgroups.get(r.surface);
-    if (!g) pgroups.set(r.surface, (g = { key: r.surface, phrase: true, forms: [r.surface], genders: [], glosses: [], notes: [], tags: [], occ: [], first: r.date, last: r.date, updated: r.updated_at }));
+    let g = pgroups.get(foldKey(L, r.surface));
+    if (!g) pgroups.set(foldKey(L, r.surface), (g = { key: r.surface, phrase: true, forms: [r.surface], genders: [], glosses: [], notes: [], tags: [], occ: [], first: r.date, last: r.date, updated: r.updated_at }));
     if (r.gloss && !g.glosses.includes(r.gloss)) g.glosses.push(r.gloss);
     if (r.note && !g.notes.includes(r.note)) g.notes.push(r.note);
     for (const t of tagList(r.tags)) if (!g.tags.includes(t)) g.tags.push(t);
@@ -1016,7 +1023,7 @@ route('GET', '/api/vocab', () => {
   const byForm = new Map();
   for (const g of groups.values()) {
     g.seen = 0;
-    for (const form of g.forms) {
+    for (const form of new Set(g.forms.map((f) => foldKey(L, f)))) {
       if (!byForm.has(form)) byForm.set(form, []);
       byForm.get(form).push(g);
     }
@@ -1025,7 +1032,7 @@ route('GET', '/api/vocab', () => {
   for (const g of pgroups.values()) {
     g.seen = 0;
     let node = phraseRoot;
-    for (const word of g.key.split(' ')) {
+    for (const word of foldKey(L, g.key).split(' ')) {
       if (!node.next.has(word)) node.next.set(word, { next: new Map() });
       node = node.next.get(word);
     }
@@ -1034,7 +1041,7 @@ route('GET', '/api/vocab', () => {
   // 전체 기록을 한 번만 훑고, 같은 문장의 여러 등장과 표기형은 한 번으로 셈.
   if (byForm.size || phraseRoot.next.size) {
     for (const { hi } of db.prepare(`SELECT hi FROM sentences`).all()) {
-      const words = wordsOf(hi).map((t) => t.text);
+      const words = wordsOf(hi).map((t) => foldKey(L, t.text));
       const seen = new Set();
       for (let i = 0; i < words.length; i++) {
         for (const g of byForm.get(words[i]) || []) seen.add(g);
@@ -1066,7 +1073,7 @@ route('PUT', '/api/pron', (_, body) => {
 });
 
 route('GET', '/api/lookup', (_, __, url) => ({
-  items: Q.lookup.all(url.searchParams.get('w') || '', Number(url.searchParams.get('sid') || 0), Number(url.searchParams.get('idx') ?? -1)).map((r) => ({ ...r })),
+  items: (L.fold ? Q.lookupFold : Q.lookup).all(url.searchParams.get('w') || '', Number(url.searchParams.get('sid') || 0), Number(url.searchParams.get('idx') ?? -1)).map((r) => ({ ...r })),
 }));
 
 route('GET', '/api/search', (_, __, url) => {
@@ -1147,7 +1154,7 @@ route('GET', '/api/backup', () => {
   const tmp = path.join(DATA, `.backup-${process.pid}.db`);
   try {
     snapshot(tmp);
-    return { $download: { buf: fs.readFileSync(tmp), name: `DailyHindi-${todayStr()}.db`, type: 'application/vnd.sqlite3' } };
+    return { $download: { buf: fs.readFileSync(tmp), name: `${L.app}-${todayStr()}.db`, type: 'application/vnd.sqlite3' } };
   } finally { fs.rmSync(tmp, { force: true }); }
 });
 
@@ -1192,21 +1199,22 @@ route('POST', '/api/restore', (_, buf, url) => {
 // - 10분 동안 아무것도 안 하거나 앱을 닫으면 표시를 내려놓고 파일을 닫음 (그때의 파일 지문 hash를 남김)
 // - 다른 컴퓨터가 남긴 지문과 내 파일이 다르면 아직 동기화가 안 끝난 것 → "받는 중"으로 기다림
 // - 다시 열었을 때 파일이 내가 놓았을 때와 다르면 화면을 새로 불러오게 함 (낡은 화면으로 덮어쓰지 않게)
-const LOCK = 'DailyHindi.lock';
 const LOCK_BEAT = 30 * 1000, LOCK_STALE = 150 * 1000, SYNC_IDLE = 10 * 60 * 1000;
 const ME = { id: CFG.machineId, name: os.hostname() };
 const SYNC = { on: !!CFG.dataDir, dir: CFG.dataDir || null, held: false, myHash: null, fresh: false, lastActive: 0, epoch: 0, other: null, state: 'idle' };
 const fileHash = (f) => { try { return createHash('sha1').update(fs.readFileSync(f)).digest('hex'); } catch { return null; } };
-const lockPath = () => path.join(SYNC.dir, LOCK);
+const lockPath = () => path.join(SYNC.dir, `${L.app}.lock`); // 언어마다 따로 (한쪽은 힌디어, 다른 쪽은 스페인어를 동시에 써도 됨)
 const readLock = () => { try { return JSON.parse(fs.readFileSync(lockPath(), 'utf8')); } catch { return null; } };
 const writeLock = (o) => fs.writeFileSync(lockPath(), JSON.stringify({ id: ME.id, name: ME.name, at: Date.now(), ...o }));
 /** 동기화 프로그램이 만든 충돌 사본 (예: hindi (1).db, hindi_conflict.db) */
 const conflictsOf = (dir) => {
-  try { return fs.readdirSync(dir).filter((f) => /^hindi.*\.db$/i.test(f) && f !== 'hindi.db'); } catch { return []; }
+  const base = L.db.replace(/\.db$/, '');
+  try { return fs.readdirSync(dir).filter((f) => f.toLowerCase().startsWith(base) && f.endsWith('.db') && f !== L.db); } catch { return []; }
 };
 
 function syncInfo() {
   return {
+    lang: L.id,
     broken: BROKEN?.reason || null,
     on: SYNC.on, dir: SYNC.dir, local: DATA, state: SYNC.on ? SYNC.state : 'local', me: ME.name, epoch: SYNC.epoch,
     other: SYNC.other && { name: SYNC.other.name, at: SYNC.other.at },
@@ -1271,7 +1279,7 @@ setInterval(() => {
 }, LOCK_BEAT).unref?.();
 
 /** 고른 폴더 → 실제로 쓸 폴더 (이미 hindi.db가 있거나 이름이 DailyHindi면 그대로, 아니면 그 안에 DailyHindi) */
-const syncTarget = (p) => (fs.existsSync(path.join(p, 'hindi.db')) || path.basename(p) === 'DailyHindi' ? p : path.join(p, 'DailyHindi'));
+const syncTarget = (p) => (Object.values(LANGS).some((x) => fs.existsSync(path.join(p, x.db))) || path.basename(p) === 'DailyHindi' ? p : path.join(p, 'DailyHindi'));
 function summarizeFile(file) {
   if (!fs.existsSync(file)) return null;
   let d;
@@ -1315,14 +1323,14 @@ route('POST', '/api/sync/preview', (_, body) => {
   const p = String(body.path || '');
   if (!p || !path.isAbsolute(p) || !fs.existsSync(p)) throw httpErr(400, '폴더를 찾을 수 없어요.');
   const target = syncTarget(p);
-  return { target, there: summarizeFile(path.join(target, 'hindi.db')), here: db ? summarize(db) : summarizeFile(DB_PATH) };
+  return { target, there: summarizeFile(path.join(target, L.db)), here: db ? summarize(db) : summarizeFile(DB_PATH) };
 }, { free: true });
 
 // 연결: use='there' 폴더의 기록을 씀 / 'here' 지금 기록을 폴더로 옮김. 바뀌는 쪽은 data/backups에 보관
 route('POST', '/api/sync/connect', (_, body) => {
   const p = String(body.path || '');
   if (!p || !path.isAbsolute(p) || !fs.existsSync(p)) throw httpErr(400, '폴더를 찾을 수 없어요.');
-  const target = syncTarget(p), file = path.join(target, 'hindi.db');
+  const target = syncTarget(p), file = path.join(target, L.db);
   const useThere = body.use === 'there' && fs.existsSync(file);
   if (useThere && !summarizeFile(file)) throw httpErr(400, '폴더에 있는 기록 파일이 손상됐어요.');
   if (!db) openDb();
@@ -1348,7 +1356,7 @@ route('POST', '/api/sync/connect', (_, body) => {
 // 연결 끊기: 지금 기록을 이 컴퓨터(data/hindi.db)로 가져와서 씀 (폴더를 못 찾으면 이 컴퓨터의 예전 기록)
 route('POST', '/api/sync/disconnect', () => {
   if (!SYNC.on) return syncInfo();
-  const local = path.join(DATA, 'hindi.db');
+  const local = path.join(DATA, L.db);
   if (fs.existsSync(SYNC.dir) && fs.existsSync(DB_PATH)) {
     if (!db) acquire(true);
     if (fs.existsSync(local)) { fs.mkdirSync(BACKUP_DIR, { recursive: true }); fs.copyFileSync(local, path.join(BACKUP_DIR, `before-unsync_${stamp()}.db`)); }
@@ -1372,6 +1380,31 @@ route('POST', '/api/sync/takeover', () => { acquire(true); return syncInfo(); },
 // 잠깐 뒤에 놓음: 창을 닫으며 보낸 마지막 저장이 먼저 끝나게 (now=true면 바로)
 route('POST', '/api/sync/release', (_, body) => { if (body.now) release(); else setTimeout(release, 1500); return { ok: true }; }, { free: true });
 route('POST', '/api/sync/open-folder', () => { if (SYNC.on && fs.existsSync(SYNC.dir)) openPath(SYNC.dir); return { ok: true }; }, { free: true });
+
+// ───────────────────────── 언어
+// 지금 언어와 언어 목록 (각 언어의 기록이 있는지)
+route('GET', '/api/lang', () => ({
+  lang: L.id,
+  langs: LANG_IDS.map((id) => ({ id, app: LANGS[id].app, name: LANGS[id].name, glyph: LANGS[id].glyph, has: fs.existsSync(path.join(SYNC.on ? SYNC.dir : DATA, LANGS[id].db)) })),
+}), { free: true });
+// 언어 바꾸기: 지금 기록 파일을 닫고(기기 연동 중이면 사용 중 표시도 내려놓고) 그 언어 파일을 엶
+route('POST', '/api/lang', (_, body) => {
+  const id = String(body.lang || '');
+  if (!LANGS[id]) throw httpErr(400, '모르는 언어예요.');
+  if (id === L.id) return { lang: L.id };
+  release();
+  try { db?.close(); } catch {}
+  db = null;
+  L = LANGS[id];
+  CFG.lang = id; writeCfg(CFG);
+  DB_PATH = path.join(SYNC.on ? SYNC.dir : DATA, L.db);
+  Object.assign(SYNC, { held: false, myHash: null, fresh: false, other: null, state: 'idle' });
+  BROKEN = null;
+  codeUndos.clear();
+  if (!SYNC.on) openSafe();
+  log(`language: ${L.app}`);
+  return { lang: L.id };
+}, { free: true });
 
 // ───────────────────────── 복구
 /** 백업 폴더 전체에서 가장 최근의 멀쩡한 백업 (자동·업데이트 전·불러오기 전 등) */
@@ -1443,6 +1476,12 @@ const server = http.createServer(async (req, res) => {
   res.setHeader('x-frame-options', 'SAMEORIGIN'); // PDF 미리보기 iframe은 같은 출처라 허용
   if (!allowed(req)) { res.writeHead(403, { 'content-type': 'text/plain' }); res.end('forbidden'); return; }
   const url = new URL(req.url, `http://${req.headers.host}`);
+  // 화면이 처음부터 지금 언어를 알도록 (언어를 바꾸면 화면을 새로 불러옴)
+  if (url.pathname === '/boot.js') {
+    res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(`export const BOOT_LANG = ${JSON.stringify(L.id)};\n`);
+    return;
+  }
   if (!url.pathname.startsWith('/api/')) return serveStatic(url.pathname, res);
   lastSeen = Date.now();
   const r = routes.find((x) => x.method === req.method && x.re.test(url.pathname));
@@ -1502,34 +1541,35 @@ const AUTO_DIR = path.join(BACKUP_DIR, 'auto');
 const AUTO_KEEP = 30;
 /** 날짜 백업 정리: 최근 30일 + 달마다 가장 이른 백업은 계속 보관 (.db와 .json 같이) */
 function pruneDaily(dir) {
-  const days = [...new Set(fs.readdirSync(dir).map((f) => /^DailyHindi-(\d{4}-\d{2}-\d{2})\.(db|json)$/.exec(f)?.[1]).filter(Boolean))].sort();
+  const re = new RegExp(`^${L.app}-(\\d{4}-\\d{2}-\\d{2})\\.(db|json)$`);
+  const days = [...new Set(fs.readdirSync(dir).map((f) => re.exec(f)?.[1]).filter(Boolean))].sort();
   const firstOfMonth = new Set();
   const months = new Set();
   for (const d of days) if (!months.has(d.slice(0, 7))) { months.add(d.slice(0, 7)); firstOfMonth.add(d); }
-  for (const d of days.slice(0, -AUTO_KEEP)) if (!firstOfMonth.has(d)) for (const ext of ['db', 'json']) fs.rmSync(path.join(dir, `DailyHindi-${d}.${ext}`), { force: true });
+  for (const d of days.slice(0, -AUTO_KEEP)) if (!firstOfMonth.has(d)) for (const ext of ['db', 'json']) fs.rmSync(path.join(dir, `${L.app}-${d}.${ext}`), { force: true });
 }
 /** 앱 없이도 읽을 수 있는 글자 사본: 문장·표시·메모 전부 (JSON) */
 const exportAll = () => ({
-  app: 'DailyHindi', version: VERSION, exported_at: new Date().toISOString(), pron: pronMap(),
+  app: L.app, lang: L.id, version: VERSION, exported_at: new Date().toISOString(), pron: pronMap(),
   sentences: db.prepare(`SELECT * FROM sentences ORDER BY date, pos`).all().map((s) => ({ ...s, ...extrasOf(s.id) })),
 });
 function autoBackup() {
   try {
     const day = todayStr();
-    const file = path.join(AUTO_DIR, `DailyHindi-${day}.db`);
+    const file = path.join(AUTO_DIR, `${L.app}-${day}.db`);
     if (!db || fs.existsSync(file) || !Q.total.get().c) return; // 기기 연동 중 파일을 놓은 동안은 건너뜀
     fs.mkdirSync(AUTO_DIR, { recursive: true });
     snapshot(file);
     if (!fileOk(file, true)) { fs.rmSync(file, { force: true }); log('자동 백업 검사 실패 — 다음에 다시'); return; }
-    fs.writeFileSync(path.join(AUTO_DIR, `DailyHindi-${day}.json`), JSON.stringify(exportAll(), null, 1));
+    fs.writeFileSync(path.join(AUTO_DIR, `${L.app}-${day}.json`), JSON.stringify(exportAll(), null, 1));
     pruneDaily(AUTO_DIR);
     // 기기 연동 중이면 동기화 폴더에도 (이 컴퓨터 디스크가 고장 나도 남게)
     if (SYNC.on && fs.existsSync(SYNC.dir)) {
       const cloud = path.join(SYNC.dir, 'backups');
       fs.mkdirSync(cloud, { recursive: true });
       for (const ext of ['db', 'json']) {
-        const to = path.join(cloud, `DailyHindi-${day}.${ext}`);
-        if (!fs.existsSync(to)) fs.copyFileSync(path.join(AUTO_DIR, `DailyHindi-${day}.${ext}`), to);
+        const to = path.join(cloud, `${L.app}-${day}.${ext}`);
+        if (!fs.existsSync(to)) fs.copyFileSync(path.join(AUTO_DIR, `${L.app}-${day}.${ext}`), to);
       }
       pruneDaily(cloud);
     }

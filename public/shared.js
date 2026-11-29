@@ -1,8 +1,14 @@
 // 브라우저와 서버가 함께 쓰는 유틸 (토큰화, 붙여넣기 파싱, 렌더링)
 
 export const DEV = /[ऀ-ॿ]/;
+const HANGUL = /[가-힣ㄱ-ㅎㅏ-ㅣ]/;
 
-const PUNCT_RE = /^([“"'‘(\[«]*)(.*?)([,，।॥!?.;:”"'’)\]»…]*)$/u;
+// 지금 언어의 html lang (화면이 setHtmlLang으로 바꿈. 서버는 기본값)
+let HTML_LANG = 'hi';
+export const setHtmlLang = (l) => { HTML_LANG = l; };
+
+// 앞뒤 구두점: 따옴표·괄호, 스페인어 ¿ ¡, 힌디어 । ॥ 등
+const PUNCT_RE = /^([“"'‘(\[«¿¡]*)(.*?)([,，।॥!?.;:”"'’)\]»…]*)$/u;
 
 /** 힌디어 문장을 단어/구두점/공백 토큰으로 나눈다. 단어에는 0부터 idx 부여 */
 export function tokenize(hi = '') {
@@ -39,7 +45,7 @@ export function parsePaste(text = '') {
     }
     const line = raw.trim();
     if (!line) continue;
-    const isHi = DEV.test(line);
+    const isHi = !HANGUL.test(line); // 한글이 없으면 공부하는 언어 줄 (hi = 공부하는 언어, 힌디어·스페인어 공통)
     const key = isHi ? 'hi' : 'ko';
     if (pending && !pending[key]) { pending[key] = line; pending = null; continue; }
     pending = { ko: isHi ? '' : line, hi: isHi ? line : '' };
@@ -100,7 +106,7 @@ export function remapNoteChips(note, sid, map) {
   });
 }
 export const chipHTML = (w, sid, idx, extra = '') =>
-  `<span class="mchip" contenteditable="false" lang="hi" data-w="${esc(w)}" data-ref="${sid}:${idx}"${extra}>${esc(w)}</span>`;
+  `<span class="mchip" contenteditable="false" lang="${HTML_LANG}" data-w="${esc(w)}" data-ref="${sid}:${idx}"${extra}>${esc(w)}</span>`;
 
 // 메모 글씨 서식: **굵게** *기울임* __밑줄__ ==형광펜== (한 줄 안에서만)
 const FMT = [

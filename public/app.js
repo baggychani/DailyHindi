@@ -1,10 +1,20 @@
-import { VERSION, lastOpenStr, wordsOf, parsePaste, renderHindi, esc, fmtDate, weekday, todayStr, noteToHTML, noteToPlain, tagList, remapNoteChips } from './shared.js';
+import { VERSION, lastOpenStr, wordsOf, parsePaste, renderHindi, esc, fmtDate, weekday, todayStr, noteToHTML, noteToPlain, tagList, remapNoteChips, setHtmlLang } from './shared.js';
+import { BOOT_LANG } from './boot.js';
+import { langOf } from './lang.js';
+import { initLangMenu } from './langmenu.js';
 import { renderRoman, romanizeWord } from './roman.js';
 import { initMemo, memoToolbarHTML, serializeNote, refreshEmpty, reapplySelection, clearSelection, refreshSelBand, refreshMemoLinks } from './memo.js';
 import { drawLinks, linkWords } from './links.js';
 import { loadSync, syncChipHTML, openSyncModal, showSyncWall, releaseOnClose } from './sync.js';
 import { drawMarks, hasMark, drawBand, applyBreakSpace, drawGaps, fitGloss } from './marks.js';
-import { parseCode, toCode, promptFor, planApply } from './dhcode.js';
+import { parseCode, toCode, promptFor, planApply, exampleCode } from './dhcode.js';
+
+// 지금 언어 (lang.js). 힌디어 전용이던 것은 전부 L에서
+const L = langOf(BOOT_LANG), E = L.ex;
+setHtmlLang(L.html);
+document.documentElement.dataset.lang = L.id;
+document.title = `${L.app} - 하루 다섯 문장씩`;
+initLangMenu(L, { beforeSwitch: (task) => withSavedNotes(task) });
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -259,7 +269,7 @@ $('#foot').addEventListener('click', async (e) => {
         const r = await fetch('/api/backup');
         if (!r.ok) throw new Error('backup failed');
         const url = URL.createObjectURL(await r.blob());
-        Object.assign(document.createElement('a'), { href: url, download: `DailyHindi-${todayStr()}.db` }).click();
+        Object.assign(document.createElement('a'), { href: url, download: `${L.app}-${todayStr()}.db` }).click();
         setTimeout(() => URL.revokeObjectURL(url), 60000);
       });
       toast('백업 파일을 내려받았어요');
@@ -348,7 +358,7 @@ function renderDay() {
           <button class="ibtn" data-act="next" title="다음 날" ${d.date >= lastOpenStr() ? 'disabled' : ''}>›</button>
         </span>
         <span class="saving" id="saving"></span>
-        ${n ? `<button class="metabtn ${romOn() ? 'on' : ''}" data-act="rom" title="로마자 발음 보이기 / 숨기기">로마자</button>` : ''}
+        ${n && L.rom ? `<button class="metabtn ${romOn() ? 'on' : ''}" data-act="rom" title="로마자 발음 보이기 / 숨기기">로마자</button>` : ''}
         <span class="sp"></span>
         <button class="btn primary" data-act="pdf" ${n ? '' : 'disabled'}>
           <svg viewBox="0 0 16 16" width="14" height="14"><path d="M4 1.8h5.2L12.4 5v9.2H4z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M9 1.8V5.3h3.4" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
@@ -394,7 +404,7 @@ async function renderSaved(my) {
       ${items.map((s) => `<article class="saved-row">
         <a href="#/day/${esc(s.date)}?sent=${s.id}">
           <div class="saved-date">${fmtDate(s.date, 'full')} · ${s.pos}번</div>
-          <p class="hi" lang="hi">${esc(s.hi)}</p>
+          <p class="hi" lang="${L.html}">${esc(s.hi)}</p>
           <p class="ko">${esc(s.ko)}</p>
         </a>
         ${bookmarkHTML(s.id, true)}
@@ -450,8 +460,8 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSentM
 
 function sentBodyHTML(s) {
   return `
-    <p class="hi" lang="hi">${renderHindi(s.hi, s.words)}</p>
-    <p class="rom">${renderRoman(s.hi, state.day?.pron)}</p>
+    <p class="hi" lang="${L.html}">${renderHindi(s.hi, s.words)}</p>
+    ${L.rom ? `<p class="rom">${renderRoman(s.hi, state.day?.pron)}</p>` : ''}
     <p class="ko">${esc(s.ko)}</p>
     <div class="note-wrap">
       ${memoToolbarHTML()}
@@ -887,7 +897,7 @@ function pasteHTML(first) {
     <div class="paste${first ? '' : ' closable'}">
       ${first ? '' : '<button class="ibtn paste-x" data-act="pastecancel" title="닫기 (Esc)">✕</button>'}
       <h3>${first ? '오늘의 문장 붙여넣기' : '문장 추가'}</h3>
-      <p class="sub">한 줄에 한 문장, <code>한국어 ⇥ 힌디어</code> (탭 구분). 엑셀 두 칸을 그대로 복사해도 되고, 한국어 줄·힌디어 줄을 번갈아 붙여넣어도 돼요.</p>
+      <p class="sub">한 줄에 한 문장, <code>한국어 ⇥ ${L.name}</code> (탭 구분). 엑셀 두 칸을 그대로 복사해도 되고, 한국어 줄·${L.name} 줄을 번갈아 붙여넣어도 돼요.</p>
       <textarea id="pasteText"></textarea>
       <div class="prev" id="pastePrev"></div>
       <div class="row">
@@ -910,7 +920,7 @@ function bindPaste() {
     prev.innerHTML = rows.length
       ? rows.map((r, i) => `
           <div class="pi"><span class="n">${i + 1}</span>
-            <span class="h">${r.hi ? esc(r.hi) : '<span class="miss">힌디어 없음</span>'}</span>
+            <span class="h">${r.hi ? esc(r.hi) : `<span class="miss">${L.name} 없음</span>`}</span>
             <span class="k">${r.ko ? esc(r.ko) : '<span class="miss">한국어 없음</span>'}</span></div>`).join('') +
         `<div class="cnt">추가하면 이 날짜에 총 ${total}문장${total > 5 ? ' (목표 5문장 초과)' : ''}</div>`
       : '';
@@ -939,7 +949,7 @@ function bindPaste() {
 }
 
 // 초안은 화면과 따로 보관하고, 같은 문장의 저장은 한 번에 하나씩 보냄.
-const NOTE_DRAFTS_KEY = 'dailyhindi-note-drafts';
+const NOTE_DRAFTS_KEY = L.id === 'hi' ? 'dailyhindi-note-drafts' : `${L.app.toLowerCase()}-note-drafts`;
 const noteSavers = new Map();
 try {
   for (const [sid, base, text, attempts] of JSON.parse(sessionStorage.getItem(NOTE_DRAFTS_KEY) || '[]')) {
@@ -1153,7 +1163,7 @@ main.addEventListener('click', async (e) => {
     const s = findSent(sid);
     const body = $('.body', sentEl);
     body.innerHTML = `
-      <textarea class="ed ed-hi" lang="hi">${esc(s.hi)}</textarea>
+      <textarea class="ed ed-hi" lang="${L.html}">${esc(s.hi)}</textarea>
       <textarea class="ed ed-ko">${esc(s.ko)}</textarea>
       <div class="row"><button class="btn primary" data-act="editsave">저장</button><button class="btn ghost" data-act="editcancel">취소</button>
       <span class="saving">단어 표시는 같은 단어를 찾아 자동으로 옮겨져요</span></div>`;
@@ -1205,7 +1215,7 @@ async function openPop(sid, idx, el) {
   el.classList.add('active');
 
   pop.innerHTML = `
-    <div class="pop-h"><span class="pop-w" lang="hi">${esc(tok.text)}</span><button class="pop-x" id="popClear" title="표시 지우기" aria-label="표시 지우기"><svg viewBox="0 0 20 20" width="16" height="16"><path d="M8.2 15.5 3.9 11.2a1.4 1.4 0 0 1 0-2l5.5-5.5a1.4 1.4 0 0 1 2 0l4.3 4.3a1.4 1.4 0 0 1 0 2l-6 6M7 7l6.2 6.2M8.2 15.5H16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
+    <div class="pop-h"><span class="pop-w" lang="${L.html}">${esc(tok.text)}</span><button class="pop-x" id="popClear" title="표시 지우기" aria-label="표시 지우기"><svg viewBox="0 0 20 20" width="16" height="16"><path d="M8.2 15.5 3.9 11.2a1.4 1.4 0 0 1 0-2l5.5-5.5a1.4 1.4 0 0 1 2 0l4.3 4.3a1.4 1.4 0 0 1 0 2l-6 6M7 7l6.2 6.2M8.2 15.5H16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
     <div class="lbl"><span>성별</span></div>
     <div class="seg">
       <button data-g="" title="단축키 0">없음</button>
@@ -1215,11 +1225,11 @@ async function openPop(sid, idx, el) {
     <div class="lbl"><span>뜻</span></div>
     <input class="in" id="popGloss" maxlength="120" value="${esc(popState.gloss)}" />
     <div class="pop-2">
-      <div><label class="lbl" for="popLemma">원형</label><input class="in" id="popLemma" lang="hi" maxlength="120" value="${esc(popState.lemma)}" spellcheck="false" autocomplete="off" /></div>
+      <div><label class="lbl" for="popLemma">원형</label><input class="in" id="popLemma" lang="${L.html}" maxlength="120" value="${esc(popState.lemma)}" spellcheck="false" autocomplete="off" /></div>
       <div><label class="lbl" for="popTags">태그</label><input class="in" id="popTags" value="${esc(popState.tags)}" spellcheck="false" autocomplete="off" /></div>
     </div>
-    <div class="lbl"><span>발음</span><kbd id="romState">${romNow === romAuto ? '자동' : '수정됨'}</kbd></div>
-    <input class="in" id="popRom" value="${esc(romNow)}" spellcheck="false" />
+    ${L.rom ? `<div class="lbl"><span>발음</span><kbd id="romState">${romNow === romAuto ? '자동' : '수정됨'}</kbd></div>
+    <input class="in" id="popRom" value="${esc(romNow)}" spellcheck="false" />` : ''}
     <div class="lbl"><span>메모</span></div>
     <textarea class="in pop-note" id="popNote">${esc(popState.note)}</textarea>
     <div class="sugg" id="popSugg"></div>`;
@@ -1234,9 +1244,9 @@ async function openPop(sid, idx, el) {
   const grow = () => { note.style.height = 'auto'; note.style.height = Math.min(note.scrollHeight + 2, 260) + 'px'; };
   grow();
   note.addEventListener('input', (e) => { popState.note = e.target.value; grow(); saveWordSoon(); });
-  $('#popRom').addEventListener('input', (e) => { popState.rom = e.target.value; saveRomSoon(); });
+  $('#popRom')?.addEventListener('input', (e) => { popState.rom = e.target.value; saveRomSoon(); });
   for (const id of ['#popGloss', '#popLemma', '#popTags', '#popRom'])
-    $(id).addEventListener('keydown', (e) => {
+    $(id)?.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
       e.preventDefault();
       closePop();
@@ -1387,7 +1397,7 @@ async function openPhrase(sid, id) {
   phState = { sid, id, gloss: p.gloss || '', note: p.note || '', tags: tagList(p.tags).join(', '), surface: p.surface };
   drawSent(sid);
   pop.innerHTML = `
-    <div class="pop-h"><span class="pop-w" lang="hi">${esc(p.surface)}</span><span class="pop-k">구</span><button class="pop-x" id="phDel" title="구 지우기" aria-label="구 지우기"><svg viewBox="0 0 20 20" width="16" height="16"><path d="M8.2 15.5 3.9 11.2a1.4 1.4 0 0 1 0-2l5.5-5.5a1.4 1.4 0 0 1 2 0l4.3 4.3a1.4 1.4 0 0 1 0 2l-6 6M7 7l6.2 6.2M8.2 15.5H16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
+    <div class="pop-h"><span class="pop-w" lang="${L.html}">${esc(p.surface)}</span><span class="pop-k">구</span><button class="pop-x" id="phDel" title="구 지우기" aria-label="구 지우기"><svg viewBox="0 0 20 20" width="16" height="16"><path d="M8.2 15.5 3.9 11.2a1.4 1.4 0 0 1 0-2l5.5-5.5a1.4 1.4 0 0 1 2 0l4.3 4.3a1.4 1.4 0 0 1 0 2l-6 6M7 7l6.2 6.2M8.2 15.5H16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
     <div class="lbl"><span>뜻</span></div>
     <input class="in" id="phGloss" maxlength="80" value="${esc(phState.gloss)}" />
     <label class="lbl" for="phTags">태그</label>
@@ -1512,7 +1522,7 @@ async function renderSearch(q, my) {
       ${items.length ? items.map((s) => `
         <a class="res" href="#/day/${esc(s.date)}?sent=${s.id}">
           <div class="d">${fmtDate(s.date, 'full')} · ${s.pos}번</div>
-          <p class="hi" lang="hi">${hl(s.hi)}</p>
+          <p class="hi" lang="${L.html}">${hl(s.hi)}</p>
           <p class="ko">${hl(s.ko)}</p>
           ${s.note ? `<p class="ko" style="font-size:13.5px">📝 ${hl(noteToPlain(s.note))}</p>` : ''}
           ${s.matches?.length ? `<p class="res-matches">${s.matches.map(({ label, text }) =>
@@ -1539,54 +1549,37 @@ function codeRefHTML() {
       ['적용하면', '코드에 나온 문장의 표시가 코드 그대로. 지운 줄은 표시도 지워짐 (발음은 적은 것만)'],
     ])}
     ${helpSec('명령', [
-      [hc('word'), `단어 성별·뜻·태그·메모. ${hc('word चाय g=f gloss="차" note="चाय पीना 차를 마시다"')} · 성별 지우기는 <code>g=-</code>`],
-      [hc('lemma='), `원형 (사전형). 단어장은 원형으로 묶임. ${hc('word गया gloss="갔다" lemma="जाना"')}`],
-      [hc('tag='), `태그 (쉼표로 여러 개, 빈 값이면 지우기). ${hc('word मुझे gloss="나에게" tag="여격"')}`],
-      [hc('vocab=no'), `word·phrase 줄 끝에 붙이면 단어장에 안 넣음. 뜻 없는 단어·구는 원래 안 들어감. ${hc('word है gloss="이다" vocab=no')}`],
-      [hc('phrase'), `구: 뜻·태그·메모 (이어진 단어 둘 이상). ${hc('phrase "पसंद है" gloss="좋아하다"')}`],
-      [hc('hl'), `형광펜. <code>color=</code> y 노랑 · g 초록 · p 분홍 · o 주황 (없으면 노랑). ${hc('hl "सुबह की चाय" color=g')}`],
-      [hc('ul') + ' ' + hc('strike'), `밑줄 · 취소선. ${hc('ul पसंद..है')}`],
-      [hc('circle'), `동그라미 (이어진 단어). ${hc('circle "सुबह की चाय"')}`],
-      [hc('clause'), `절 괄호 [ ] (이어진 단어, 안에 또 넣을 수 있음). ${hc('clause "सुबह की चाय"')}`],
-      [hc('link'), `화살표. 방향 <code>-&gt;</code> <code>&lt;-</code> <code>&lt;-&gt;</code> <code>--</code>. ${hc('link मुझे -> पसंद label="주어"')}`],
-      [hc('to=phrase') + ' ' + hc('style=dash'), `화살표 끝을 구로 · 점선. ${hc('link भी -> "किसी एक काम पर" to=phrase')}`],
+      [hc('word'), `단어 성별·뜻·태그·메모. ${hc(`word ${E.word} g=${E.g} gloss="${E.gloss}" note="${E.note}"`)} · 성별 지우기는 <code>g=-</code>`],
+      [hc('lemma='), `원형 (사전형). 단어장은 원형으로 묶임. ${hc(`word ${E.lemmaWord} gloss="${E.lemmaGloss}" lemma="${E.lemma}"`)}`],
+      [hc('tag='), `태그 (쉼표로 여러 개, 빈 값이면 지우기). ${hc(`word ${E.tagWord} gloss="${E.tagGloss}" tag="${E.tag}"`)}`],
+      [hc('vocab=no'), `word·phrase 줄 끝에 붙이면 단어장에 안 넣음. 뜻 없는 단어·구는 원래 안 들어감. ${hc(`word ${E.word} gloss="${E.gloss}" vocab=no`)}`],
+      [hc('phrase'), `구: 뜻·태그·메모 (이어진 단어 둘 이상). ${hc(`phrase "${E.phrase}" gloss="${E.phraseGloss}"`)}`],
+      [hc('hl'), `형광펜. <code>color=</code> y 노랑 · g 초록 · p 분홍 · o 주황 (없으면 노랑). ${hc(`hl "${E.span}" color=g`)}`],
+      [hc('ul') + ' ' + hc('strike'), `밑줄 · 취소선. ${hc(`ul ${E.rangeA}..${E.rangeB}`)}`],
+      [hc('circle'), `동그라미 (이어진 단어). ${hc(`circle "${E.span}"`)}`],
+      [hc('clause'), `절 괄호 [ ] (이어진 단어, 안에 또 넣을 수 있음). ${hc(`clause "${E.span}"`)}`],
+      [hc('link'), `화살표. 방향 <code>-&gt;</code> <code>&lt;-</code> <code>&lt;-&gt;</code> <code>--</code>. ${hc(`link ${E.from} -> ${E.to} label="주어"`)}`],
+      [hc('to=phrase') + ' ' + hc('style=dash'), `화살표 끝을 구로 · 점선. ${hc(`link ${E.one} -> "${E.phrase}" to=phrase`)}`],
       [hc('memo'), `문장 메모. 한 줄은 ${hc('memo "…"')}, 여러 줄은 <code>memo """</code> 와 <code>"""</code> 사이. 글씨: <code>**굵게**</code> <code>*기울임*</code> <code>__밑줄__</code> <code>==형광펜==</code>, 줄 맨 앞 <code>- </code> 글머리, <code>-&gt;</code> 화살표, <code>cf.</code> <code>ex.</code> 강조 (그대로 쓰려면 앞에 <code>\\</code>)`],
-      [hc('cut'), `끊어 읽기. 문장(또는 일부)에 <code>/</code> 를 끼워 씀. ${hc('cut "मुझे सुबह की चाय / बहुत पसंद है"')}`],
-      [hc('pron'), `로마자 발음 고치기 (그 단어가 나오는 모든 문장). ${hc('pron चाय chaay')}`],
+      [hc('cut'), `끊어 읽기. 문장(또는 일부)에 <code>/</code> 를 끼워 씀. ${hc(`cut "${E.cut}"`)}`],
+      ...(L.rom ? [[hc('pron'), `로마자 발음 고치기 (그 단어가 나오는 모든 문장). ${hc(`pron ${E.word} ${E.rom}`)}`]] : []),
     ])}
     ${helpSec('단어 가리키기', [
-      [hc('चाय'), '문장에 쓰인 글자 그대로 (구두점 빼고). 여러 번 나오면 첫 번째'],
-      [hc('है#2'), '두 번째로 나오는 है'],
+      [hc(E.word), '문장에 쓰인 글자 그대로 (구두점 빼고). 여러 번 나오면 첫 번째'],
+      [hc(`${E.word}#2`), `두 번째로 나오는 ${esc(E.word)}`],
       [hc('@3'), '3번째 단어'],
       [hc('"a b c"') + ' · ' + hc('a b c'), '이어진 단어들. 뒤에 <code>#2</code>를 붙이면 두 번째로 나오는 곳'],
       [hc('a..c'), 'a부터 c까지'],
       [hc('a + b'), '떨어진 단어 묶음 (화살표 끝, 칩 등)'],
     ])}
     ${helpSec('메모 속 칩', [
-      [hc('{पसंद है}'), '이 문장 단어 칩'],
-      [hc('{2:चाय}'), '같은 날 2번 문장 단어 칩'],
+      [hc(`{${E.phrase}}`), '이 문장 단어 칩'],
+      [hc(`{2:${E.word}}`), '같은 날 2번 문장 단어 칩'],
       ['못 찾으면', '칩 대신 그냥 글자로 둠 (아래에 알려 줌)'],
     ])}
     <h2>예시</h2>
-    <p class="hex">문장: <span lang="hi">मुझे सुबह की चाय बहुत पसंद है</span> (나는 아침 차를 아주 좋아한다)</p>
-    <pre class="hpre">${esc(`sentence 1
-# 단어
-word चाय g=f gloss="차"
-word सुबह g=f gloss="아침"
-word मुझे gloss="나에게" tag="여격"
-# 구와 펜
-phrase "पसंद है" gloss="좋아하다"
-hl "सुबह की चाय" color=g
-ul "पसंद है"
-circle बहुत
-# 화살표
-link मुझे -> पसंद label="주어"
-# 끊어 읽기
-cut "मुझे सुबह की चाय / बहुत पसंद है"
-memo """
-{मुझे + पसंद है}: '나에게 마음에 들다' 구조
-2번 문장의 {2:चाय}와 비교
-"""`)}</pre>`;
+    <p class="hex">문장: <span lang="${L.html}">${esc(E.sent)}</span> (${esc(E.ko)})</p>
+    <pre class="hpre">${esc(exampleCode(L).split('\n').slice(1).join('\n'))}</pre>`;
 }
 
 const HELP_TABS = [['basic', '기본'], ['mark', '표시'], ['code', '표시 코드'], ['etc', '그 밖에']];
@@ -1599,7 +1592,7 @@ function renderHelp() {
   const body = {
     basic: () => `
       ${sec('문장', [
-        ['붙여넣기', '한 줄에 한 문장, <code>한국어 ⇥ 힌디어</code>. 엑셀 두 칸 복사도 됨. 한국어 줄·힌디어 줄을 번갈아 넣어도 됨'],
+        ['붙여넣기', `한 줄에 한 문장, <code>한국어 ⇥ ${L.name}</code>. 엑셀 두 칸 복사도 됨. 한국어 줄·${L.name} 줄을 번갈아 넣어도 됨`],
         ['문장 수정', '문장 번호 옆 ⋯ 버튼 → 위로 / 아래로 이동 · 문장 수정 · 표시 코드 · 삭제'],
         ['날짜 이동', '사이드바 날짜, 제목 옆 ‹ ›, "다른 날짜 열기". 지난 날은 채울 수 있고, 미래 날짜는 열 수 없음'],
       ])}
@@ -1614,10 +1607,11 @@ function renderHelp() {
         ['더블클릭', '단어 팝업 열기'],
         [`${k('M')} ${k('F')} ${k('0')}`, '팝업에서 남성 / 여성 / 없음'],
         [k('Enter') + ' · ' + k('Esc'), '팝업 닫기 (입력 내용은 자동 저장)'],
-        ['태그', '사격, 여격, 과거분사 같은 짧은 꼬리표. 쉼표로 여러 개 적을 수 있고, 단어 뜻 아래에 작게 표시'],
-        ['메모', '원형·변화형·용법 등 자유롭게. 단어장 검색에도 걸림'],
-        ['발음', '로마자는 자동 변환. 틀리면 팝업의 발음 칸에서 고치면 그 단어가 나오는 모든 문장에 적용. 지우면 자동으로 돌아감'],
-        ['로마자 버튼', '날짜 제목 아래 "로마자"로 보이기 / 숨기기'],
+        ['원형', '활용된 단어의 사전형. 적으면 단어장에서 원형으로 묶임'],
+        ['태그', `${L.tagHint} 같은 짧은 꼬리표. 쉼표로 여러 개 적을 수 있고, 단어 뜻 아래에 작게 표시`],
+        ['메모', '변화형·용법 등 자유롭게. 단어장 검색에도 걸림'],
+        ...(L.rom ? [['발음', '로마자는 자동 변환. 틀리면 팝업의 발음 칸에서 고치면 그 단어가 나오는 모든 문장에 적용. 지우면 자동으로 돌아감'],
+          ['로마자 버튼', '날짜 제목 아래 "로마자"로 보이기 / 숨기기']] : []),
       ])}`,
     mark: () => `
       ${sec('펜 표시', [
@@ -1644,7 +1638,7 @@ function renderHelp() {
         ['끌어서 놓기', '단어(또는 선택한 단어 전체)를 메모로 끌면 삽입 막대가 단어 사이에 붙음. 마지막 줄 아래에 놓으면 새 줄'],
         [k('Shift') + ' 누른 채 끌기', '글자 단위로 위치 잡기 (조사 바로 앞 등)'],
         ['"메모에 넣기"', '단어를 선택하면 그 문장 메모 칸 오른쪽 위에 나타남. 그 메모에 커서가 있으면 커서 자리, 없으면 메모 끝'],
-        ['여러 단어', '이어진 단어는 한 칩으로, 떨어진 단어는 <span lang="hi" style="font-family:var(--hi)">अगर … तो</span> 처럼 … 로 이어짐'],
+        ['여러 단어', `이어진 단어는 한 칩으로, 떨어진 단어는 <span lang="${L.html}" style="font-family:var(--hi)">${esc(E.far)}</span> 처럼 … 로 이어짐`],
         [k('Esc'), '끌던 중 취소'],
       ])}
       ${sec('메모 글씨', [
@@ -1680,7 +1674,7 @@ function renderHelp() {
         ['PDF 만들기', '날짜 페이지 오른쪽 위. 구성·배치·줄 수·줄 모양을 고르면 오른쪽에 미리보기'],
         ['단어장', '표시한 단어와 구 모음. 태그로 골라 보기. 펼치면 예문, 예문 클릭하면 그 단어로 이동. 등장 = 그 단어가 나온 문장 수'],
         ['즐겨찾기', '문장 옆 별을 누르면 사이드바의 즐겨찾기에 모여요. 목록에서 문장을 누르면 그 문장으로 이동해요.'],
-        ['백업', '사이드바 아래 "백업" → 다운로드 폴더에 <code>DailyHindi-날짜.db</code> 파일 하나'],
+        ['백업', `사이드바 아래 "백업" → 다운로드 폴더에 <code>${L.app}-날짜.db</code> 파일 하나`],
         ['다른 컴퓨터로 옮기기', '거기서 "불러오기" → 그 파일 선택. 원래 있던 데이터는 <code>data/backups</code>에 보관됨'],
       ])}`,
   };
@@ -1689,7 +1683,7 @@ function renderHelp() {
       <h1 class="title">사용법</h1>
       <div class="htabs">${HELP_TABS.map(([v, l]) => `<button data-tab="${v}" class="${v === tab ? 'on' : ''}">${l}</button>`).join('')}</div>
       <div class="hbody">${body[tab]()}</div>
-      <div class="credit"><span class="cn">Daily<i>Hindi</i></span><span>made by Bae Gichan · 2026 · v${VERSION}</span></div>
+      <div class="credit"><span class="cn">Daily<i>${L.appIt}</i></span><span>made by Bae Gichan · 2026 · v${VERSION}</span></div>
     </div>`;
   $('.htabs', main).addEventListener('click', (e) => {
     const b = e.target.closest('[data-tab]');
@@ -1736,7 +1730,7 @@ async function renderVocab(my) {
         ${allTags.length ? `<select id="vtag" class="sel"><option value="">모든 태그</option>${allTags.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join('')}</select>` : ''}
         <select id="vsort" class="sel">
           <option value="recent">최근 표시순</option>
-          <option value="alpha">अ → ह 순</option>
+          <option value="alpha">${L.alpha} 순</option>
           <option value="freq">많이 나온 순</option>
           <option value="first">처음 나온 순</option>
         </select>
@@ -1744,7 +1738,7 @@ async function renderVocab(my) {
       <div class="vtable">
         <div class="vhead"><span>단어</span><span>뜻</span><span title="이 단어가 나온 문장 수">등장</span><span>마지막</span></div>
         <div id="vlist"></div>
-      </div>` : `<div class="empty">아직 표시한 단어가 없어요.<br>문장에서 힌디어 단어를 더블클릭해 성별·뜻·메모를 적으면 여기에 모여요.</div>`}
+      </div>` : `<div class="empty">아직 표시한 단어가 없어요.<br>문장에서 ${L.name} 단어를 더블클릭해 성별·뜻·메모를 적으면 여기에 모여요.</div>`}
     </div>`;
   if (!items.length) return;
 
@@ -1763,9 +1757,9 @@ async function renderVocab(my) {
     });
     const cmp = {
       recent: (a, b) => b.updated.localeCompare(a.updated),
-      alpha: (a, b) => a.key.localeCompare(b.key, 'hi'),
+      alpha: (a, b) => a.key.localeCompare(b.key, L.locale),
       freq: (a, b) => b.seen - a.seen || b.updated.localeCompare(a.updated),
-      first: (a, b) => a.first.localeCompare(b.first) || a.key.localeCompare(b.key, 'hi'),
+      first: (a, b) => a.first.localeCompare(b.first) || a.key.localeCompare(b.key, L.locale),
     }[vocabUI.sort];
     list = list.sort(cmp);
     $('#vlist').innerHTML = list.length
@@ -1808,7 +1802,7 @@ function vrowHTML(it, sentences) {
     for (let i = idx; i <= (b ?? idx); i++) $(`.w[data-i="${i}"]`, tmp)?.classList.add('hl');
     return `<div class="vocc" data-date="${s.date}" data-sid="${sid}" data-idx="${idx}"${b != null ? ` data-b="${b}"` : ''} title="이 문장으로 이동">
       <div class="d">${fmtDate(s.date, 'short')} · ${s.pos}번 <span class="go">문장으로 →</span></div>
-      <p class="hi" lang="hi">${tmp.innerHTML}</p>
+      <p class="hi" lang="${L.html}">${tmp.innerHTML}</p>
       <p class="ko">${esc(s.ko)}</p></div>`;
   }).join('');
   return `
@@ -1816,8 +1810,8 @@ function vrowHTML(it, sentences) {
       <div class="vword">
         <span class="caret">›</span>
         ${it.phrase ? '<span class="vph">구</span>' : it.genders.map(badge).join('')}
-        <b lang="hi">${esc(it.key)}</b>
-        ${others.length ? `<span class="vforms" lang="hi">${others.map(esc).join(' · ')}</span>` : ''}
+        <b lang="${L.html}">${esc(it.key)}</b>
+        ${others.length ? `<span class="vforms" lang="${L.html}">${others.map(esc).join(' · ')}</span>` : ''}
       </div>
       <div class="vgl">${it.glosses.length ? esc(it.glosses.join(', ')) : (it.tags || []).length ? '' : '<span class="faint">—</span>'}${(it.tags || []).map((t) => `<i class="tg">${esc(t)}</i>`).join('')}</div>
       <div class="vcnt">${it.seen}문장</div>
@@ -1849,7 +1843,7 @@ async function openPdfModal() {
         <h2>PDF 만들기</h2>
         <p class="sub">${fmtDate(day.date, 'full')} · ${day.sentences.length}문장</p>
         <div class="opt"><div class="lbl">구성</div>
-          ${chips('mode', [['both', '힌디어 + 한국어'], ['hi', '힌디어만 (해석 연습)'], ['ko', '한국어만 (작문 연습)']])}
+          ${chips('mode', [['both', `${L.name} + 한국어`], ['hi', `${L.name}만 (해석 연습)`], ['ko', '한국어만 (작문 연습)']])}
           <div class="sub" style="margin-top:6px;font-size:12px">연습 모드에서는 숨긴 쪽이 마지막 장에 정답으로 들어가요.</div>
         </div>
         <div class="opt"><div class="lbl">배치</div>
@@ -1858,7 +1852,7 @@ async function openPdfModal() {
           <div class="range"><input type="range" min="2" max="16" data-k="lines" value="${o.lines}"><b>${o.lines}줄</b></div></div>
         <div class="opt"><div class="lbl">줄 간격</div>
           <div class="range"><input type="range" min="6" max="13" step="0.5" data-k="gap" value="${o.gap}"><b>${o.gap}mm</b></div></div>
-        <div class="opt"><div class="lbl">힌디어 글자 크기</div>
+        <div class="opt"><div class="lbl">${L.name} 글자 크기</div>
           <div class="range"><input type="range" min="12" max="22" data-k="size" value="${o.size}"><b>${o.size}pt</b></div></div>
         <div class="opt"><div class="lbl">필기 공간</div>
           ${chips('rule', [['line', '줄'], ['dot', '점선'], ['grid', '모눈'], ['blank', '빈칸']])}</div>
@@ -1866,7 +1860,7 @@ async function openPdfModal() {
           <label class="chk"><input type="checkbox" data-k="ann" ${o.ann === '1' ? 'checked' : ''}> 단어 표시 (성별·뜻) 넣기</label>
           <label class="chk"><input type="checkbox" data-k="marks" ${o.marks === '1' ? 'checked' : ''}> 펜 표시 (형광펜·밑줄 등) 넣기</label>
           <label class="chk"><input type="checkbox" data-k="links" ${o.links === '1' ? 'checked' : ''}> 연결 화살표 넣기</label>
-          <label class="chk"><input type="checkbox" data-k="rom" ${o.rom === '1' ? 'checked' : ''}> 로마자 발음 넣기</label>
+          ${L.rom ? `<label class="chk"><input type="checkbox" data-k="rom" ${o.rom === '1' ? 'checked' : ''}> 로마자 발음 넣기</label>` : ''}
           <label class="chk"><input type="checkbox" data-k="notes" ${o.notes === '1' ? 'checked' : ''}> 앱에 적은 메모 넣기</label>
         </div>
         <div class="mfoot">
@@ -1990,7 +1984,7 @@ async function openCodeModal(sid) {
         ? `<span>${x.name} 수정</span>`
         : `<span class="${x.after < x.before ? 'cm-del' : ''}">${x.name} ${x.before} → ${x.after}</span>`);
       if (p.pron) parts.push(`<span>발음 ${p.pron}</span>`);
-      return `<div class="cm-row"><b>${p.no}번</b><span class="cm-hi" lang="hi">${esc(s.hi)}</span><span class="cm-chg">${parts.join('')}</span></div>`;
+      return `<div class="cm-row"><b>${p.no}번</b><span class="cm-hi" lang="${L.html}">${esc(s.hi)}</span><span class="cm-chg">${parts.join('')}</span></div>`;
     };
     prev.innerHTML =
       r.errors.map((e) => `<div class="cm-err">${e.line}번째 줄 · ${esc(e.msg)}</div>`).join('') +
@@ -2022,7 +2016,7 @@ async function openCodeModal(sid) {
       return;
     }
     if (act === 'prompt') {
-      try { await navigator.clipboard.writeText(promptFor(sents, sid, d.pron)); toast('요청문을 복사했어요'); }
+      try { await navigator.clipboard.writeText(promptFor(sents, sid, d.pron, L)); toast('요청문을 복사했어요'); }
       catch { toast('복사하지 못했어요'); }
       return;
     }

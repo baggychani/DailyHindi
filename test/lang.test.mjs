@@ -1,0 +1,76 @@
+// 언어 전환 테스트: 힌디어 ↔ 스페인어, 기록 파일이 따로이고 서로 안 섞이는지
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { todayStr, tokenize, parsePaste, DEV } from '../public/shared.js';
+import { LANGS } from '../public/lang.js';
+import { specFor, promptFor, parseCode } from '../public/dhcode.js';
+
+const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const PORT = 6900 + Math.floor(Math.random() * 90);
+const B = `http://127.0.0.1:${PORT}`;
+const DATE = todayStr();
+let data, proc;
+const call = async (method, url, body) => {
+  const r = await fetch(B + url, { method, headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const text = await r.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch {}
+  return { status: r.status, json, text };
+};
+
+before(async () => {
+  data = fs.mkdtempSync(path.join(os.tmpdir(), 'dh-lang-'));
+  proc = spawn(process.execPath, ['--no-warnings', 'server.mjs'], { cwd: ROOT, env: { ...process.env, PORT: String(PORT), DAILYHINDI_DATA: data }, stdio: 'ignore' });
+  for (let i = 0; i < 100; i++) {
+    try { if ((await fetch(B + '/api/ping')).ok) return; } catch {}
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error('server did not start');
+});
+after(() => { proc?.kill(); try { fs.rmSync(data, { recursive: true, force: true }); } catch {} });
+
+test('스페인어 글자 나누기 · 붙여넣기', () => {
+  const w = tokenize('¿Te gusta el té? ¡Sí!').filter((t) => t.type === 'word').map((t) => t.text);
+  assert.deepEqual(w, ['Te', 'gusta', 'el', 'té', 'Sí']);
+  assert.deepEqual(parsePaste('차 좋아해?\n¿Te gusta el té?'), [{ ko: '차 좋아해?', hi: '¿Te gusta el té?' }]);
+  assert.deepEqual(parsePaste('나는 차를 좋아해\nमुझे चाय पसंद है'), [{ ko: '나는 차를 좋아해', hi: 'मुझे चाय पसंद है' }]);
+});
+
+test('표시 코드 설명·AI 요청문은 그 언어 예문으로', () => {
+  const es = specFor(LANGS.es);
+  assert.ok(!DEV.test(es), '스페인어 설명에 데바나가리가 없어야 함');
+  assert.ok(!es.includes('pron '), '로마자 없는 언어는 pron 설명 없음');
+  assert.match(promptFor([{ id: 1, hi: 'Me gusta el té', ko: '' }], null, {}, LANGS.es), /내 스페인어 공부 앱\(DailySpanish\)/);
+  // 문장 첫 글자 대문자: me → Me 로도 찾음
+  const { errors } = parseCode('sentence 1\nphrase "me gusta" gloss="좋아하다"', [{ id: 1, hi: 'Me gusta el té', words: [] }]);
+  assert.deepEqual(errors, []);
+});
+
+test('언어 바꾸기: 기록 파일이 따로, 서로 안 섞임', async () => {
+  assert.match((await fetch(B + '/boot.js').then((r) => r.text())), /"hi"/);
+  await call('POST', `/api/day/${DATE}/import`, { text: '나는 차를 좋아해\tमुझे चाय पसंद है।' });
+  assert.equal((await call('POST', '/api/lang', { lang: 'es' })).json.lang, 'es');
+  assert.match((await fetch(B + '/boot.js').then((r) => r.text())), /"es"/);
+  assert.equal((await call('GET', `/api/day/${DATE}`)).json.sentences.length, 0);
+  const d = (await call('POST', `/api/day/${DATE}/import`, { text: '차 좋아해?\t¿Te gusta el té?\n나도\tA mí también me gusta.' })).json;
+  assert.equal(d.sentences.length, 2);
+  // 단어장: Te / te 같은 단어로 (라틴 문자는 대소문자 무시)
+  const [s1, s2] = d.sentences;
+  await call('PUT', `/api/sentences/${s1.id}/words/0`, { gloss: '너에게' });
+  await call('PUT', `/api/sentences/${s2.id}/words/3`, { gloss: '나에게' });
+  const v = (await call('GET', '/api/vocab')).json;
+  const me = v.items.filter((i) => i.key.toLowerCase() === 'me');
+  assert.equal(me.length, 1);
+  assert.ok(fs.existsSync(path.join(data, 'spanish.db')) && fs.existsSync(path.join(data, 'hindi.db')));
+  // 다시 힌디어: 원래 기록 그대로
+  await call('POST', '/api/lang', { lang: 'hi' });
+  assert.equal((await call('GET', `/api/day/${DATE}`)).json.sentences[0].hi, 'मुझे चाय पसंद है।');
+  const langs = (await call('GET', '/api/lang')).json.langs;
+  assert.deepEqual(langs.map((x) => [x.id, x.has]), [['hi', true], ['es', true]]);
+  assert.equal((await call('POST', '/api/lang', { lang: 'xx' })).status, 400);
+});

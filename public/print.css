@@ -132,3 +132,6 @@ html, body { margin: 0; background: #fff; color: var(--ink); font-family: var(--
 .ans { display: grid; grid-template-columns: 8mm minmax(0, 1fr); padding: 1.6mm 0; border-bottom: .5pt solid #eceae5; }
 .ans .hi { font-size: calc(var(--hisize) * .8); line-height: 1.9; }
 .ans .ko { margin: 0; font-size: 10pt; color: var(--ink); line-height: 1.7; }
+
+/* 스페인어: 라틴 문자라 본문 글꼴로 */
+html[data-lang="es"] { --hi: "Pretendard Variable", Pretendard, "Segoe UI", sans-serif; }

@@ -20,6 +20,7 @@
 //   a + b      떨어진 단어 묶음
 
 import { wordsOf, chipMarkup, CHIP_RE, tagList } from './shared.js';
+import { langOf } from './lang.js';
 
 export const KIND_LABEL = { hl: '형광펜', ul: '밑줄', circle: '동그라미', strike: '취소선', clause: '절 괄호' };
 const COLORS = { y: 'y', g: 'g', p: 'p', o: 'o', yellow: 'y', green: 'g', pink: 'p', orange: 'o', 노랑: 'y', 초록: 'g', 분홍: 'p', 주황: 'o' };
@@ -92,9 +93,12 @@ function lex(src) {
 // ───────────────────────── 단어 가리키기
 /** 문장 안 단어 목록에서 seq(단어 글자들)가 from 이후 occ번째로 이어 나오는 시작 위치 */
 function findSeq(W, seq, occ, from = 0) {
-  let n = 0;
-  for (let i = from; i + seq.length <= W.length; i++) {
-    if (seq.every((s, k) => W[i + k] === s) && ++n === occ) return i;
+  // 글자 그대로 먼저, 없으면 대소문자 무시 (스페인어 문장 첫 글자 Me ↔ me)
+  for (const f of [(x) => x, (x) => x.toLowerCase()]) {
+    let n = 0;
+    for (let i = from; i + seq.length <= W.length; i++) {
+      if (seq.every((s, k) => f(W[i + k]) === f(s)) && ++n === occ) return i;
+    }
   }
   return -1;
 }
@@ -517,13 +521,16 @@ export function toCode(sentences, only = null, opt = {}) {
   return out.join('\n\n');
 }
 
-// ───────────────────────── AI용 요청문
-const SPEC = `## 문법 (한 줄에 명령 하나, # 으로 시작하면 주석)
+// ───────────────────────── AI용 요청문 (예문은 언어 설정 lang.js의 ex)
+/** 표시 코드 문법 설명. L: 언어 설정 */
+export function specFor(L = langOf()) {
+  const E = L.ex;
+  return `## 문법 (한 줄에 명령 하나, # 으로 시작하면 주석)
 sentence 2                                  이 아래는 2번 문장
 word 단어 g=m gloss="뜻" lemma="원형" tag="태그" note="설명"  단어 성별(m/f)·뜻·원형·태그·메모. 필요한 것만 써도 됨
-                                            원형: 활용된 단어의 사전형 (गया → जाना, अच्छी → अच्छा). 단어장은 원형으로 묶임. 그대로면 안 씀
-                                            태그: 형태·문법 같은 아주 짧은 꼬리표 (사격, 복수, 완료형 등). 하나에 한 단어, 쉼표로 여러 개
-phrase "단어 단어" gloss="뜻" tag="태그" note="설명"  이어진 여러 단어(구·숙어)의 뜻·태그(후치사구 등)
+                                            원형: 활용된 단어의 사전형 (${E.lemmaWord} → ${E.lemma}). 단어장은 원형으로 묶임. 그대로면 안 씀
+                                            태그: 형태·문법 같은 아주 짧은 꼬리표 (${L.tagHint}). 하나에 한 단어, 쉼표로 여러 개
+phrase "단어 단어" gloss="뜻" tag="태그" note="설명"  이어진 여러 단어(구·숙어)의 뜻·태그
 hl 단어들 color=y                             형광펜 (y 노랑, g 초록, p 분홍, o 주황)
 ul 단어들                                     밑줄
 circle "이어진 단어"                          동그라미
@@ -537,57 +544,64 @@ memo """
 글씨는 **굵게** *기울임* __밑줄__ ==형광펜== (꼭 필요한 곳에만)
 - 줄 맨 앞 "- " 는 글머리 목록, -> 는 화살표, cf. ex. 는 강조로 보임 (글자 그대로 쓰려면 앞에 \\)
 """
-cut "단어 단어 / 단어 단어 / 단어"               끊어 읽기. 문장(또는 일부)에 / 를 끼워 씀
-pron 단어 로마자                              로마자 발음이 틀렸을 때만
+cut "단어 단어 / 단어 단어 / 단어"               끊어 읽기. 문장(또는 일부)에 / 를 끼워 씀${L.rom ? `
+pron 단어 로마자                              로마자 발음이 틀렸을 때만` : ''}
 
 ## 단어 가리키기
-- 문장에 쓰인 글자 그대로 (구두점 빼고): चाय
-- 같은 단어가 여러 번 나오면 몇 번째인지: है#2
+- 문장에 쓰인 글자 그대로 (구두점 빼고): ${E.word}
+- 같은 단어가 여러 번 나오면 몇 번째인지: ${E.word}#2
 - 번호로: @3 (아래 목록의 번호)
-- 이어진 단어: "सुबह की चाय"  또는  सुबह..चाय
-- 떨어진 단어 묶음: अगर + तो
+- 이어진 단어: "${E.span}"  또는  ${E.rangeA}..${E.rangeB}
+- 떨어진 단어 묶음: ${E.far.replace(' … ', ' + ')}
 
 ## 예시
-(문장: मुझे सुबह की चाय बहुत पसंद है)
+${exampleCode(L)}`;
+}
+
+/** 예시 표시 코드 (사용법 화면에도 씀) */
+export function exampleCode(L = langOf()) {
+  const E = L.ex;
+  return `(문장: ${E.sent})
 sentence 1
 # 단어
-word चाय g=f gloss="차"
-word सुबह g=f gloss="아침"
-word मुझे gloss="나에게" tag="여격"
+word ${E.word} g=${E.g} gloss="${E.gloss}"
+word ${E.tagWord} gloss="${E.tagGloss}" tag="${E.tag}"
 # 구와 펜
-phrase "पसंद है" gloss="좋아하다"
-hl "सुबह की चाय" color=g
-ul "पसंद है"
-circle बहुत
+phrase "${E.phrase}" gloss="${E.phraseGloss}"
+hl "${E.span}" color=g
+ul "${E.phrase}"
+circle ${E.one}
 # 화살표
-link मुझे -> पसंद label="주어"
+link ${E.from} -> ${E.to} label="주어"
 # 끊어 읽기
-cut "मुझे सुबह की चाय / बहुत पसंद है"
+cut "${E.cut}"
 memo """
-{मुझे + पसंद है}: '나에게 마음에 들다' 구조
-2번 문장의 {2:चाय}와 비교
+${E.chips}: ${E.chipNote}
+2번 문장의 {2:${E.word}}와 비교
 """`;
+}
 
-/** AI에게 붙여넣을 요청문. sentences: 그 날 문장 전부, only: 이 문장만 */
-export function promptFor(sentences, only = null, pron = {}) {
+/** AI에게 붙여넣을 요청문. sentences: 그 날 문장 전부, only: 이 문장만, L: 언어 설정 */
+export function promptFor(sentences, only = null, pron = {}, L = langOf()) {
   const list = sentences.map((s, k) => ({ s, no: k + 1 })).filter(({ s }) => only == null || s.id === only);
   const body = list.map(({ s, no }) => {
     const ws = wordsOf(s.hi).map((t, k) => `${t.text}@${k + 1}`).join(' ');
     return `sentence ${no}\n${s.hi}\n단어 번호: ${ws}\n한국어: ${s.ko || '(없음)'}`;
   }).join('\n\n');
   const now = list.map(({ s }) => toCode(sentences, s.id, { pron })).filter((c) => c.split('\n').length > 1).join('\n\n');
-  return `내 힌디어 공부 앱(DailyHindi)에 넣을 "표시 코드"를 만들어 줘.
-지금까지 우리가 같이 공부한 내용을 바탕으로, 아래 문장${list.length > 1 ? '들' : ''}에 단어 뜻·성별, 구(뜻·태그), 형광펜·밑줄·동그라미, 화살표(문법 관계), 메모를 정리해 줘.
+  return `내 ${L.name} 공부 앱(${L.app})에 넣을 "표시 코드"를 만들어 줘.
+지금까지 우리가 같이 공부한 내용을 바탕으로, 아래 문장${list.length > 1 ? '들' : ''}에 단어 뜻·성별·원형, 구(뜻·태그), 형광펜·밑줄·동그라미, 화살표(문법 관계), 메모를 정리해 줘.
 
 규칙
 - 답은 코드 블록 하나로만. 설명은 코드 안에 # 주석으로.
-- 뜻·메모는 한국어로, 짧게. 메모에는 공부한 핵심(문법·용법·원형)을 적어 줘.
+- 뜻·메모는 한국어로, 짧게. 메모에는 공부한 핵심(문법·용법)을 적어 줘.
 - 명사는 성별(g=m/f)을 꼭 적어 줘.
-- 뜻이 아닌 형태·문법 정보(사격, 여격, 과거분사 등)는 gloss가 아니라 tag로.
+- 활용된 단어는 사전형을 lemma로 (메모가 아니라 lemma 칸에).
+- 뜻이 아닌 형태·문법 정보(${L.tagHint})는 gloss가 아니라 tag로.
 - 단어는 문장에 쓰인 글자 그대로 쓰고, 헷갈리면 @번호를 써.
 - 적용하면 이 코드가 그 문장의 표시 전체가 돼(코드에 없는 표시는 지워져). 지금 표시 중 남길 것도 빠짐없이 다시 써 줘.
 
-${SPEC}
+${specFor(L)}
 
 ## 문장
 ${body}

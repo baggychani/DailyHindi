@@ -1,5 +1,10 @@
 import { renderHindi, esc, fmtDate, noteToHTML, noteToPlain } from './shared.js';
 import { renderRoman } from './roman.js';
+import { BOOT_LANG } from './boot.js';
+import { langOf } from './lang.js';
+
+const L = langOf(BOOT_LANG);
+document.documentElement.dataset.lang = L.id;
 import { drawLinks } from './links.js';
 import { drawMarks, applyBreakSpace, fitGloss } from './marks.js';
 
@@ -17,7 +22,7 @@ const o = {
   date: P.get('date'),
   mode: choice('mode', ['both', 'hi', 'ko']),
   ann: P.get('ann') !== '0',
-  rom: P.get('rom') !== '0',
+  rom: L.rom && P.get('rom') !== '0', // 로마자가 필요 없는 언어(스페인어)는 늘 끔
   notes: P.get('notes') !== '0',
   links: P.get('links') !== '0',
   marks: P.get('marks') !== '0',
@@ -69,7 +74,7 @@ async function build() {
   const day = await response.json();
   const n = day.sentences.length;
   const byId = new Map(day.sentences.map((s) => [String(s.id), s]));
-  document.title = 'DailyHindi ' + o.date;
+  document.title = L.app + ' ' + o.date;
 
   function drawAll(root) {
     for (const hi of root.querySelectorAll('.hi[data-sid]')) {
@@ -82,7 +87,7 @@ async function build() {
   }
 
   const hi = (s, answer = false) => ({
-    open: '<p class="hi" lang="hi"' + (answer ? '' : ' data-sid="' + s.id + '"') + '>',
+    open: '<p class="hi" lang="' + L.html + '"' + (answer ? '' : ' data-sid="' + s.id + '"') + '>',
     inner: renderHindi(s.hi, s.words, { showAnn: o.ann }),
   });
   const ko = (s, primary = false) => ({ open: '<p class="ko' + (primary ? ' main' : '') + '">', inner: esc(s.ko) });
@@ -96,7 +101,7 @@ async function build() {
   const answers = o.mode === 'both' ? [] : day.sentences.map((s, i) => ({
     parts: o.mode === 'hi' ? [ko(s)] : [hi(s, true), ...(o.rom ? [rom(s)] : [])], n: i + 1, cls: 'ans',
   }));
-  const answerHeading = '<p class="ans-h">정답 — ' + (o.mode === 'ko' ? '힌디어' : '한국어 해석') + '</p>';
+  const answerHeading = '<p class="ans-h">정답 — ' + (o.mode === 'ko' ? L.name : '한국어 해석') + '</p>';
   const fullText = ({ parts, n, cls }) => frame(parts.map(paragraph).join(''), n, cls);
   const block = (content) => '<div class="blk">' + content + '</div>';
 
@@ -202,7 +207,7 @@ async function build() {
   sheets.innerHTML = pages.map((blocks, i) => '<section class="sheet">' +
     '<header class="sh"><span class="logo">अ</span><span class="t">' + fmtDate(o.date, 'full') + '</span>' +
     '<span class="s">Day ' + day.dayNo + modeLabel + '</span><span class="sp"></span><span class="box">복습 □ □ □</span></header>' +
-    '<div class="content">' + blocks.join('') + '</div><footer class="sf"><span>DailyHindi · 문장 ' + range +
+    '<div class="content">' + blocks.join('') + '</div><footer class="sf"><span>' + L.app + ' · 문장 ' + range +
     '</span><span>' + (i + 1) + ' / ' + pages.length + '</span></footer></section>').join('');
 
   await document.fonts.ready;

@@ -1,0 +1,55 @@
+// 언어 설정: 언어마다 다른 것은 전부 여기에. 서버와 화면이 함께 씀 (DOM 없음)
+// 기록은 언어마다 다른 파일(db)이라 서로 섞이지 않음
+//
+// 새 언어를 넣으려면: 아래에 항목 하나 추가 (예문 ex는 표시 코드 설명·사용법·AI 요청문에 쓰임)
+
+export const LANGS = {
+  hi: {
+    id: 'hi',
+    app: 'DailyHindi', appIt: 'Hindi',   // 사이드바: Daily<i>Hindi</i>
+    name: '힌디어',
+    glyph: 'अ',                          // 아이콘 글자
+    html: 'hi',                          // <… lang="hi">
+    locale: 'hi',                        // 가나다 정렬 기준
+    alpha: 'अ→ह',                        // 단어장 정렬 이름
+    db: 'hindi.db',                      // 기록 파일 이름 (예전부터 이 이름)
+    rom: true,                           // 로마자 발음 줄
+    fold: false,                         // 단어장에서 대소문자 같은 단어로 볼지 (라틴 문자)
+    tagHint: '사격, 여격, 과거분사 등',
+    ex: {
+      sent: 'मुझे सुबह की चाय बहुत पसंद है', ko: '나는 아침 차를 아주 좋아한다',
+      word: 'चाय', g: 'f', gloss: '차', note: 'चाय पीना 차를 마시다',
+      phrase: 'पसंद है', phraseGloss: '좋아하다', span: 'सुबह की चाय', one: 'बहुत',
+      from: 'मुझे', to: 'पसंद', rangeA: 'पसंद', rangeB: 'है', cut: 'मुझे सुबह की चाय / बहुत पसंद है',
+      lemmaWord: 'गया', lemmaGloss: '갔다', lemma: 'जाना', tagWord: 'मुझे', tagGloss: '나에게', tag: '여격',
+      rom: 'chaay', far: 'अगर … तो', chips: '{मुझे + पसंद है}', chipNote: "'나에게 마음에 들다' 구조",
+    },
+  },
+  es: {
+    id: 'es',
+    app: 'DailySpanish', appIt: 'Spanish',
+    name: '스페인어',
+    glyph: 'Ñ',
+    html: 'es',
+    locale: 'es',
+    alpha: 'A→Z',
+    db: 'spanish.db',
+    rom: false,                          // 소리 나는 대로 읽어서 로마자 줄이 필요 없음
+    fold: true,                          // Me / me 를 같은 단어로
+    tagHint: '시제, 인칭, 재귀 등',
+    ex: {
+      sent: 'Me gusta mucho el té de la mañana', ko: '나는 아침 차를 아주 좋아한다',
+      word: 'té', g: 'm', gloss: '차', note: 'tomar té 차를 마시다',
+      phrase: 'me gusta', phraseGloss: '좋아하다', span: 'el té de la mañana', one: 'mucho',
+      from: 'té', to: 'gusta', rangeA: 'el', rangeB: 'mañana', cut: 'Me gusta mucho / el té de la mañana',
+      lemmaWord: 'fui', lemmaGloss: '갔다', lemma: 'ir', tagWord: 'gusta', tagGloss: '마음에 들다', tag: '3인칭',
+      rom: '', far: 'si … entonces', chips: '{Me + gusta}', chipNote: "'나에게 마음에 들다' 구조 (gustar)",
+    },
+  },
+};
+export const LANG_IDS = Object.keys(LANGS);
+export const DEFAULT_LANG = 'hi';
+export const langOf = (id) => LANGS[id] || LANGS[DEFAULT_LANG];
+
+/** 단어장에서 같은 단어로 볼 때 쓰는 열쇠 (라틴 문자 언어는 소문자로) */
+export const foldKey = (L, s) => (L.fold ? String(s).toLocaleLowerCase(L.locale) : String(s));

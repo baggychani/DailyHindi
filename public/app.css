@@ -968,3 +968,12 @@ html[data-lang="es"] { --hi: "Pretendard Variable", Pretendard, -apple-system, "
 .cm-ai { font-size: 12.5px; color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cm-ai.err { color: var(--danger); white-space: normal; }
 .cm-code[readonly] { opacity: .6; }
+
+/* 앱이 새 버전으로 바뀜 (입력 중이라 바로 새로 고치지 않았을 때) */
+#updated {
+  position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 75;
+  display: flex; align-items: center; gap: 10px; padding: 7px 8px 7px 16px; border-radius: 8px;
+  background: #2f2f2f; color: #fff; font-size: 13.5px; box-shadow: var(--shadow); animation: fade .15s;
+}
+#updated button { border: 1px solid rgba(255,255,255,.45); background: none; color: #fff; border-radius: 6px; padding: 3px 10px; font-size: 13px; }
+#updated button:hover { background: rgba(255,255,255,.12); }

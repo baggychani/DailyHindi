@@ -2,7 +2,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID, createHash } from 'node:crypto';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -622,7 +622,8 @@ const routes = [];
 const route = (method, pattern, handler, opts = {}) =>
   routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), handler, ...opts });
 
-route('GET', '/api/ping', () => ({ ok: true, app: APP_NAME, lang: L.id }), { free: true, anyLang: true });
+// fp: 앱 파일 버전 (화면이 자기 버전과 다르면 새로 고침) · pid: 테스트가 새로 켜진 서버를 확인·정리할 때
+route('GET', '/api/ping', () => ({ ok: true, app: APP_NAME, lang: L.id, fp: APP_FP, pid: process.pid }), { free: true, anyLang: true });
 route('GET', '/api/days', () => ({ days: Q.days.all().map((r) => ({ ...r })), stats: stats() }));
 route('GET', '/api/saved', () => ({ items: Q.saved.all() }));
 
@@ -1583,7 +1584,10 @@ function allowed(req) {
   return true;
 }
 
+let inflight = 0; // 처리 중인 요청 수 (코드가 바뀌어 새로 켤 때 하던 일이 없을 때만)
 const server = http.createServer(async (req, res) => {
+  inflight++;
+  res.on('close', () => { inflight--; });
   res.setHeader('x-content-type-options', 'nosniff');
   res.setHeader('referrer-policy', 'no-referrer');
   res.setHeader('x-frame-options', 'SAMEORIGIN'); // PDF 미리보기 iframe은 같은 출처라 허용
@@ -1592,7 +1596,7 @@ const server = http.createServer(async (req, res) => {
   // 화면이 처음부터 지금 언어를 알도록 (언어를 바꾸면 화면을 새로 불러옴)
   if (url.pathname === '/boot.js') {
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
-    res.end(`export const BOOT_LANG = ${JSON.stringify(L.id)};\nexport const BOOT_START = ${JSON.stringify(CFG.startLang || 'last')};\nexport const BOOT_PICK = ${NEED_PICK};\n`);
+    res.end(`export const BOOT_LANG = ${JSON.stringify(L.id)};\nexport const BOOT_START = ${JSON.stringify(CFG.startLang || 'last')};\nexport const BOOT_PICK = ${NEED_PICK};\nexport const BOOT_FP = ${JSON.stringify(APP_FP)};\n`);
     return;
   }
   // ChatGPT 로그인에서 돌아옴: OpenAI 화면에서 넘어오는 이동이라 다른 사이트 출발도 받음
@@ -1675,10 +1679,69 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+let listenTries = 0;
 server.on('error', (e) => {
-  if (e.code === 'EADDRINUSE') { log(`port ${PORT} already in use — 이미 실행 중`); process.exit(0); }
+  if (e.code === 'EADDRINUSE') {
+    // 코드가 바뀌어 새로 켜진 서버: 예전 서버가 포트를 놓을 때까지 잠깐 기다림
+    if (process.env.DAILYHINDI_RESTARTED && ++listenTries < 40) { setTimeout(() => server.listen(PORT, '127.0.0.1'), 250); return; }
+    log(`port ${PORT} already in use — 이미 실행 중`); process.exit(0);
+  }
   throw e;
 });
+
+// ───────────────────────── 코드가 바뀌면 새로 켜기
+// 서버는 창을 닫아도 45분 동안 켜져 있어서, 그 사이 앱 파일이 바뀌면(새 버전으로 덮어씀·코드 수정) 예전 코드가 계속 돔
+// - 서버 파일이 바뀜: 내용이 잠잠해지고(다음 확인에도 같음) 하던 요청이 없을 때, 새 코드 문법을 검사하고
+//   기록 파일·연동 표시를 내려놓은 뒤 새 서버를 띄우고 이 서버는 끝냄. 문법 오류면 예전 서버를 계속 씀
+// - 화면 파일만 바뀜: 버전(APP_FP)만 바꿈 → 화면이 알아채고 새로 고침
+// 서버가 import 하는 파일을 늘리면 SERVER_FILES에도 넣어야 함 (테스트가 확인)
+const SERVER_FILES = ['server.mjs', 'chatgpt.mjs', 'public/shared.js', 'public/dhcode.js', 'public/lang.js'];
+const WATCH_MS = Number(process.env.DAILYHINDI_WATCH_MS) || 5000;
+const clientFiles = () => { try { return fs.readdirSync(PUB).filter((f) => /\.(js|css|html)$/.test(f)).sort().map((f) => `public/${f}`); } catch { return []; } };
+function hashFiles(files) {
+  const h = createHash('sha1');
+  for (const f of files) {
+    h.update(f + '\0');
+    try { h.update(fs.readFileSync(path.join(ROOT, f))); } catch { h.update('(없음)'); }
+  }
+  return h.digest('hex').slice(0, 12);
+}
+const SERVER_FP = hashFiles(SERVER_FILES);
+let APP_FP = hashFiles([...SERVER_FILES, ...clientFiles()]);
+let seenServer = null, seenApp = null, badServer = null, restarting = false;
+setInterval(() => {
+  if (restarting) return;
+  const sfp = hashFiles(SERVER_FILES);
+  if (sfp === SERVER_FP || sfp === badServer) {
+    seenServer = null;
+    const afp = hashFiles([...SERVER_FILES, ...clientFiles()]);
+    if (afp === APP_FP) seenApp = null;
+    else if (afp === seenApp) { APP_FP = afp; seenApp = null; log(`화면 파일이 바뀜 → 버전 ${afp}`); }
+    else seenApp = afp;
+    return;
+  }
+  if (sfp !== seenServer) { seenServer = sfp; return; } // 아직 쓰는 중일 수 있음: 다음에 한 번 더
+  if (inflight > 0) return; // 하던 요청이 끝나면
+  const bad = SERVER_FILES.find((f) => spawnSync(process.execPath, ['--check', path.join(ROOT, f)], { stdio: 'ignore', windowsHide: true }).status !== 0);
+  if (bad) { badServer = sfp; log(`새 코드에 문법 오류가 있어 예전 서버를 계속 씀: ${bad}`); return; }
+  restartForUpdate();
+}, WATCH_MS).unref?.();
+
+function restartForUpdate() {
+  restarting = true;
+  log('코드가 바뀌어 서버를 새로 켬');
+  server.close(); // 새 연결 안 받음 → 포트를 놓음
+  release(); // 기기 연동 중이면 이 컴퓨터 사본을 남기고 사용 중 표시를 내려놓음
+  try { db?.close(); } catch {}
+  db = null;
+  let err = 'ignore';
+  try { err = fs.openSync(path.join(DATA, 'launch-error.log'), 'a'); } catch {}
+  spawn(process.execPath, [...process.execArgv, ...process.argv.slice(1)], {
+    cwd: process.cwd(), env: { ...process.env, DAILYHINDI_RESTARTED: '1' },
+    detached: true, windowsHide: true, stdio: ['ignore', 'ignore', err],
+  }).unref();
+  process.exit(0);
+}
 
 // 자동 백업: 하루 한 번 data/backups/auto/DailyHindi-날짜.db, 최근 14개만 보관
 const AUTO_DIR = path.join(BACKUP_DIR, 'auto');

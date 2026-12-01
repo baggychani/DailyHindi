@@ -1,5 +1,5 @@
 import { VERSION, lastOpenStr, wordsOf, parsePaste, renderHindi, esc, fmtDate, weekday, todayStr, noteToHTML, noteToPlain, tagList, remapNoteChips, setHtmlLang } from './shared.js';
-import { BOOT_LANG, BOOT_START, BOOT_PICK } from './boot.js';
+import * as BOOT from './boot.js'; // 이름으로 꺼내면 예전 서버의 boot.js에 없는 값 하나로 화면 전체가 멈춤
 import { langOf, LANGS, langVars } from './lang.js';
 import { initLangMenu } from './langmenu.js';
 import { safeReload } from './reload.js';
@@ -10,6 +10,8 @@ import { loadSync, syncChipHTML, openSyncModal, showSyncWall, releaseOnClose } f
 import { drawMarks, hasMark, drawBand, applyBreakSpace, drawGaps, fitGloss } from './marks.js';
 import { parseCode, toCode, promptFor, planApply, exampleCode } from './dhcode.js';
 import { ai, initAI, loadAI, syncAI, toggleAI, aiSelect, askForCode, settingsHTML as aiSettingsHTML, bindSettings as bindAISettings, AI_ICON } from './ai.js';
+
+const { BOOT_LANG, BOOT_START, BOOT_PICK, BOOT_FP } = BOOT;
 
 // 지금 언어 (lang.js). 힌디어 전용이던 것은 전부 L에서
 const L = langOf(BOOT_LANG), E = L.ex;
@@ -2153,6 +2155,22 @@ initAI({
 });
 loadAI();
 
+// ───────────────────────── 새 버전
+// 앱 파일이 바뀌면 서버가 스스로 새로 켜지고 버전(fp)이 달라짐 → 이 화면도 새 파일로 새로 고침.
+// 창이 열려 있거나 입력 중·ChatGPT 답을 받는 중이면 하던 것을 날리지 않게 알림만 (누르면 새로 고침)
+function checkVersion(p) {
+  if (!p?.fp || p.fp === BOOT_FP || $('#updated') || $('#stuck')) return;
+  const busy = $('.overlay') || document.activeElement?.closest?.('input, textarea, select, [contenteditable="true"]') || $('#ai.busy');
+  if (!busy && safeReload()) return;
+  if ($('#stuck')) return;
+  const el = document.createElement('div');
+  el.id = 'updated';
+  el.innerHTML = '앱이 새 버전으로 바뀌었어요. <button type="button">새로 고침</button>';
+  el.querySelector('button').addEventListener('click', () => location.reload());
+  document.body.appendChild(el);
+}
+window.addEventListener('focus', () => fetch('/api/ping').then((r) => r.json()).then(checkVersion).catch(() => {}));
+
 // ───────────────────────── boot
 setInterval(() => fetch('/api/ping').then((r) => {
   if (!r.ok) throw new Error('ping failed');
@@ -2160,6 +2178,7 @@ setInterval(() => fetch('/api/ping').then((r) => {
   retryNotes();
   retrySaves();
   loadSync().then(() => { const c = $('#foot .sync-line'); if (c) c.outerHTML = syncChipHTML(); });
+  r.json().then(checkVersion).catch(() => {});
 }).catch(() => ($('#offline').hidden = false)), 60 * 1000);
 // 바로가기로 켬(?start): 시작 언어를 정해 뒀고 지금과 다르면 그 언어로 바꾸고 다시 불러옴 (서버가 이미 켜져 있던 경우)
 const startReq = new URLSearchParams(location.search).has('start');

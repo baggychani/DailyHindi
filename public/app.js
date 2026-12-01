@@ -1126,7 +1126,7 @@ const flushAll = () => {
   retryNotes(); saveWordSoon.flush(); saveRomSoon.flush();
   if (phState) { savePhraseSoon.cancel(); savePhrase({ ...phState }, false); }
 };
-addEventListener('pagehide', () => { flushAll(); releaseOnClose(); });
+addEventListener('pagehide', () => { flushAll(); releaseOnClose(); navigator.sendBeacon?.('/api/bye'); }); // 창을 닫으면 서버가 45분 뒤 꺼짐
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushAll(); });
 addEventListener('online', () => { retryNotes(); retrySaves(); });
 

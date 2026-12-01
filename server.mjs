@@ -18,7 +18,12 @@ const PUB = path.join(ROOT, 'public');
 const DATA = process.env.DAILYHINDI_DATA ? path.resolve(process.env.DAILYHINDI_DATA) : path.join(ROOT, 'data');
 const PDF_DIR = process.env.DAILYHINDI_DATA ? path.join(DATA, 'pdf') : path.join(ROOT, 'pdf');
 const PORT = Number(process.env.PORT || 5178);
-const IDLE_MS = 45 * 60 * 1000; // 앱 창이 닫히고 45분 지나면 서버 자동 종료
+// 서버 자동 종료: 앱 창을 닫고(화면이 "닫았어요"를 보냄) 45분 지나면.
+// 창이 열려 있는데 조용한 것(노트북 잠자기·브라우저가 가려진 창을 재움)은 꺼지지 않음 — 돌아왔을 때 "연결 끊김"이 뜨지 않게.
+// 브라우저가 갑자기 죽어 "닫았어요"가 못 온 경우를 위해 하루 넘게 아무 신호가 없으면 끔
+const IDLE_MS = Number(process.env.DAILYHINDI_IDLE_MS) || 45 * 60 * 1000;
+const QUIET_MAX_MS = Number(process.env.DAILYHINDI_QUIET_MS) || 24 * 60 * 60 * 1000;
+const IDLE_TICK_MS = Number(process.env.DAILYHINDI_IDLE_TICK_MS) || 60 * 1000;
 
 fs.mkdirSync(DATA, { recursive: true });
 fs.mkdirSync(PDF_DIR, { recursive: true });
@@ -622,6 +627,8 @@ const routes = [];
 const route = (method, pattern, handler, opts = {}) =>
   routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), handler, ...opts });
 
+// 앱 창을 닫음 (화면이 pagehide 때 보냄). 새로 고침이면 곧 다른 요청이 와서 다시 '열림'
+route('POST', '/api/bye', () => ({ ok: true }), { free: true, anyLang: true });
 // fp: 앱 파일 버전 (화면이 자기 버전과 다르면 새로 고침) · pid: 테스트가 새로 켜진 서버를 확인·정리할 때
 route('GET', '/api/ping', () => ({ ok: true, app: APP_NAME, lang: L.id, fp: APP_FP, pid: process.pid }), { free: true, anyLang: true });
 route('GET', '/api/days', () => ({ days: Q.days.all().map((r) => ({ ...r })), stats: stats() }));
@@ -1567,6 +1574,7 @@ function serveStatic(pathname, res) {
 }
 
 let lastSeen = Date.now();
+let windowClosed = false; // 마지막으로 들은 게 "창을 닫았어요"(/api/bye)인지
 
 // 보안: 이 컴퓨터의 이 앱 화면에서 온 요청만 받음
 // - Host 검사: 외부 사이트가 DNS 리바인딩으로 이 서버에 붙는 것 차단
@@ -1610,6 +1618,7 @@ const server = http.createServer(async (req, res) => {
   }
   if (!url.pathname.startsWith('/api/')) return serveStatic(url.pathname, res);
   lastSeen = Date.now();
+  windowClosed = url.pathname === '/api/bye'; // 다른 요청이 오면 열린 창이 있다는 뜻
   const r = routes.find((x) => x.method === req.method && x.re.test(url.pathname));
   try {
     if (!r) throw httpErr(404, 'no route');
@@ -1785,10 +1794,17 @@ function autoBackup() {
 
 server.listen(PORT, '127.0.0.1', () => { log(`${APP_NAME} → http://localhost:${PORT}`); autoBackup(); });
 
+let lastTick = Date.now();
 setInterval(() => {
-  if (Date.now() - lastSeen > IDLE_MS) { log('idle — 종료'); process.exit(0); }
+  const now = Date.now();
+  // 컴퓨터가 잠들었다 깸 (확인 간격이 크게 벌어짐): 깨자마자 끄지 않고 화면이 다시 신호를 보낼 시간을 줌
+  if (now - lastTick > IDLE_TICK_MS * 3) { lastSeen = now; log('잠자기에서 깨어남'); }
+  lastTick = now;
+  const quiet = now - lastSeen;
+  if (windowClosed && quiet > IDLE_MS) { log('앱 창을 닫고 쉬는 중 — 종료'); process.exit(0); }
+  if (quiet > QUIET_MAX_MS) { log('오래 아무 신호가 없음 — 종료'); process.exit(0); }
   autoBackup(); // 밤새 켜 두어도 날짜가 바뀌면 그날 백업
-}, 60 * 1000).unref?.();
+}, IDLE_TICK_MS).unref?.();
 
 process.on('exit', () => { release(); try { db?.close(); } catch {} });
 // 예상 못 한 오류도 로그에 남김 (요청 처리 중 오류는 위에서 따로 잡음)

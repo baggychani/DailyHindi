@@ -1,0 +1,441 @@
+// ChatGPT 연결 — 화면 쪽: 설정의 연결 카드 · 날짜 화면 옆 질문 패널 · 표시 코드 채우기
+// 로그인 토큰은 서버(chatgpt.mjs)에만 있음. 화면은 문맥(그날 문장·지금 표시)과 대화만 만들어 보냄
+// 대화는 날짜마다 이 브라우저(localStorage)에 보관
+import { esc, wordsOf, fmtDate } from './shared.js';
+import { toCode, promptFor } from './dhcode.js';
+
+let C; // { L, api, toast, getDay, openCode }
+export const ai = { connected: false, name: null, email: null, model: null, welcomed: false, usageUrl: 'https://chatgpt.com/settings/usage' };
+const listeners = new Set();
+const changed = () => listeners.forEach((f) => f());
+
+export const AI_ICON = `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M6.5 1.8l1.1 3.1 3.1 1.1-3.1 1.1-1.1 3.1-1.1-3.1-3.1-1.1 3.1-1.1zM12 9.2l.6 1.7 1.7.6-1.7.6-.6 1.7-.6-1.7-1.7-.6 1.7-.6z" fill="currentColor"/></svg>`;
+
+export async function loadAI() {
+  try {
+    const r = await fetch('/api/ai');
+    if (r.ok) Object.assign(ai, await r.json());
+  } catch {}
+  changed();
+  if (ai.connected && !ai.welcomed) showWelcome();
+  return ai;
+}
+
+// ── 로그인 (OpenAI 화면은 새 창에서. 돌아오면 그 창이 알려 줌 + 앱 창으로 돌아올 때 다시 확인)
+let loggingIn = false;
+async function startLogin() {
+  const w = window.open('', '_blank'); // 클릭하자마자 열어야 팝업 차단에 안 걸림
+  try {
+    const { url } = await C.api('POST', '/api/ai/login', {});
+    if (w) { w.opener = null; w.location = url; }
+    else { // 팝업이 막힘: 이 창에서 다녀옴 (돌아오는 페이지가 이 표시를 보고 앱으로 되돌림)
+      try { sessionStorage.setItem('dh-ai-inplace', '1'); } catch {}
+      location.assign(url);
+    }
+    loggingIn = true;
+  } catch { w?.close(); }
+}
+
+async function logout() {
+  if (!confirm('ChatGPT 연결을 끊을까요? 다시 쓰려면 로그인해야 해요.')) return;
+  try { Object.assign(ai, await C.api('POST', '/api/ai/logout', {})); } catch {}
+  changed();
+}
+
+// OpenAI 안내: 처음 로그인했을 때 한 번만
+function showWelcome() {
+  if (document.querySelector('.overlay.ai-welcome')) return;
+  const wrap = document.createElement('div');
+  wrap.className = 'overlay ai-welcome';
+  wrap.innerHTML = `<div class="modal rs">
+    <h2>ChatGPT 요금제로 쓰고 있어요</h2>
+    <p class="ai-wsub">이 앱에서 ChatGPT에 묻는 질문은 내 ChatGPT 요금제 사용량으로 처리돼요. 다른 앱과 사용 한도를 같이 써요.</p>
+    <div class="ai-wfoot"><a href="${esc(ai.usageUrl)}" target="_blank" rel="noopener">사용량 관리</a><span class="sp"></span><button class="btn primary" data-ok>확인</button></div>
+  </div>`;
+  document.body.appendChild(wrap);
+  wrap.querySelector('[data-ok]').addEventListener('click', async () => {
+    wrap.remove();
+    try { Object.assign(ai, await C.api('POST', '/api/ai/welcomed', {})); } catch {}
+  });
+}
+
+// ── 질문 보내기: 답이 오는 대로 onText(지금까지 받은 글자 전체)
+export class AskError extends Error { constructor(code, msg) { super(msg); this.code = code; } }
+export async function streamChat(body, onText, signal) {
+  let r;
+  try {
+    r = await fetch('/api/ai/chat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal });
+  } catch (e) {
+    if (signal?.aborted) throw new AskError('abort', '멈췄어요.');
+    throw new AskError('busy', '앱 서버와 연결이 끊겼어요.');
+  }
+  if (!r.ok) throw new AskError(r.status === 401 ? 'login' : 'other', (await r.text()) || '보내지 못했어요.');
+  const reader = r.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '', text = '';
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let k;
+      while ((k = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, k);
+        buf = buf.slice(k + 1);
+        if (!line.trim()) continue;
+        const m = JSON.parse(line);
+        if (m.d) { text += m.d; onText?.(text); }
+        else if (m.error) {
+          if (m.code === 'login') loadAI();
+          throw new AskError(m.code, m.error);
+        } else if (m.done) return text;
+      }
+    }
+  } catch (e) {
+    if (e instanceof AskError) throw e;
+    if (signal?.aborted) throw new AskError('abort', '멈췄어요.');
+    throw new AskError('busy', '답을 받는 중에 연결이 끊겼어요.');
+  }
+  if (signal?.aborted) throw new AskError('abort', '멈췄어요.');
+  throw new AskError('busy', '답이 중간에 끊겼어요. 다시 해 주세요.');
+}
+
+/** 그날 문장 + 지금 표시를 담은 문맥 (ChatGPT가 매번 받음) */
+export function dayInstructions(day, L) {
+  const sents = day.sentences;
+  const list = sents.map((s, k) => `${k + 1}. ${s.hi}\n   한국어: ${s.ko || '(없음)'}`).join('\n');
+  const marks = sents.map((s) => toCode(sents, s.id, { pron: day.pron })).filter((c) => c.split('\n').length > 1).join('\n\n');
+  return `너는 ${L.name} 선생님이야. 사용자는 한국어를 쓰는 학습자이고, ${L.app} 앱에서 하루 다섯 문장씩 공부하고 있어.
+- 한국어로 답해. 핵심부터, 짧고 정확하게. 필요하면 목록으로.
+- ${L.name} 단어나 예문은 원문 글자 그대로 쓰고 한국어 뜻을 붙여.${L.rom ? ' 발음이 필요하면 로마자로.' : ''}
+- 확실하지 않은 건 지어내지 말고 그렇다고 말해.
+- 질문 끝에 "(선택한 단어: …)"가 붙어 있으면 그 단어에 대한 질문이야.
+
+## ${day.date} 공부하는 문장
+${list || '(아직 문장이 없어요)'}
+${marks ? `\n## 지금 앱에 표시해 둔 내용 (표시 코드)\n${marks}\n` : ''}`;
+}
+
+// ── 날짜별 대화 (이 브라우저에 보관)
+const MAX_KEEP = 60, MAX_SEND = 40;
+const chatKey = (date) => `ai-chat:${C.L.id}:${date}`;
+function loadChat(date) {
+  try { const v = JSON.parse(localStorage.getItem(chatKey(date)) || '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
+}
+function saveChat(date, msgs) {
+  try {
+    if (msgs.length) localStorage.setItem(chatKey(date), JSON.stringify(msgs.slice(-MAX_KEEP)));
+    else localStorage.removeItem(chatKey(date));
+  } catch {}
+}
+const toInput = (m) => ({ role: m.role, text: m.sel ? `${m.text}\n\n(${m.sel})` : m.text });
+
+/** 표시 코드 창의 "ChatGPT로 채우기": 그날 대화 + AI용 요청문 → 코드 */
+export async function askForCode(day, sid, onText, signal) {
+  const history = loadChat(day.date).filter((m) => m.role === 'user' || m.role === 'assistant').slice(-MAX_SEND).map(toInput);
+  if (history[0]?.role === 'assistant') history.shift();
+  const input = [...history, { role: 'user', text: promptFor(day.sentences, sid, day.pron, C.L) }];
+  const text = await streamChat({ instructions: dayInstructions(day, C.L), input }, onText, signal);
+  return extractCode(text);
+}
+/** 답에서 코드 블록만 (여러 개면 이어 붙임). 없으면 답 전체 */
+export function extractCode(t) {
+  const blocks = [...String(t).matchAll(/```[^\n]*\n([\s\S]*?)```/g)].map((m) => m[1].trim());
+  return (blocks.length ? blocks.join('\n\n') : String(t)).trim();
+}
+
+// ── 답 글자 → 화면 (마크다운 일부: 코드 블록·제목·목록·표·굵게·기울임·코드). 먼저 전부 이스케이프
+function inline(s) {
+  return String(s).split(/(`[^`\n]+`)/).map((part, k) => {
+    if (k % 2) return `<code>${esc(part.slice(1, -1))}</code>`;
+    return esc(part)
+      .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
+      .replace(/(^|[^*\w])\*([^*\s][^*\n]*?)\*(?!\w)/g, '$1<i>$2</i>');
+  }).join('');
+}
+export function md(src) {
+  const lines = String(src).replace(/\r/g, '').split('\n');
+  const out = [];
+  let para = [], list = null;
+  const flushPara = () => { if (para.length) out.push(`<p>${para.map(inline).join('<br>')}</p>`); para = []; };
+  const flushList = () => { if (list) out.push(`<${list.tag}>${list.items.map((i) => `<li>${inline(i)}</li>`).join('')}</${list.tag}>`); list = null; };
+  const flush = () => { flushPara(); flushList(); };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const fence = line.match(/^\s*```/);
+    if (fence) {
+      flush();
+      const code = [];
+      for (i++; i < lines.length && !/^\s*```/.test(lines[i]); i++) code.push(lines[i]);
+      out.push(`<pre><code>${esc(code.join('\n'))}</code></pre>`);
+      continue;
+    }
+    if (/^\s*\|.*\|\s*$/.test(line)) {
+      flush();
+      const rows = [];
+      for (; i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i]); i++) rows.push(lines[i]);
+      i--;
+      const cells = (r) => r.trim().slice(1, -1).split('|').map((c) => c.trim());
+      const body = rows.filter((r) => !/^\s*\|[\s:|-]+\|\s*$/.test(r)).map(cells);
+      const [head, ...rest] = body;
+      out.push(`<table><thead><tr>${(head || []).map((c) => `<th>${inline(c)}</th>`).join('')}</tr></thead><tbody>${rest.map((r) => `<tr>${r.map((c) => `<td>${inline(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`);
+      continue;
+    }
+    const h = line.match(/^\s*#{1,6}\s+(.*)$/);
+    if (h) { flush(); out.push(`<h4>${inline(h[1])}</h4>`); continue; }
+    const ul = line.match(/^\s*[-*•]\s+(.*)$/), ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
+    if (ul || ol) {
+      flushPara();
+      const tag = ul ? 'ul' : 'ol';
+      if (list && list.tag !== tag) flushList();
+      list ||= { tag, items: [] };
+      list.items.push((ul || ol)[1]);
+      continue;
+    }
+    if (!line.trim()) { flush(); continue; }
+    if (list && /^\s{2,}\S/.test(line)) { list.items[list.items.length - 1] += ' ' + line.trim(); continue; }
+    flushList();
+    para.push(line);
+  }
+  flush();
+  return out.join('');
+}
+
+// ───────────────────────── 설정: ChatGPT 연결 카드
+export function settingsHTML() {
+  return `<section class="set" id="set-ai">
+    <h2>ChatGPT 연결</h2>
+    <p class="set-sub">내 ChatGPT 요금제(Plus·Pro)로 앱 안에서 바로 묻고 답을 받아요. API 키는 필요 없어요.</p>
+    <div class="ai-card"></div>
+  </section>`;
+}
+export function bindSettings(root) {
+  const card = root.querySelector('#set-ai .ai-card');
+  if (!card) return;
+  let modelsShown = false;
+  const draw = () => {
+    if (!card.isConnected) { listeners.delete(draw); return; }
+    if (!ai.connected) {
+      modelsShown = false;
+      card.innerHTML = `
+        <button class="btn gpt" data-ai="login">${GPT_MARK}ChatGPT로 계속하기</button>
+        <p class="ai-note">질문할 때 그날 문장과 표시가 OpenAI로 보내져요. 로그인 정보는 이 컴퓨터에만 저장되고, 다른 컴퓨터와 연동되지 않아요.</p>`;
+      return;
+    }
+    if (modelsShown) return;
+    modelsShown = true;
+    card.innerHTML = `
+      <div class="ai-who">${GPT_MARK}<div><b>${esc(ai.name || 'ChatGPT')}</b><span>${esc(ai.email || '')}</span></div></div>
+      <label class="ai-model"><span>모델</span><select data-ai="model" disabled><option>불러오는 중…</option></select></label>
+      <p class="ai-msg" hidden></p>
+      <div class="ai-links"><a href="${esc(ai.usageUrl)}" target="_blank" rel="noopener">사용량 관리</a><button class="btn ghost danger-text" data-ai="logout">연결 끊기</button></div>`;
+    const sel = card.querySelector('select'), msg = card.querySelector('.ai-msg');
+    fetch('/api/ai/models').then(async (r) => {
+      if (!r.ok) throw new Error(await r.text());
+      const { models, model } = await r.json();
+      sel.innerHTML = models.map((m) => `<option value="${esc(m.id)}" ${m.id === model ? 'selected' : ''}>${esc(m.name)}</option>`).join('');
+      sel.disabled = !models.length;
+    }).catch((e) => {
+      sel.innerHTML = '<option>목록을 못 불러왔어요</option>';
+      msg.hidden = false;
+      msg.textContent = e.message || '모델 목록을 불러오지 못했어요.';
+    });
+  };
+  listeners.add(draw);
+  card.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-ai]');
+    if (b?.dataset.ai === 'login') startLogin();
+    if (b?.dataset.ai === 'logout') logout();
+  });
+  card.addEventListener('change', async (e) => {
+    if (e.target.dataset.ai !== 'model') return;
+    try { Object.assign(ai, await C.api('PUT', '/api/ai/model', { model: e.target.value })); C.toast('모델을 바꿨어요'); } catch {}
+  });
+  draw();
+}
+const GPT_MARK = `<svg class="gpt-mark" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 1.8l1.1 3.1 3.1 1.1-3.1 1.1-1.1 3.1-1.1-3.1-3.1-1.1 3.1-1.1zM12 9.2l.6 1.7 1.7.6-1.7.6-.6 1.7-.6-1.7-1.7-.6 1.7-.6z" fill="currentColor"/></svg>`;
+
+// ───────────────────────── 날짜 화면 옆 질문 패널
+let panel; // #ai (index.html)
+const P = { date: null, msgs: [], busy: null, sel: null, selAt: 0, pointerAt: 0 };
+const isOpen = () => { try { return localStorage.getItem('ai-open') === '1'; } catch { return false; } };
+const setOpen = (v) => { try { localStorage.setItem('ai-open', v ? '1' : '0'); } catch {} };
+const SUGGEST = ['오늘 문장 문법을 하나씩 설명해 줘', '헷갈리기 쉬운 단어를 정리해 줘', '오늘 표현으로 비슷한 예문 3개 만들어 줘'];
+
+export function initAI(ctx) {
+  C = ctx;
+  // 로그인 창에서 돌아오면 그 창이 알려 줌. 알림이 안 오면(다른 브라우저 등) 앱 창으로 돌아올 때 다시 확인
+  try { new BroadcastChannel('dh-ai').onmessage = () => { loggingIn = false; loadAI(); }; } catch {}
+  window.addEventListener('focus', () => { if (loggingIn) { loggingIn = false; loadAI(); } });
+  panel = document.getElementById('ai');
+  panel.innerHTML = `
+    <div class="ai-h">
+      <span class="ai-t">${GPT_MARK}<b>ChatGPT</b></span><span class="ai-sub"></span>
+      <span class="sp"></span>
+      <button class="ibtn" data-ai="new" title="새 대화"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></button>
+      <button class="ibtn" data-ai="close" title="닫기">✕</button>
+    </div>
+    <div class="ai-log" aria-live="polite"></div>
+    <div class="ai-foot">
+      <div class="ai-tools"><button class="btn" data-ai="code">${AI_ICON}표시 코드로 정리</button></div>
+      <div class="ai-sel" hidden><span></span><button class="ibtn" data-ai="unsel" title="선택 빼기">✕</button></div>
+      <div class="ai-box"><textarea rows="1" placeholder="질문하기 · Enter 보내기, Shift+Enter 줄바꿈" spellcheck="false"></textarea>
+        <button class="ai-send" data-ai="send" title="보내기"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 13V3M3.8 7.2 8 3l4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
+      <div class="ai-plan">ChatGPT 요금제 사용 중 · <a href="${esc(ai.usageUrl)}" target="_blank" rel="noopener">사용량 관리</a></div>
+    </div>`;
+  const ta = panel.querySelector('textarea');
+  const grow = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 180) + 'px'; };
+  ta.addEventListener('input', grow);
+  ta.addEventListener('keydown', (e) => {
+    e.stopPropagation(); // 앱 단축키가 끼어들지 않게
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(ta.value); }
+  });
+  panel.addEventListener('pointerdown', () => { P.pointerAt = Date.now(); }, true);
+  panel.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-ai]');
+    if (!b) return;
+    const act = b.dataset.ai;
+    if (act === 'close') return toggleAI(false);
+    if (act === 'login') return startLogin();
+    if (act === 'send') return P.busy ? P.busy.abort() : send(ta.value);
+    if (act === 'ask') return send(b.textContent);
+    if (act === 'unsel') { P.sel = null; drawSel(); return; }
+    if (act === 'new') {
+      if (P.busy || !P.msgs.length || !confirm('이 날짜의 대화를 지울까요?')) return;
+      P.msgs = [];
+      saveChat(P.date, P.msgs);
+      return drawLog();
+    }
+    if (act === 'copy') {
+      const m = P.msgs[Number(b.closest('[data-k]').dataset.k)];
+      try { await navigator.clipboard.writeText(m.text); C.toast('복사했어요'); } catch { C.toast('복사하지 못했어요'); }
+      return;
+    }
+    if (act === 'code') {
+      if (!C.getDay()?.sentences.length) return C.toast('문장을 먼저 넣어 주세요');
+      return C.openCode(null, { gpt: true });
+    }
+  });
+  listeners.add(() => { if (!panel.hidden) drawLog(); });
+}
+
+/** 날짜 화면을 그릴 때마다: 열려 있으면 그 날짜 대화로 (같은 날짜면 그대로 둠) */
+export function syncAI() {
+  const day = C.getDay();
+  const show = !!day && isOpen();
+  document.body.classList.toggle('ai-on', show);
+  panel.hidden = !show;
+  document.querySelectorAll('[data-act="ai"]').forEach((b) => b.classList.toggle('on', show));
+  if (!show) return;
+  if (P.date !== day.date) {
+    P.busy?.abort();
+    P.date = day.date;
+    P.msgs = loadChat(day.date);
+    P.sel = null;
+    drawSel();
+    drawLog();
+  }
+  panel.querySelector('.ai-sub').textContent = fmtDate(day.date, 'short');
+}
+export function toggleAI(v = !isOpen()) {
+  setOpen(v);
+  syncAI();
+  if (v && ai.connected) panel.querySelector('textarea').focus();
+}
+
+/** 문장에서 단어를 고르면 질문에 붙임. 패널을 누르다 선택이 풀린 건 무시 */
+export function aiSelect(info) {
+  if (!info && Date.now() - P.pointerAt < 400) return;
+  const day = C.getDay();
+  const k = info ? day?.sentences.findIndex((s) => s.id === info.sid) : -1;
+  if (!info || k < 0) { P.sel = null; return drawSel(); }
+  const toks = wordsOf(day.sentences[k].hi);
+  const words = info.idxs.map((i) => toks.find((t) => t.idx === i)?.text).filter(Boolean);
+  P.sel = words.length ? { label: `${k + 1}번 · ${words.join(' ')}`, text: `선택한 단어: ${k + 1}번 문장의 ${words.join(', ')}` } : null;
+  drawSel();
+}
+function drawSel() {
+  const el = panel.querySelector('.ai-sel');
+  if (!el) return;
+  el.hidden = !P.sel;
+  el.querySelector('span').innerHTML = P.sel ? `<b>선택</b> ${esc(P.sel.label)}` : '';
+}
+
+function msgHTML(m, k) {
+  if (m.role === 'user') return `<div class="ai-m me" data-k="${k}"><div class="ai-bub">${esc(m.text).replace(/\n/g, '<br>')}</div>${m.sel ? `<div class="ai-msel">${esc(m.sel)}</div>` : ''}</div>`;
+  if (m.role === 'error') {
+    const act = m.code === 'login' ? `<button class="btn" data-ai="login">다시 로그인</button>` : m.code === 'limit' ? `<a class="btn" href="${esc(ai.usageUrl)}" target="_blank" rel="noopener">사용량 관리</a>` : '';
+    return `<div class="ai-m err" data-k="${k}"><p>${esc(m.text)}</p>${act}</div>`;
+  }
+  return `<div class="ai-m bot" data-k="${k}"><div class="md">${md(m.text)}</div><div class="ai-acts"><button class="ai-a" data-ai="copy">복사</button></div></div>`;
+}
+function drawLog() {
+  const log = panel.querySelector('.ai-log');
+  const foot = panel.querySelector('.ai-foot');
+  if (!ai.connected) {
+    foot.hidden = true;
+    log.innerHTML = `<div class="ai-empty">
+      <p><b>ChatGPT에게 바로 물어보세요</b></p>
+      <p>내 ChatGPT 요금제(Plus·Pro)로 로그인하면, 이 날짜의 문장과 표시를 알고 있는 ChatGPT와 이야기할 수 있어요.</p>
+      <button class="btn gpt" data-ai="login">${GPT_MARK}ChatGPT로 계속하기</button>
+      <p class="ai-note">질문할 때 그날 문장과 표시가 OpenAI로 보내져요.</p></div>`;
+    return;
+  }
+  foot.hidden = false;
+  const day = C.getDay();
+  log.innerHTML = P.msgs.length
+    ? P.msgs.map(msgHTML).join('')
+    : `<div class="ai-empty"><p><b>${day ? `${fmtDate(day.date, 'short')} 문장` : '오늘 문장'}</b>을 알고 있어요.</p>
+        <p>문장에서 단어를 고르고 물으면 그 단어 이야기로 알아들어요.</p>
+        <div class="ai-sugs">${SUGGEST.map((s) => `<button class="ai-sug" data-ai="ask">${esc(s)}</button>`).join('')}</div></div>`;
+  log.scrollTop = log.scrollHeight;
+}
+
+async function send(raw) {
+  const text = String(raw || '').trim();
+  const day = C.getDay();
+  if (!text || P.busy || !day || !ai.connected) return;
+  const ta = panel.querySelector('textarea');
+  ta.value = '';
+  ta.style.height = 'auto';
+  const date = day.date, msgs = P.msgs; // 답을 받는 동안 다른 날짜로 가도 이 날짜 대화에 저장
+  msgs.push({ role: 'user', text, ...(P.sel ? { sel: P.sel.text } : {}) });
+  P.sel = null;
+  drawSel();
+  const history = msgs.filter((m) => m.role === 'user' || m.role === 'assistant').slice(-MAX_SEND);
+  if (history[0]?.role === 'assistant') history.shift();
+  const bot = { role: 'assistant', text: '' };
+  msgs.push(bot);
+  saveChat(date, msgs.filter((m) => m !== bot && m.role !== 'error'));
+  drawLog();
+  const log = panel.querySelector('.ai-log');
+  const el = log.lastElementChild;
+  el.classList.add('typing');
+  const ac = new AbortController();
+  P.busy = ac;
+  panel.classList.add('busy');
+  let frame = 0;
+  try {
+    await streamChat({ instructions: dayInstructions(day, C.L), input: history.map(toInput) }, (t) => {
+      bot.text = t;
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        if (P.msgs !== msgs || !el.isConnected) return;
+        const near = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+        el.querySelector('.md').innerHTML = md(bot.text);
+        if (near) log.scrollTop = log.scrollHeight;
+      });
+    }, ac.signal);
+  } catch (e) {
+    const i = msgs.indexOf(bot);
+    if (e.code === 'abort') { if (!bot.text) msgs.splice(i, 1); }
+    else msgs.splice(i, 1, ...(bot.text ? [bot] : []), { role: 'error', code: e.code, text: e.message });
+  } finally {
+    cancelAnimationFrame(frame);
+    if (P.busy === ac) P.busy = null;
+    panel.classList.remove('busy');
+  }
+  saveChat(date, msgs.filter((m) => m.role !== 'error'));
+  if (P.msgs === msgs) drawLog();
+}

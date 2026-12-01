@@ -9,6 +9,7 @@ import { drawLinks, linkWords } from './links.js';
 import { loadSync, syncChipHTML, openSyncModal, showSyncWall, releaseOnClose } from './sync.js';
 import { drawMarks, hasMark, drawBand, applyBreakSpace, drawGaps, fitGloss } from './marks.js';
 import { parseCode, toCode, promptFor, planApply, exampleCode } from './dhcode.js';
+import { ai, initAI, loadAI, syncAI, toggleAI, aiSelect, askForCode, settingsHTML as aiSettingsHTML, bindSettings as bindAISettings, AI_ICON } from './ai.js';
 
 // 지금 언어 (lang.js). 힌디어 전용이던 것은 전부 L에서
 const L = langOf(BOOT_LANG), E = L.ex;
@@ -155,6 +156,7 @@ async function go() {
     }
   }
   renderSide();
+  if (!stale(my)) syncAI(); // ChatGPT 패널: 날짜 화면에서만
 }
 
 /** 단어장에서 넘어왔을 때: 해당 단어로 스크롤하고 팝업 열기 (b가 있으면 그 구의 구 뜻 팝업) */
@@ -368,6 +370,7 @@ function renderDay() {
         <span class="saving" id="saving"></span>
         ${n && L.rom ? `<button class="metabtn ${romOn() ? 'on' : ''}" data-act="rom" title="로마자 발음 보이기 / 숨기기">로마자</button>` : ''}
         <span class="sp"></span>
+        <button class="btn ai-tog" data-act="ai" title="ChatGPT에게 묻기">${AI_ICON}ChatGPT</button>
         <button class="btn primary" data-act="pdf" ${n ? '' : 'disabled'}>
           <svg viewBox="0 0 16 16" width="14" height="14"><path d="M4 1.8h5.2L12.4 5v9.2H4z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M9 1.8V5.3h3.4" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
           PDF 만들기</button>
@@ -382,6 +385,7 @@ function renderDay() {
   drawAllLinks();
   refreshMemoLinks();
   bindPaste();
+  syncAI();
 }
 
 function sentHTML(s, i) {
@@ -423,7 +427,9 @@ async function renderSettings(my) {
         ${Object.values(LANGS).map((x) => card(x.id, `<span class="flag"><img src="${x.flag}" alt="" /></span><b class="scard-n">Daily<i>${esc(x.appIt)}</i></b><small>${esc(x.name)}</small>`, langVars(x))).join('')}
       </div>
     </section>
+    ${aiSettingsHTML()}
   </div>`;
+  bindAISettings(main);
   $('.scards', main).addEventListener('click', async (e) => {
     const b = e.target.closest('[data-start]');
     if (!b || b.classList.contains('on')) return;
@@ -1127,7 +1133,7 @@ initMemo({
   onDragStart: () => { closePop(); closeLinkMenu(); hidePenBar(); },
   onLinkPreview: (sid, pv) => drawSent(sid, { preview: pv, fixLk: true }),
   onLink: (sid, link) => createLink(sid, link),
-  onSelect: (info) => showPenBar(info),
+  onSelect: (info) => { showPenBar(info); aiSelect(info); },
 });
 
 main.addEventListener('input', (e) => {
@@ -1158,6 +1164,7 @@ main.addEventListener('click', async (e) => {
   const my = navSeq;
 
   if (act === 'pdf') return openPdfModal();
+  if (act === 'ai') return toggleAI();
   if (act === 'bookmark') { await toggleBookmark(b).catch(() => {}); return; }
   if (act === 'scode') { closeSentMenu(); return openCodeModal(Number(sid)); }
   if (act === 'rom') {
@@ -1975,9 +1982,9 @@ function closeModal() {
 // 적용 = 코드에 나온 문장의 표시를 코드 그대로로 (문법: dhcode.js)
 // sid가 있으면 그 문장만, 없으면 그 날 전체. 바깥 클릭·Esc로는 안 닫힘 (✕만)
 let undoCode = null;
-const AI_ICON = `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M6.5 1.8l1.1 3.1 3.1 1.1-3.1 1.1-1.1 3.1-1.1-3.1-3.1-1.1 3.1-1.1zM12 9.2l.6 1.7 1.7.6-1.7.6-.6 1.7-.6-1.7-1.7-.6 1.7-.6z" fill="currentColor"/></svg>`;
 
-async function openCodeModal(sid) {
+// opts.gpt: 열자마자 ChatGPT로 채우기 (ChatGPT 패널의 "표시 코드로 정리")
+async function openCodeModal(sid, opts = {}) {
   const my = navSeq, date = state.day.date;
   try { await withSavedNotes(() => {}); } catch { return; }
   if (!dayViewCurrent(my, date)) return;
@@ -1998,7 +2005,9 @@ async function openCodeModal(sid) {
         <button class="ibtn" data-act="close" title="닫기">✕</button>
       </div>
       <div class="cm-tools">
-        <button class="btn" data-act="prompt">${AI_ICON}AI용 요청문 복사</button>
+        ${ai.connected ? `<button class="btn" data-act="gpt" title="오늘 ChatGPT와 나눈 대화까지 바탕으로 코드를 받아 아래에 채워요">${AI_ICON}<span>ChatGPT로 채우기</span></button>` : ''}
+        <button class="btn ${ai.connected ? 'ghost' : ''}" data-act="prompt">${ai.connected ? '' : AI_ICON}AI용 요청문 복사</button>
+        <span class="cm-ai" aria-live="polite"></span>
         <span class="sp"></span>
         <button class="btn ghost" data-act="ref">문법</button>
       </div>
@@ -2045,8 +2054,10 @@ async function openCodeModal(sid) {
     const act = b.dataset.act;
     if (act === 'close') {
       if (ta.value !== initial && !confirm('적용하지 않은 내용이 있어요. 닫을까요?')) return;
+      gptRun?.abort();
       return wrap.remove();
     }
+    if (act === 'gpt') return gptRun ? gptRun.abort() : fillFromGPT();
     if (act === 'ref') {
       const ref = $('.cm-ref', wrap);
       ref.hidden = !ref.hidden;
@@ -2079,9 +2090,44 @@ async function openCodeModal(sid) {
       }
     }
   });
+  // ChatGPT로 채우기: 그날 대화 + AI용 요청문을 보내고, 받은 코드 블록을 그대로 칸에 (적용은 직접)
+  let gptRun = null;
+  const aiSt = $('.cm-ai', wrap);
+  async function fillFromGPT() {
+    const gb = $('[data-act="gpt"]', wrap);
+    if (!gb || gptRun) return;
+    if (ta.value !== initial && !confirm('고친 내용을 ChatGPT가 만든 코드로 바꿀까요?')) return;
+    const ac = new AbortController();
+    gptRun = ac;
+    gb.classList.add('on');
+    $('span', gb).textContent = '멈추기';
+    ta.readOnly = true;
+    go.disabled = true;
+    aiSt.className = 'cm-ai';
+    aiSt.textContent = 'ChatGPT가 쓰는 중…';
+    try {
+      const code = await askForCode(d, sid, (t) => { aiSt.textContent = `ChatGPT가 쓰는 중… ${t.length.toLocaleString()}자`; }, ac.signal);
+      if (!wrap.isConnected) return;
+      ta.value = code;
+      aiSt.textContent = '채웠어요. 아래에서 바뀌는 것을 확인하고 적용하세요.';
+    } catch (e) {
+      if (!wrap.isConnected) return;
+      aiSt.className = `cm-ai ${e.code === 'abort' ? '' : 'err'}`;
+      aiSt.textContent = e.message;
+    } finally {
+      gptRun = null;
+      if (wrap.isConnected) {
+        gb.classList.remove('on');
+        $('span', gb).textContent = 'ChatGPT로 채우기';
+        ta.readOnly = false;
+        check();
+      }
+    }
+  }
   check();
   ta.focus();
   ta.setSelectionRange(ta.value.length, ta.value.length);
+  if (opts.gpt) fillFromGPT();
 }
 
 $('#toast').addEventListener('click', async (e) => {
@@ -2098,6 +2144,14 @@ $('#toast').addEventListener('click', async (e) => {
   } catch {}
 });
 
+
+// ───────────────────────── ChatGPT 패널 (ai.js)
+initAI({
+  L, api, toast,
+  getDay: () => (state.route.name === 'day' && state.day?.date === state.route.date ? state.day : null),
+  openCode: (sid, opts) => openCodeModal(sid, opts),
+});
+loadAI();
 
 // ───────────────────────── boot
 setInterval(() => fetch('/api/ping').then((r) => {

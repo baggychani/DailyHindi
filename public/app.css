@@ -874,3 +874,97 @@ html[data-lang="es"] { --hi: "Pretendard Variable", Pretendard, -apple-system, "
 /* 저절로 새로고침이 반복돼 멈췄을 때 */
 #stuck { position: fixed; top: 0; left: 0; right: 0; z-index: 90; background: var(--danger); color: #fff; text-align: center; padding: 8px; font-size: 13.5px; }
 #stuck button { margin-left: 8px; border: 1px solid rgba(255,255,255,.6); background: none; color: #fff; border-radius: 5px; padding: 2px 9px; }
+
+/* ───────── ChatGPT 연결 (ai.js) */
+/* 날짜 화면 오른쪽 질문 패널. 창이 좁으면 위에 겹쳐 뜸 */
+#ai {
+  width: 380px; flex: none; height: 100vh; display: flex; flex-direction: column;
+  background: var(--bg); border-left: 1px solid var(--line);
+}
+@media (max-width: 1180px) {
+  #ai { position: fixed; top: 0; right: 0; bottom: 0; z-index: 35; width: min(400px, 100vw); box-shadow: var(--shadow); }
+}
+.ai-h { display: flex; align-items: center; gap: 8px; height: 52px; padding: 0 10px 0 16px; border-bottom: 1px solid var(--line); flex: none; }
+.ai-t { display: inline-flex; align-items: center; gap: 7px; font-size: 14.5px; }
+.ai-t b { font-weight: 650; }
+.ai-sub { font-size: 12.5px; color: var(--faint); }
+.ai-h .sp, .ai-links .sp { flex: 1; }
+.gpt-mark { width: 15px; height: 15px; flex: none; color: var(--accent); }
+.ai-log { flex: 1; min-height: 0; overflow: auto; padding: 16px 16px 8px; display: flex; flex-direction: column; gap: 14px; scrollbar-gutter: stable; }
+.ai-empty { margin: auto 0; text-align: center; color: var(--muted); font-size: 13.5px; line-height: 1.6; padding: 0 8px; }
+.ai-empty p { margin: 0 0 8px; }
+.ai-empty b { color: var(--text); font-weight: 600; }
+.ai-empty .btn.gpt { margin: 10px auto 4px; }
+.ai-sugs { display: flex; flex-direction: column; gap: 6px; margin-top: 16px; }
+.ai-sug { border: 1px solid var(--line); background: var(--card); border-radius: 8px; padding: 8px 12px; font-size: 13px; text-align: left; color: var(--text); }
+.ai-sug:hover { background: var(--hover); }
+.ai-m { font-size: 14px; line-height: 1.65; }
+.ai-m.me { align-self: flex-end; max-width: 88%; display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }
+.ai-bub { background: var(--chip-bg); border-radius: 12px 12px 4px 12px; padding: 7px 12px; overflow-wrap: anywhere; }
+.ai-msel { font-size: 11.5px; color: var(--faint); }
+.ai-m.bot { max-width: 100%; }
+.ai-m.bot .md { overflow-wrap: anywhere; }
+.ai-m.bot.typing .md:empty::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: syPulse 1.2s ease-in-out infinite; }
+.md p, .md ul, .md ol, .md pre, .md table, .md h4 { margin: 0 0 8px; }
+.md > :last-child { margin-bottom: 0; }
+.md h4 { font-size: 14px; font-weight: 650; margin-top: 12px; }
+.md ul, .md ol { padding-left: 20px; }
+.md li { margin: 2px 0; }
+.md code { font-family: ui-monospace, Consolas, "Nirmala UI", monospace; font-size: 12.5px; background: var(--hover); padding: 1px 5px; border-radius: 4px; }
+.md pre { background: var(--memo-paper); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; overflow: auto; }
+.md pre code { background: none; padding: 0; white-space: pre; }
+.md table { border-collapse: collapse; font-size: 13px; display: block; overflow: auto; }
+.md th, .md td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; vertical-align: top; }
+.md th { background: var(--hover); font-weight: 600; }
+.ai-acts { display: flex; gap: 4px; margin-top: 4px; opacity: 0; transition: opacity .12s; }
+.ai-m.bot:hover .ai-acts { opacity: 1; }
+.ai-m.bot.typing .ai-acts { display: none; }
+.ai-a { border: 0; background: none; font-size: 12px; color: var(--faint); padding: 2px 6px; border-radius: 4px; }
+.ai-a:hover { background: var(--hover); color: var(--text); }
+.ai-m.err { border: 1px solid var(--line); border-left: 3px solid var(--warn); border-radius: 6px; padding: 8px 12px; font-size: 13px; color: var(--muted); }
+.ai-m.err p { margin: 0 0 6px; color: var(--text); }
+.ai-m.err .btn { height: 28px; text-decoration: none; color: inherit; }
+.ai-foot { flex: none; padding: 8px 12px 10px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
+.ai-tools { display: flex; gap: 6px; }
+.ai-tools .btn { height: 28px; font-size: 12.5px; padding: 0 10px; }
+.ai-tools .btn svg, .ai-tog svg, .cm-tools .btn svg { color: var(--accent); }
+.ai-sel { display: flex; align-items: center; gap: 4px; font-size: 12.5px; color: var(--muted); background: var(--chip-bg); border: 1px solid var(--chip-bd); border-radius: 6px; padding: 0 2px 0 9px; height: 28px; }
+.ai-sel span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--ui), var(--hi); }
+.ai-sel b { font-weight: 600; color: var(--text); margin-right: 4px; }
+.ai-sel .ibtn { width: 24px; height: 24px; }
+.ai-box { display: flex; align-items: flex-end; gap: 6px; border: 1px solid var(--chip-bd); border-radius: 10px; padding: 6px 6px 6px 12px; background: var(--card); }
+.ai-box:focus-within { border-color: var(--pick-ring); }
+.ai-box textarea { flex: 1; border: 0; outline: 0; resize: none; background: none; color: var(--text); font: 14px/1.5 var(--ui); padding: 4px 0; max-height: 180px; }
+.ai-send { flex: none; width: 30px; height: 30px; border: 0; border-radius: 8px; background: var(--accent); color: #fff; display: grid; place-items: center; }
+.ai-send:hover { background: #1b74cf; }
+#ai.busy .ai-send { background: var(--text); }
+#ai.busy .ai-send svg { display: none; }
+#ai.busy .ai-send::before { content: ""; width: 10px; height: 10px; border-radius: 2px; background: var(--bg); }
+.ai-plan { font-size: 11.5px; color: var(--faint); text-align: center; }
+.ai-plan a, .ai-links a, .ai-wfoot a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.ai-tog.on { background: var(--press); }
+/* 설정: 연결 카드 */
+.ai-card { max-width: 600px; border: 1px solid var(--line); border-radius: 10px; padding: 16px; display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
+.btn.gpt { height: 36px; padding: 0 16px; background: #0d0d0d; color: #fff; border-color: transparent; }
+.btn.gpt:hover { background: #2b2b2b; }
+.btn.gpt .gpt-mark { color: #fff; }
+@media (prefers-color-scheme: dark) { .btn.gpt { background: #fff; color: #0d0d0d; } .btn.gpt:hover { background: #e6e6e6; } .btn.gpt .gpt-mark { color: #0d0d0d; } }
+.ai-note { margin: 0; font-size: 12.5px; color: var(--faint); line-height: 1.55; }
+.ai-who { display: flex; align-items: center; gap: 10px; }
+.ai-who .gpt-mark { width: 20px; height: 20px; }
+.ai-who b { display: block; font-size: 14px; font-weight: 600; }
+.ai-who span { display: block; font-size: 12.5px; color: var(--muted); }
+.ai-model { display: flex; align-items: center; gap: 10px; font-size: 13.5px; color: var(--muted); }
+.ai-model select { height: 32px; min-width: 200px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--text); font: 13.5px var(--ui); padding: 0 8px; }
+.ai-msg { margin: 0; font-size: 13px; color: var(--warn); }
+.ai-links { display: flex; align-items: center; gap: 12px; width: 100%; font-size: 13px; color: var(--muted); }
+.ai-links .btn { margin-left: auto; }
+/* 첫 로그인 안내 */
+.ai-welcome h2 { font-size: 18px; margin: 0 0 8px; }
+.ai-wsub { margin: 0 0 18px; font-size: 14px; color: var(--muted); line-height: 1.6; }
+.ai-wfoot { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.ai-wfoot .sp { flex: 1; }
+/* 표시 코드 창: ChatGPT로 채우는 중 · 결과 */
+.cm-ai { font-size: 12.5px; color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cm-ai.err { color: var(--danger); white-space: normal; }
+.cm-code[readonly] { opacity: .6; }

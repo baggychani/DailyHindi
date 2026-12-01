@@ -7,9 +7,10 @@ import { randomUUID, createHash } from 'node:crypto';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { wordsOf, parsePaste, todayStr, lastOpenStr, remapNoteChips, tagList, noteToPlain, VERSION } from './public/shared.js';
+import { wordsOf, parsePaste, todayStr, lastOpenStr, remapNoteChips, tagList, noteToPlain, esc, VERSION } from './public/shared.js';
 import { parseCode } from './public/dhcode.js';
 import { LANGS, LANG_IDS, langOf, foldKey, APP_NAME } from './public/lang.js';
+import { createChatGPT, AiError, CALLBACK_PATH } from './chatgpt.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUB = path.join(ROOT, 'public');
@@ -1485,6 +1486,39 @@ route('POST', '/api/lang/start', (_, body) => {
   return { start: CFG.startLang || 'last' };
 }, { free: true, anyLang: true });
 
+// ───────────────────────── ChatGPT 연결 (chatgpt.mjs)
+// 언어·기록 파일과 상관없음 (free, anyLang). 토큰은 화면으로 안 보냄
+const GPT = createChatGPT({ dir: DATA, appName: APP_NAME, log });
+const aiRoute = (method, pattern, handler) => route(method, pattern, async (...a) => {
+  try { return await handler(...a); } catch (e) { if (e instanceof AiError) throw httpErr(e.status, e.message); throw e; }
+}, { free: true, anyLang: true });
+aiRoute('GET', '/api/ai', () => GPT.status());
+aiRoute('POST', '/api/ai/login', () => GPT.loginStart(PORT));
+aiRoute('POST', '/api/ai/logout', () => GPT.logout());
+aiRoute('POST', '/api/ai/welcomed', () => GPT.welcomed());
+aiRoute('GET', '/api/ai/models', async () => ({ models: await GPT.models(), model: await GPT.pickModel() }));
+aiRoute('PUT', '/api/ai/model', (_, body) => GPT.setModel(body.model));
+// 질문: 화면이 만든 문맥(instructions)과 대화(input). 답은 한 줄에 하나씩 JSON 조각으로 ({ d } … { done } 또는 { error, code })
+aiRoute('POST', '/api/ai/chat', (_, body) => {
+  const { instructions, input } = body;
+  const okMsg = (m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.text === 'string' && m.text.length <= 60000;
+  if (typeof instructions !== 'string' || instructions.length > 200000) throw httpErr(400, '문맥이 너무 길어요.');
+  if (!Array.isArray(input) || !input.length || input.length > 120 || !input.every(okMsg) || input.at(-1).role !== 'user' || !input.at(-1).text.trim())
+    throw httpErr(400, '질문을 확인해 주세요.');
+  return { $stream: async (send, signal) => { const r = await GPT.chat({ instructions, input }, (d) => send({ d }), signal); send({ done: true, model: r.model }); } };
+});
+const callbackPage = ({ ok, message }) => `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${APP_NAME} · ChatGPT</title>
+<style>:root{color-scheme:light dark}body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:"Pretendard Variable",-apple-system,"Segoe UI","Malgun Gothic",sans-serif;background:Canvas;color:CanvasText}
+main{text-align:center;padding:24px}h1{font-size:20px;margin:0 0 8px}p{margin:0;color:GrayText;font-size:14px}</style></head>
+<body><main><h1>${esc(message)}</h1><p id="p">${ok ? '이 창은 닫아도 돼요.' : '이 창을 닫고 앱에서 다시 시작해 주세요.'}</p><p><a href="/" id="back" hidden>앱으로 돌아가기</a></p></main>
+<script>
+// 로그인 창이 따로 열렸으면 닫고, 팝업이 막혀 앱 창에서 바로 넘어왔으면(ai.js가 표시해 둠) 앱으로 돌아감
+let inplace=false;try{inplace=sessionStorage.getItem('dh-ai-inplace')==='1';sessionStorage.removeItem('dh-ai-inplace')}catch{}
+try{new BroadcastChannel('dh-ai').postMessage('changed')}catch{}
+if(inplace){document.getElementById('back').hidden=false;document.getElementById('p').textContent=${ok ? "'앱으로 돌아가는 중…'" : "'앱으로 돌아가서 다시 시작해 주세요.'"};${ok ? "setTimeout(()=>location.replace('/'),700)" : ''}}
+${ok ? "else setTimeout(()=>window.close(),900)" : ''}
+</script></body></html>`;
+
 // ───────────────────────── 복구
 /** 백업 폴더 전체에서 가장 최근의 멀쩡한 백업 (자동·업데이트 전·불러오기 전 등) */
 function latestGoodBackup() {
@@ -1561,6 +1595,15 @@ const server = http.createServer(async (req, res) => {
     res.end(`export const BOOT_LANG = ${JSON.stringify(L.id)};\nexport const BOOT_START = ${JSON.stringify(CFG.startLang || 'last')};\nexport const BOOT_PICK = ${NEED_PICK};\n`);
     return;
   }
+  // ChatGPT 로그인에서 돌아옴: OpenAI 화면에서 넘어오는 이동이라 다른 사이트 출발도 받음
+  // (앱이 만든 일회용 state가 맞아야만 처리하므로 다른 사이트가 시킬 수 없음)
+  if (url.pathname === CALLBACK_PATH && req.method === 'GET') {
+    lastSeen = Date.now();
+    const r = await GPT.callback(url.searchParams).catch((e) => ({ ok: false, message: e.message || '로그인하지 못했어요.' }));
+    res.writeHead(r.ok ? 200 : 400, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(callbackPage(r));
+    return;
+  }
   if (!url.pathname.startsWith('/api/')) return serveStatic(url.pathname, res);
   lastSeen = Date.now();
   const r = routes.find((x) => x.method === req.method && x.re.test(url.pathname));
@@ -1600,6 +1643,21 @@ const server = http.createServer(async (req, res) => {
     }
     const params = url.pathname.match(r.re).groups || {};
     const result = await r.handler(params, body, url);
+    if (result?.$stream) { // 조각조각 보내기 (ChatGPT 답). 화면이 멈추면(연결 끊김) 위쪽 요청도 멈춤
+      res.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' });
+      const ac = new AbortController();
+      res.on('close', () => { if (!res.writableFinished) ac.abort(); });
+      const send = (o) => { if (!ac.signal.aborted) res.write(JSON.stringify(o) + '\n'); };
+      try { await result.$stream(send, ac.signal); }
+      catch (e) {
+        if (!ac.signal.aborted) {
+          if (!(e instanceof AiError)) log('ERROR', req.method, url.pathname, e.stack || e);
+          send({ error: e instanceof AiError ? e.message : '답을 받지 못했어요.', code: e.code || 'other' });
+        }
+      }
+      res.end();
+      return;
+    }
     if (result?.$download) { // 파일 내려받기(백업)
       const { buf, name, type } = result.$download;
       res.writeHead(200, { 'content-type': type, 'content-length': buf.length, 'content-disposition': `attachment; filename="${name}"`, 'cache-control': 'no-store' });

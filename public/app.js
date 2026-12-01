@@ -9,7 +9,7 @@ import { drawLinks, linkWords } from './links.js';
 import { loadSync, syncChipHTML, openSyncModal, showSyncWall, releaseOnClose } from './sync.js';
 import { drawMarks, hasMark, drawBand, applyBreakSpace, drawGaps, fitGloss } from './marks.js';
 import { parseCode, toCode, promptFor, planApply, exampleCode } from './dhcode.js';
-import { ai, initAI, loadAI, syncAI, toggleAI, aiSelect, askForCode, settingsHTML as aiSettingsHTML, bindSettings as bindAISettings, AI_ICON } from './ai.js';
+import { ai, initAI, loadAI, syncAI, toggleAI, aiSelect, askForCode, askAboutSentence, settingsHTML as aiSettingsHTML, bindSettings as bindAISettings, AI_ICON } from './ai.js';
 
 const { BOOT_LANG, BOOT_START, BOOT_PICK, BOOT_FP } = BOOT;
 
@@ -486,6 +486,7 @@ const SENT_MENU = [
   ['down', '아래로 이동', 'M8 3v10M3.8 8.8 8 13l4.2-4.2'],
   ['edit', '문장 수정', 'M10.6 2.9l2.5 2.5-7.6 7.6-3.2.7.7-3.2zM9.2 4.3l2.5 2.5'],
   ['scode', '표시 코드', 'M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5M9 3 7 13'],
+  ['gpt', 'ChatGPT에게 묻기', 'M6.5 1.8l1.1 3.1 3.1 1.1-3.1 1.1-1.1 3.1-1.1-3.1-3.1-1.1 3.1-1.1zM12 9.2l.6 1.7 1.7.6-1.7.6-.6 1.7-.6-1.7-1.7-.6 1.7-.6z'],
   ['del', '삭제', 'M2.8 4.5h10.4M6.3 4.5V3h3.4v1.5M4.2 4.5l.6 8.5h6.4l.6-8.5M6.8 7v3.8M9.2 7v3.8'],
 ];
 function toggleSentMenu(sentEl) {
@@ -1169,6 +1170,7 @@ main.addEventListener('click', async (e) => {
   if (act === 'ai') return toggleAI();
   if (act === 'bookmark') { await toggleBookmark(b).catch(() => {}); return; }
   if (act === 'scode') { closeSentMenu(); return openCodeModal(Number(sid)); }
+  if (act === 'gpt') { closeSentMenu(); return askAboutSentence(Number(sid)); }
   if (act === 'rom') {
     const on = !romOn();
     try { localStorage.setItem('show-rom', on ? '1' : '0'); } catch {}

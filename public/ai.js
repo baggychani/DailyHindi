@@ -308,7 +308,7 @@ const isOpen = () => { try { return localStorage.getItem('ai-open') === '1'; } c
 const setOpen = (v) => { try { localStorage.setItem('ai-open', v ? '1' : '0'); } catch {} };
 // 문장이 없는 날은 문장 만들기부터 (하루 공부의 첫 단계), 있으면 공부한 문장 이야기
 const SUGGEST_MAKE = ['일상에서 자주 쓰는 문장 5개 추천해 줘', '오늘 있었던 일을 말할 때 쓸 만한 문장 5개 만들어 줘', '초급자가 꼭 알아야 할 표현으로 문장 5개 만들어 줘'];
-const SUGGEST_STUDY = ['오늘 문장 문법을 하나씩 설명해 줘', '헷갈리기 쉬운 단어를 정리해 줘', '오늘 표현으로 비슷한 예문 3개 만들어 줘'];
+const SUGGEST_STUDY = ['오늘 문장 문법을 하나씩 설명해 줘', '헷갈리기 쉬운 단어를 정리해 줘', '오늘 표현으로 비슷한 예문 3개 만들어 줘', '오늘 문장으로 작문 퀴즈 내 줘 (한국어를 보여 주고 내가 옮기면 고쳐 줘)'];
 const PH_MAKE = '한국어 문장이나 주제를 적어 보세요';
 const PH_STUDY = '질문하기 · Enter 보내기, Shift+Enter 줄바꿈';
 const normHi = (s) => String(s).replace(/\s+/g, ' ').trim().toLowerCase();
@@ -413,6 +413,16 @@ export function syncAI() {
   panel.querySelector('.ai-sub').textContent = fmtDate(day.date, 'short');
   panel.querySelector('[data-ai="code"]').hidden = !n;
   panel.querySelector('textarea').placeholder = n ? PH_STUDY : PH_MAKE;
+}
+/** 문장 ⋯ 메뉴 "ChatGPT에게 묻기": 패널을 열고 그 문장 설명을 바로 물음 (로그인 전이면 패널만 열림) */
+export function askAboutSentence(sid) {
+  const day = C.getDay();
+  const k = day ? day.sentences.findIndex((s) => s.id === sid) : -1;
+  if (k < 0) return;
+  toggleAI(true);
+  if (!ai.connected) return;
+  if (P.busy) return C.toast('답을 다 받은 뒤에 다시 눌러 주세요');
+  send(`${k + 1}번 문장을 자세히 설명해 줘 (문장 구조, 핵심 단어, 문법)`);
 }
 export function toggleAI(v = !isOpen()) {
   setOpen(v);

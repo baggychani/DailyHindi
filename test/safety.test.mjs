@@ -13,14 +13,27 @@ const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const procs = [], dirs = [];
 after(() => { procs.forEach((p) => p.kill()); dirs.forEach((d) => { try { fs.rmSync(d, { recursive: true, force: true }); } catch {} }); });
 
+// fetch가 아예 막는 포트 (X11·IRC 등, WHATWG fetch "bad port"). 여기 걸리면 서버는 떴는데 테스트가 못 붙음
+const BAD_PORTS = new Set([6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697]);
 async function start(data) {
-  const port = 6000 + Math.floor(Math.random() * 900);
-  const p = spawn(process.execPath, ['--no-warnings', 'server.mjs'], { cwd: ROOT, env: { ...process.env, PORT: String(port), DAILYHINDI_DATA: data }, stdio: 'ignore' });
+  let port;
+  do port = 6000 + Math.floor(Math.random() * 900); while (BAD_PORTS.has(port));
+  const p = spawn(process.execPath, ['--no-warnings', 'server.mjs'], { cwd: ROOT, env: { ...process.env, PORT: String(port), DAILYHINDI_DATA: data }, stdio: ['ignore', 'ignore', 'pipe'] });
+  let err = '', exited = null;
+  p.stderr.on('data', (c) => { err += c; });
+  p.on('exit', (code) => { exited = code; });
   procs.push(p);
   const B = `http://127.0.0.1:${port}`;
-  for (let i = 0; i < 100; i++) {
-    try { if ((await fetch(B + '/api/ping')).ok) break; } catch {}
-    await new Promise((r) => setTimeout(r, 100));
+  const t0 = Date.now();
+  let up = false;
+  while (!up && exited === null && Date.now() - t0 < 30000) {
+    try { up = (await fetch(B + '/api/ping')).ok; } catch {}
+    if (!up) await new Promise((r) => setTimeout(r, 100));
+  }
+  // 안 뜨면 이유를 남김 (서버 오류·종료 코드·로그 끝)
+  if (!up) {
+    const logf = path.join(data, 'server.log');
+    throw new Error(`서버가 ${Date.now() - t0}ms 안에 안 떴어요 (포트 ${port}, 종료 코드 ${exited})\n${err}\n${fs.existsSync(logf) ? fs.readFileSync(logf, 'utf8').slice(-1500) : '(server.log 없음)'}`);
   }
   const call = async (method, url) => { const r = await fetch(B + url, { method }); return { status: r.status, json: await r.json().catch(() => null) }; };
   return { call, stop: () => p.kill() };

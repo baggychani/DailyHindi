@@ -1,7 +1,7 @@
 // ChatGPT 연결 — 화면 쪽: 설정의 연결 카드 · 날짜 화면 옆 질문 패널 · 표시 코드 채우기
 // 로그인 토큰은 서버(chatgpt.mjs)에만 있음. 화면은 문맥(그날 문장·지금 표시)과 대화만 만들어 보냄
 // 대화는 날짜마다 이 브라우저(localStorage)에 보관
-import { esc, wordsOf, fmtDate } from './shared.js';
+import { esc, wordsOf, fmtDate, parsePaste, todayStr } from './shared.js';
 import { toCode, promptFor } from './dhcode.js';
 
 let C; // { L, api, toast, getDay, openCode }
@@ -123,6 +123,21 @@ export function dayInstructions(day, L) {
 - 확실하지 않은 건 지어내지 말고 그렇다고 말해.
 - 질문 끝에 "(선택한 단어: …)"가 붙어 있으면 그 단어에 대한 질문이야.
 
+## 공부할 문장 만들기
+사용자가 한국어 문장을 ${L.name}로 옮겨 달라고 하거나 공부할 문장을 만들어 달라고 하면, 그 문장들을 아래 형식의 코드 블록 하나에 넣어. 앱이 이 블록을 카드로 보여 주고 "문장에 넣기" 버튼을 붙여.
+\`\`\`sentences
+한국어 문장
+${L.name} 문장
+
+한국어 문장
+${L.name} 문장
+\`\`\`
+- 한 문장에 두 줄(한국어 줄, ${L.name} 줄)이고 문장 사이는 빈 줄. 블록 안에는 번호·설명·발음 같은 다른 글을 쓰지 마.
+- 한국어 줄은 사용자가 준 한국어가 있으면 그대로, 없으면 자연스러운 한국어 뜻.
+- 블록 다음에 핵심 단어·문법을 짧게 설명하고, 끝에 "오늘 문장에 넣을까요?"라고 물어. 넣는 건 사용자가 앱의 버튼으로 해.
+- 이미 오늘 문장에 있는 문장은 블록에 다시 넣지 마. 설명 중에 잠깐 드는 짧은 예시는 블록 없이 써도 돼.
+${sents.length ? `- 오늘 문장은 ${sents.length}개야 (하루 목표 다섯 개).` : '- 오늘은 아직 문장이 없어. 오늘 공부할 문장을 만드는 걸 먼저 도와줘 (하루 목표 다섯 개).'}
+
 ## ${day.date} 공부하는 문장
 ${list || '(아직 문장이 없어요)'}
 ${marks ? `\n## 지금 앱에 표시해 둔 내용 (표시 코드)\n${marks}\n` : ''}`;
@@ -150,10 +165,27 @@ export async function askForCode(day, sid, onText, signal) {
   const text = await streamChat({ instructions: dayInstructions(day, C.L), input }, onText, signal);
   return extractCode(text);
 }
-/** 답에서 코드 블록만 (여러 개면 이어 붙임). 없으면 답 전체 */
+/** 답에서 코드 블록만 (여러 개면 이어 붙임, 문장 블록은 뺌). 없으면 답 전체 */
 export function extractCode(t) {
-  const blocks = [...String(t).matchAll(/```[^\n]*\n([\s\S]*?)```/g)].map((m) => m[1].trim());
+  const blocks = fences(t).filter((f) => f.lang !== 'sentences').map((f) => f.lines.join('\n').trim());
   return (blocks.length ? blocks.join('\n\n') : String(t)).trim();
+}
+/** 답 속 코드 블록들 [{ lang, lines }] (닫히지 않은 블록은 끝까지). md()와 같은 순서로 셈 */
+export function fences(src) {
+  const lines = String(src).replace(/\r/g, '').split('\n');
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const f = lines[i].match(/^\s*```\s*([\w-]*)/);
+    if (!f) continue;
+    const body = [];
+    for (i++; i < lines.length && !/^\s*```/.test(lines[i]); i++) body.push(lines[i]);
+    out.push({ lang: f[1].toLowerCase(), lines: body });
+  }
+  return out;
+}
+/** 문장 블록 → [{ ko, hi }] (번호·글머리가 붙어 와도 떼어 냄) */
+export function sentencePairs(lines) {
+  return parsePaste(lines.map((l) => l.replace(/^\s*(\d+[.)]|[-*•])\s+/, '')).join('\n')).filter((p) => p.hi);
 }
 
 // ── 답 글자 → 화면 (마크다운 일부: 코드 블록·제목·목록·표·굵게·기울임·코드). 먼저 전부 이스케이프
@@ -165,21 +197,23 @@ function inline(s) {
       .replace(/(^|[^*\w])\*([^*\s][^*\n]*?)\*(?!\w)/g, '$1<i>$2</i>');
   }).join('');
 }
-export function md(src) {
+/** opts.block(lang, lines, n): 코드 블록을 다르게 그리기 (n: 답 속 몇 번째 블록, fences()와 같음). null이면 보통 코드 */
+export function md(src, opts = {}) {
   const lines = String(src).replace(/\r/g, '').split('\n');
   const out = [];
-  let para = [], list = null;
+  let para = [], list = null, fenceNo = 0;
   const flushPara = () => { if (para.length) out.push(`<p>${para.map(inline).join('<br>')}</p>`); para = []; };
   const flushList = () => { if (list) out.push(`<${list.tag}>${list.items.map((i) => `<li>${inline(i)}</li>`).join('')}</${list.tag}>`); list = null; };
   const flush = () => { flushPara(); flushList(); };
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    const fence = line.match(/^\s*```/);
+    const fence = line.match(/^\s*```\s*([\w-]*)/);
     if (fence) {
       flush();
       const code = [];
       for (i++; i < lines.length && !/^\s*```/.test(lines[i]); i++) code.push(lines[i]);
-      out.push(`<pre><code>${esc(code.join('\n'))}</code></pre>`);
+      out.push(opts.block?.(fence[1].toLowerCase(), code, fenceNo) ?? `<pre><code>${esc(code.join('\n'))}</code></pre>`);
+      fenceNo++;
       continue;
     }
     if (/^\s*\|.*\|\s*$/.test(line)) {
@@ -269,10 +303,16 @@ const GPT_MARK = `<svg class="gpt-mark" viewBox="0 0 16 16" aria-hidden="true"><
 
 // ───────────────────────── 날짜 화면 옆 질문 패널
 let panel; // #ai (index.html)
-const P = { date: null, msgs: [], busy: null, sel: null, selAt: 0, pointerAt: 0 };
+const P = { date: null, msgs: [], busy: null, sel: null, selAt: 0, pointerAt: 0, count: -1 };
 const isOpen = () => { try { return localStorage.getItem('ai-open') === '1'; } catch { return false; } };
 const setOpen = (v) => { try { localStorage.setItem('ai-open', v ? '1' : '0'); } catch {} };
-const SUGGEST = ['오늘 문장 문법을 하나씩 설명해 줘', '헷갈리기 쉬운 단어를 정리해 줘', '오늘 표현으로 비슷한 예문 3개 만들어 줘'];
+// 문장이 없는 날은 문장 만들기부터 (하루 공부의 첫 단계), 있으면 공부한 문장 이야기
+const SUGGEST_MAKE = ['일상에서 자주 쓰는 문장 5개 추천해 줘', '오늘 있었던 일을 말할 때 쓸 만한 문장 5개 만들어 줘', '초급자가 꼭 알아야 할 표현으로 문장 5개 만들어 줘'];
+const SUGGEST_STUDY = ['오늘 문장 문법을 하나씩 설명해 줘', '헷갈리기 쉬운 단어를 정리해 줘', '오늘 표현으로 비슷한 예문 3개 만들어 줘'];
+const PH_MAKE = '한국어 문장이나 주제를 적어 보세요';
+const PH_STUDY = '질문하기 · Enter 보내기, Shift+Enter 줄바꿈';
+const normHi = (s) => String(s).replace(/\s+/g, ' ').trim().toLowerCase();
+const dayLabel = (date) => (date === todayStr() ? '오늘' : fmtDate(date, 'short'));
 
 export function initAI(ctx) {
   C = ctx;
@@ -327,8 +367,26 @@ export function initAI(ctx) {
       if (!C.getDay()?.sentences.length) return C.toast('문장을 먼저 넣어 주세요');
       return C.openCode(null, { gpt: true });
     }
+    if (act === 'add') return addSentences(Number(b.closest('[data-k]').dataset.k), Number(b.dataset.b), b);
   });
   listeners.add(() => { if (!panel.hidden) drawLog(); });
+}
+
+/** 답 속 문장 블록 → 그 날짜 문장으로 넣기 (기존 붙여넣기와 같은 길) */
+async function addSentences(k, n, btn) {
+  const msgs = P.msgs, date = P.date, m = msgs[k];
+  const f = m && fences(m.text)[n];
+  const pairs = f?.lang === 'sentences' ? sentencePairs(f.lines) : [];
+  if (!pairs.length || P.busy) return;
+  btn.disabled = true;
+  let day;
+  try { day = await C.api('POST', `/api/day/${date}/import`, { text: pairs.map((p) => `${p.ko}\t${p.hi}`).join('\n') }); }
+  catch { btn.disabled = false; return; }
+  m.added = [...new Set([...(m.added || []), n])];
+  saveChat(date, msgs.filter((x) => x.role !== 'error'));
+  C.toast(`${dayLabel(date)} 문장에 ${pairs.length}개를 넣었어요`);
+  C.dayChanged(day); // 날짜 화면을 다시 그림 → syncAI → 문장 수가 바뀌었으니 패널도 다시
+  if (P.msgs === msgs) drawLog();
 }
 
 /** 날짜 화면을 그릴 때마다: 열려 있으면 그 날짜 대화로 (같은 날짜면 그대로 둠) */
@@ -339,15 +397,22 @@ export function syncAI() {
   panel.hidden = !show;
   document.querySelectorAll('[data-act="ai"]').forEach((b) => b.classList.toggle('on', show));
   if (!show) return;
+  const n = day.sentences.length;
   if (P.date !== day.date) {
     P.busy?.abort();
     P.date = day.date;
     P.msgs = loadChat(day.date);
     P.sel = null;
+    P.count = n;
     drawSel();
     drawLog();
+  } else if (P.count !== n) { // 문장이 들어오거나 빠짐: 처음 화면·"이미 있어요" 표시가 달라짐
+    P.count = n;
+    if (!P.busy) drawLog();
   }
   panel.querySelector('.ai-sub').textContent = fmtDate(day.date, 'short');
+  panel.querySelector('[data-ai="code"]').hidden = !n;
+  panel.querySelector('textarea').placeholder = n ? PH_STUDY : PH_MAKE;
 }
 export function toggleAI(v = !isOpen()) {
   setOpen(v);
@@ -379,7 +444,24 @@ function msgHTML(m, k) {
     const act = m.code === 'login' ? `<button class="btn" data-ai="login">다시 로그인</button>` : m.code === 'limit' ? `<a class="btn" href="${esc(ai.usageUrl)}" target="_blank" rel="noopener">사용량 관리</a>` : '';
     return `<div class="ai-m err" data-k="${k}"><p>${esc(m.text)}</p>${act}</div>`;
   }
-  return `<div class="ai-m bot" data-k="${k}"><div class="md">${md(m.text)}</div><div class="ai-acts"><button class="ai-a" data-ai="copy">복사</button></div></div>`;
+  return `<div class="ai-m bot" data-k="${k}"><div class="md">${botHTML(m)}</div><div class="ai-acts"><button class="ai-a" data-ai="copy">복사</button></div></div>`;
+}
+/** ChatGPT 답: 문장 블록은 카드 + "문장에 넣기" (넣었거나 이미 있으면 표시만) */
+function botHTML(m) {
+  return md(m.text, { block: (lang, lines, n) => (lang === 'sentences' ? sentCard(m, lines, n) : null) });
+}
+function sentCard(m, lines, n) {
+  const pairs = sentencePairs(lines);
+  if (!pairs.length) return null;
+  const have = new Set((C.getDay()?.sentences || []).map((s) => normHi(s.hi)));
+  const added = m.added?.includes(n), dup = pairs.every((p) => have.has(normHi(p.hi)));
+  const label = `${dayLabel(P.date)} 문장에 넣기${pairs.length > 1 ? ` (${pairs.length}개)` : ''}`;
+  return `<div class="ai-sents">
+    ${pairs.map((p) => `<div class="ai-sent"><p class="ai-shi" lang="${C.L.html}">${esc(p.hi)}</p>${p.ko ? `<p class="ai-sko">${esc(p.ko)}</p>` : ''}</div>`).join('')}
+    <div class="ai-sfoot">${added || dup
+      ? `<span class="ai-done">✓ ${added ? '넣었어요' : '이미 문장에 있어요'}</span>`
+      : `<button class="btn ai-add" data-ai="add" data-b="${n}">＋ ${label}</button>`}</div>
+  </div>`;
 }
 function drawLog() {
   const log = panel.querySelector('.ai-log');
@@ -395,11 +477,17 @@ function drawLog() {
   }
   foot.hidden = false;
   const day = C.getDay();
+  const n = day?.sentences.length || 0, when = dayLabel(P.date);
+  const sugs = (list) => `<div class="ai-sugs">${list.map((s) => `<button class="ai-sug" data-ai="ask">${esc(s)}</button>`).join('')}</div>`;
   log.innerHTML = P.msgs.length
     ? P.msgs.map(msgHTML).join('')
-    : `<div class="ai-empty"><p><b>${day ? `${fmtDate(day.date, 'short')} 문장` : '오늘 문장'}</b>을 알고 있어요.</p>
-        <p>문장에서 단어를 고르고 물으면 그 단어 이야기로 알아들어요.</p>
-        <div class="ai-sugs">${SUGGEST.map((s) => `<button class="ai-sug" data-ai="ask">${esc(s)}</button>`).join('')}</div></div>`;
+    : n
+      ? `<div class="ai-empty"><p><b>${when} 문장</b>을 알고 있어요.</p>
+          <p>문장에서 단어를 고르고 물으면 그 단어 이야기로 알아들어요.</p>
+          ${sugs(n < 5 ? [...SUGGEST_STUDY.slice(0, 2), `오늘 문장과 이어지게 문장 ${5 - n}개 더 만들어 줘`] : SUGGEST_STUDY)}</div>`
+      : `<div class="ai-empty"><p><b>${when} 공부할 문장을 같이 만들어요</b></p>
+          <p>한국어 문장을 보내면 ${esc(C.L.name)}로 옮겨 드려요. 마음에 들면 버튼 하나로 ${when} 문장에 넣을 수 있어요.</p>
+          ${sugs(SUGGEST_MAKE)}</div>`;
   log.scrollTop = log.scrollHeight;
 }
 
@@ -435,7 +523,7 @@ async function send(raw) {
         frame = 0;
         if (P.msgs !== msgs || !el.isConnected) return;
         const near = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
-        el.querySelector('.md').innerHTML = md(bot.text);
+        el.querySelector('.md').innerHTML = botHTML(bot);
         if (near) log.scrollTop = log.scrollHeight;
       });
     }, ac.signal);

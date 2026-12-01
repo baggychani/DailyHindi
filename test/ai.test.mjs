@@ -292,3 +292,37 @@ test('로그인 시작: 화면이 열어 달라고 할 때만 브라우저를 �
   const r = await ok('POST', '/api/ai/login', {});
   assert.equal(r.opened, null);
 });
+
+// ── 문장 만들기: ChatGPT가 문장 블록으로 주면 카드 + "문장에 넣기"
+const { fences, sentencePairs } = await import('../public/ai.js');
+const ANS = '옮겨 봤어요.\n\n```sentences\n나는 아침 차를 좋아한다\nमुझे सुबह की चाय पसंद है।\n\n2. 그는 어제 시장에 갔다\n- वह कल बाज़ार गया।\n```\n\n오늘 문장에 넣을까요?\n\n```\nsentence 1\n```';
+
+test('문장 블록: 순서대로 찾고, 번호·글머리를 떼고 한국어/외국어 짝짓기', () => {
+  const fs_ = fences(ANS);
+  assert.deepEqual(fs_.map((f) => f.lang), ['sentences', '']);
+  assert.deepEqual(sentencePairs(fs_[0].lines), [
+    { ko: '나는 아침 차를 좋아한다', hi: 'मुझे सुबह की चाय पसंद है।' },
+    { ko: '그는 어제 시장에 갔다', hi: 'वह कल बाज़ार गया।' },
+  ]);
+  assert.equal(fences('```sentences\n가\nनमस्ते')[0].lines.length, 2); // 답을 받는 중(닫히지 않음)
+  assert.equal(extractCode(ANS), 'sentence 1'); // 표시 코드에는 문장 블록이 섞이지 않음
+});
+
+test('답 그리기: 문장 블록만 카드로, 나머지 코드는 그대로 (몇 번째 블록인지 함께)', () => {
+  const seen = [];
+  const h = md(ANS, { block: (lang, lines, n) => { seen.push([lang, n]); return lang === 'sentences' ? `<div class="card">${lines.length}</div>` : null; } });
+  assert.deepEqual(seen, [['sentences', 0], ['', 1]]);
+  assert.match(h, /<div class="card">5<\/div>/);
+  assert.match(h, /<pre><code>sentence 1<\/code><\/pre>/);
+  assert.match(md(ANS), /<pre><code>나는 아침/); // 카드 없이 그리면 보통 코드
+});
+
+test('문맥: 문장이 없는 날은 문장 만들기부터 · 문장 블록 형식 안내', () => {
+  const empty = dayInstructions({ date: '2026-12-01', pron: {}, sentences: [] }, LANGS.hi);
+  assert.match(empty, /```sentences\n한국어 문장\n힌디어 문장/);
+  assert.match(empty, /오늘은 아직 문장이 없어/);
+  assert.match(empty, /오늘 문장에 넣을까요\?/);
+  const one = dayInstructions({ date: '2026-12-01', pron: {}, sentences: [{ id: 1, hi: 'नमस्ते', ko: '안녕', words: [], phrases: [], marks: [], links: [], note: '' }] }, LANGS.es);
+  assert.match(one, /오늘 문장은 1개야/);
+  assert.match(one, /스페인어 문장/);
+});

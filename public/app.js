@@ -2152,6 +2152,7 @@ initAI({
   L, api, toast,
   getDay: () => (state.route.name === 'day' && state.day?.date === state.route.date ? state.day : null),
   openCode: (sid, opts) => openCodeModal(sid, opts),
+  dayChanged: (day) => { refreshCurrentDay(day, navSeq); loadDays(); }, // ChatGPT 답의 문장을 넣었을 때
 });
 loadAI();
 

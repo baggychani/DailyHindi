@@ -22,18 +22,30 @@ export async function loadAI() {
 }
 
 // ── 로그인 (OpenAI 화면은 새 창에서. 돌아오면 그 창이 알려 줌 + 앱 창으로 돌아올 때 다시 확인)
-let loggingIn = false;
+// 서버가 Chrome(없으면 Edge·기본 브라우저)으로 로그인 화면을 엶. 다른 브라우저라 알림이 안 오니 끝날 때까지 상태를 살핌
+// 서버가 못 열면 이 앱 창에서 새 창으로 (그것도 막히면 이 창에서 다녀옴)
+let loggingIn = false, loginWatch = 0;
 async function startLogin() {
-  const w = window.open('', '_blank'); // 클릭하자마자 열어야 팝업 차단에 안 걸림
-  try {
-    const { url } = await C.api('POST', '/api/ai/login', {});
-    if (w) { w.opener = null; w.location = url; }
-    else { // 팝업이 막힘: 이 창에서 다녀옴 (돌아오는 페이지가 이 표시를 보고 앱으로 되돌림)
-      try { sessionStorage.setItem('dh-ai-inplace', '1'); } catch {}
-      location.assign(url);
-    }
-    loggingIn = true;
-  } catch { w?.close(); }
+  let r;
+  try { r = await C.api('POST', '/api/ai/login', { open: true }); } catch { return; }
+  loggingIn = true;
+  watchLogin();
+  if (r.opened) { C.toast(`${esc(r.opened)}에서 ChatGPT 로그인 창을 열었어요. 로그인하고 허용하면 여기로 이어져요.`, 6000); return; }
+  const w = window.open(r.url, '_blank');
+  if (w) { try { w.opener = null; } catch {} return; }
+  try { sessionStorage.setItem('dh-ai-inplace', '1'); } catch {} // 돌아오는 페이지가 이 표시를 보고 앱으로 되돌림
+  location.assign(r.url);
+}
+function watchLogin() {
+  clearInterval(loginWatch);
+  const end = Date.now() + 10 * 60 * 1000;
+  loginWatch = setInterval(async () => {
+    if (Date.now() > end) { loggingIn = false; return clearInterval(loginWatch); }
+    try {
+      const s = await (await fetch('/api/ai')).json();
+      if (s.connected) { clearInterval(loginWatch); loggingIn = false; loadAI(); }
+    } catch {}
+  }, 2000);
 }
 
 async function logout() {

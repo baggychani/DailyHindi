@@ -260,3 +260,35 @@ test('문맥: 그날 문장·한국어 뜻·지금 표시', () => {
   assert.match(t, /1\. मुझे चाय पसंद है।\n {3}한국어: 나는 차를 좋아해/);
   assert.match(t, /word चाय g=f gloss="차"/);
 });
+
+// ── 로그인 창: Chrome → Edge → 기본 브라우저 (진짜 브라우저는 안 띄움)
+const { openLoginBrowser } = await import('../chatgpt.mjs');
+// 경로는 / 로 쓰고 비교할 때 \ 로 맞춤 (윈도우 경로의 \ 가 글자로 헷갈리지 않게)
+const win = (s) => s.replaceAll('/', path.win32.sep);
+const winEnv = { ProgramFiles: win('C:/PF'), 'ProgramFiles(x86)': win('C:/PF86'), LOCALAPPDATA: win('C:/Users/me/AppData/Local') };
+const tryOpen = (have, opts = {}) => {
+  const runs = [];
+  const name = openLoginBrowser('https://auth.openai.com/x?a=1&b=2', { platform: 'win32', env: winEnv, exists: (p) => have.some((h) => p.includes(win(h))), run: (exe, args) => runs.push([exe, args]), ...opts });
+  return { name, runs };
+};
+
+test('로그인 창 브라우저: Chrome 먼저, 없으면 Edge, 그것도 없으면 기본 브라우저', () => {
+  let r = tryOpen(['AppData/Local/Google/Chrome', 'Microsoft/Edge']); // 사용자 폴더에만 깔린 Chrome
+  assert.equal(r.name, 'Chrome');
+  assert.deepEqual(r.runs, [[win('C:/Users/me/AppData/Local/Google/Chrome/Application/chrome.exe'), ['https://auth.openai.com/x?a=1&b=2']]]);
+  r = tryOpen(['Microsoft/Edge']);
+  assert.equal(r.name, 'Edge');
+  assert.match(r.runs[0][0], /msedge\.exe$/);
+  r = tryOpen([]);
+  assert.deepEqual([r.name, r.runs[0][0]], ['기본 브라우저', 'explorer.exe']);
+  // 윈도우가 아니거나 이상한 주소면 열지 않음 (화면이 앱 창에서 엶)
+  assert.equal(tryOpen(['Google/Chrome'], { platform: 'darwin' }).name, null);
+  const bad = [];
+  assert.equal(openLoginBrowser('file:///C:/x', { platform: 'win32', env: winEnv, exists: () => true, run: (...a) => bad.push(a) }), null);
+  assert.equal(bad.length, 0);
+});
+
+test('로그인 시작: 화면이 열어 달라고 할 때만 브라우저를 엶', async () => {
+  const r = await ok('POST', '/api/ai/login', {});
+  assert.equal(r.opened, null);
+});

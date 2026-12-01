@@ -6,6 +6,7 @@
 // 테스트는 DAILYHINDI_AI_ISSUER / DAILYHINDI_AI_API 로 가짜 OpenAI 서버를 씀
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 
 const ISSUER = (process.env.DAILYHINDI_AI_ISSUER || 'https://auth.openai.com').replace(/\/$/, '');
@@ -46,6 +47,25 @@ function mapError(status, j) {
   if (status === 403 || code === 'subscription_sharing_route_not_supported')
     return new AiError('other', `지금 이 계정이나 지역에서는 쓸 수 없어요.${detail ? ` (${detail})` : ''}`, 403);
   return new AiError('other', `ChatGPT 요청이 실패했어요.${detail ? ` (${detail})` : ''}`, status || 400);
+}
+
+// ── 로그인 화면 열기: 앱 창(Edge)이 아니라 평소 쓰는 브라우저에서 (ChatGPT에 이미 로그인돼 있을 가능성이 큼)
+// Chrome → Edge → 윈도우 기본 브라우저. 돌아오는 주소는 이 서버라 어느 브라우저든 상관없음
+export function browserCandidates(env = process.env) {
+  const pf = env.ProgramFiles, pf86 = env['ProgramFiles(x86)'], local = env.LOCALAPPDATA;
+  return [
+    ...[pf, pf86, local].filter(Boolean).map((b) => ({ name: 'Chrome', exe: path.join(b, 'Google', 'Chrome', 'Application', 'chrome.exe') })),
+    ...[pf86, pf].filter(Boolean).map((b) => ({ name: 'Edge', exe: path.join(b, 'Microsoft', 'Edge', 'Application', 'msedge.exe') })),
+  ];
+}
+const runDetached = (exe, args) => spawn(exe, args, { detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
+/** 연 브라우저 이름. 이 컴퓨터에서 못 열면 null (화면이 앱 창에서 엶) */
+export function openLoginBrowser(url, { platform = process.platform, env = process.env, exists = fs.existsSync, run = runDetached } = {}) {
+  if (platform !== 'win32' || !/^https?:\/\//.test(url)) return null;
+  const b = browserCandidates(env).find((x) => exists(x.exe));
+  if (b) { run(b.exe, [url]); return b.name; }
+  run('explorer.exe', [url]);
+  return '기본 브라우저';
 }
 
 /** id_token 안의 이름·이메일 (토큰 주소에서 직접 받은 것이라 표시용으로만 읽음) */
@@ -112,7 +132,8 @@ export function createChatGPT({ dir, appName, log = () => {} }) {
 
   // ── 로그인 시작 / 돌아옴
   const pending = new Map(); // state → { verifier, nonce, redirect, clientId, at }
-  async function loginStart(port) {
+  /** open: 이 컴퓨터의 브라우저로 로그인 화면을 엶 (화면에서 누른 경우). 테스트는 열지 않음 */
+  async function loginStart(port, { open = false } = {}) {
     const d = await discovery();
     for (const [k, v] of pending) if (Date.now() - v.at > 15 * 60 * 1000) pending.delete(k);
     while (pending.size >= 5) pending.delete(pending.keys().next().value);
@@ -131,7 +152,10 @@ export function createChatGPT({ dir, appName, log = () => {} }) {
     });
     if (!S.clientId) q.set('agent_name_hint', appName);
     pending.set(state, { verifier, nonce, redirect, clientId: S.clientId || null, at: Date.now() });
-    return { url: `${d.authorization_endpoint}?${q}` };
+    const url = `${d.authorization_endpoint}?${q}`;
+    let opened = null;
+    if (open) { try { opened = openLoginBrowser(url); } catch (e) { log('로그인 브라우저 열기 실패', e.message); } }
+    return { url, opened };
   }
 
   /** /auth/callback?code=…&state=…(&client_id=…) → { ok, message } */

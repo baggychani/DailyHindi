@@ -1494,7 +1494,7 @@ const aiRoute = (method, pattern, handler) => route(method, pattern, async (...a
   try { return await handler(...a); } catch (e) { if (e instanceof AiError) throw httpErr(e.status, e.message); throw e; }
 }, { free: true, anyLang: true });
 aiRoute('GET', '/api/ai', () => GPT.status());
-aiRoute('POST', '/api/ai/login', () => GPT.loginStart(PORT));
+aiRoute('POST', '/api/ai/login', (_, body) => GPT.loginStart(PORT, { open: body.open === true }));
 aiRoute('POST', '/api/ai/logout', () => GPT.logout());
 aiRoute('POST', '/api/ai/welcomed', () => GPT.welcomed());
 aiRoute('GET', '/api/ai/models', async () => ({ models: await GPT.models(), model: await GPT.pickModel() }));
@@ -1517,7 +1517,7 @@ main{text-align:center;padding:24px}h1{font-size:20px;margin:0 0 8px}p{margin:0;
 let inplace=false;try{inplace=sessionStorage.getItem('dh-ai-inplace')==='1';sessionStorage.removeItem('dh-ai-inplace')}catch{}
 try{new BroadcastChannel('dh-ai').postMessage('changed')}catch{}
 if(inplace){document.getElementById('back').hidden=false;document.getElementById('p').textContent=${ok ? "'앱으로 돌아가는 중…'" : "'앱으로 돌아가서 다시 시작해 주세요.'"};${ok ? "setTimeout(()=>location.replace('/'),700)" : ''}}
-${ok ? "else setTimeout(()=>window.close(),900)" : ''}
+${ok ? "else{document.getElementById('p').textContent='이 탭은 닫고 앱으로 돌아가세요.';setTimeout(()=>window.close(),900)}" : ''}
 </script></body></html>`;
 
 // ───────────────────────── 복구

@@ -2,7 +2,7 @@
 // 로그인 토큰은 서버(chatgpt.mjs)에만 있음. 화면은 문맥(그날 문장·지금 표시)과 대화만 만들어 보냄
 // 대화는 날짜마다 이 브라우저(localStorage)에 보관
 import { esc, wordsOf, fmtDate, parsePaste, todayStr } from './shared.js';
-import { toCode, promptFor } from './dhcode.js';
+import { toCode, promptFor, specFor } from './dhcode.js';
 
 let C; // { L, api, toast, getDay, openCode }
 export const ai = { connected: false, name: null, email: null, model: null, welcomed: false, usageUrl: 'https://chatgpt.com/settings/usage' };
@@ -115,7 +115,7 @@ export async function streamChat(body, onText, signal) {
 /** 그날 문장 + 지금 표시를 담은 문맥 (ChatGPT가 매번 받음) */
 export function dayInstructions(day, L) {
   const sents = day.sentences;
-  const list = sents.map((s, k) => `${k + 1}. ${s.hi}\n   한국어: ${s.ko || '(없음)'}`).join('\n');
+  const list = sents.map((s, k) => `${k + 1}. ${s.hi}\n   한국어: ${s.ko || '(없음)'}\n   단어 번호: ${wordsOf(s.hi).map((t, i) => `${t.text}@${i + 1}`).join(' ')}`).join('\n');
   const marks = sents.map((s) => toCode(sents, s.id, { pron: day.pron })).filter((c) => c.split('\n').length > 1).join('\n\n');
   return `너는 ${L.name} 선생님이야. 사용자는 한국어를 쓰는 학습자이고, ${L.app} 앱에서 하루 다섯 문장씩 공부하고 있어.
 - 한국어로 답해. 핵심부터, 짧고 정확하게. 필요하면 목록으로.
@@ -147,6 +147,22 @@ ${L.name} 문장
 - 고칠 문장 하나에 블록 하나. 새 문장으로 따로 넣을 때만 sentences 블록을 써.
 - 한국어 뜻이 그대로면 원래 한국어 줄을 그대로 써.
 - 블록 다음에 무엇을 바꿨는지 짧게 설명하고, 끝에 "이렇게 고칠까요?"라고 물어. 고치는 건 사용자가 앱의 버튼으로 해.
+
+## 표시 코드 넣기
+앱은 문장 위에 단어 뜻·성별·원형, 구, 형광펜·밑줄·동그라미, 화살표, 끊어 읽기, 메모를 "표시 코드"로 표시해. 사용자가 표시해 달라거나, 표시 코드를 넣어/고쳐 달라거나, 설명한 내용을 표시로 정리해 달라고 하면 코드를 아래 형식의 코드 블록 하나에 써. 앱이 "표시 코드 창에 넣기" 버튼을 붙이고, 사용자가 바뀌는 것을 확인한 뒤 적용해.
+\`\`\`dhcode
+sentence 1
+(아래 문법의 명령들)
+\`\`\`
+- 블록 안에는 아래 문법만 써. 설명은 # 주석이나 블록 밖에.
+- 적용하면 블록에 쓴 문장의 표시 전체가 이 코드가 돼 (그 문장에서 코드에 없는 표시는 지워져). 그 문장에 지금 들어 있는 표시(아래 "지금 앱에 표시해 둔 내용") 중 남길 것도 빠짐없이 다시 써. 손대지 않을 문장은 블록에 쓰지 마.
+- 이 대화에서 설명한 핵심을 표시로 옮겨: 단어 뜻, 구 뜻, 문법 관계는 화살표, 핵심 문법·용법은 메모.
+- 사용자가 고른 단어가 있으면 그 부분을 중심으로 하되, 그 문장의 기존 표시는 그대로 남겨.
+- 뜻·메모는 한국어로 짧게. 명사는 성별(g=m/f)을 꼭. 활용된 단어는 사전형을 lemma로. 뜻이 아닌 형태·문법 정보(${L.tagHint})는 tag로.
+- 단어는 문장에 쓰인 글자 그대로 쓰고, 헷갈리면 위 목록의 @번호를 써.
+- 블록 다음에 무엇을 표시했는지 한두 줄로 말해.
+
+${specFor(L)}
 ` : ''}
 ## ${day.date} 공부하는 문장
 ${list || '(아직 문장이 없어요)'}
@@ -178,6 +194,8 @@ export async function askForCode(day, sid, onText, signal) {
 /** 고치기 블록(fix-N)이면 문장 번호 N, 아니면 0 */
 export const fixNo = (lang) => Number(/^fix-(\d+)$/.exec(lang)?.[1] || 0);
 const isSentBlock = (lang) => lang === 'sentences' || fixNo(lang) > 0;
+/** 표시 코드 블록인지: dhcode 블록, 또는 이름 없는 블록이 sentence N 으로 시작 */
+export const isMarkCode = (lang, lines) => lang === 'dhcode' || (!lang && /^\s*sentence\s+\d+\s*$/.test(lines.find((l) => l.trim() && !l.trim().startsWith('#')) || ''));
 /** 답에서 코드 블록만 (여러 개면 이어 붙임, 문장·고치기 블록은 뺌). 없으면 답 전체 */
 export function extractCode(t) {
   const blocks = fences(t).filter((f) => !isSentBlock(f.lang)).map((f) => f.lines.join('\n').trim());
@@ -382,6 +400,12 @@ export function initAI(ctx) {
     }
     if (act === 'add') return addSentences(Number(b.closest('[data-k]').dataset.k), Number(b.dataset.b), b);
     if (act === 'fix') return fixSentence(Number(b.closest('[data-k]').dataset.k), Number(b.dataset.b), b);
+    if (act === 'mark') {
+      const f = fences(P.msgs[Number(b.closest('[data-k]').dataset.k)]?.text || '')[Number(b.dataset.b)];
+      if (!f) return;
+      if (!C.getDay()?.sentences.length) return C.toast('문장을 먼저 넣어 주세요');
+      return C.openCode(null, { code: f.lines.join('\n').trim() });
+    }
   });
   listeners.add(() => { if (!panel.hidden) drawLog(); });
 }
@@ -488,7 +512,12 @@ function msgHTML(m, k) {
 }
 /** ChatGPT 답: 문장 블록은 카드 + "문장에 넣기", 고치기 블록은 카드 + "N번 문장 고치기" (끝났거나 이미 같으면 표시만) */
 function botHTML(m) {
-  return md(m.text, { block: (lang, lines, n) => (lang === 'sentences' ? sentCard(m, lines, n) : fixNo(lang) ? fixCard(m, lines, n, fixNo(lang)) : null) });
+  return md(m.text, { block: (lang, lines, n) => (lang === 'sentences' ? sentCard(m, lines, n) : fixNo(lang) ? fixCard(m, lines, n, fixNo(lang)) : isMarkCode(lang, lines) ? codeCard(lines, n) : null) });
+}
+/** 표시 코드 블록: 코드 + "표시 코드 창에 넣기" (창에서 바뀌는 것을 보고 적용) */
+function codeCard(lines, n) {
+  return `<div class="ai-code"><pre><code>${esc(lines.join('\n'))}</code></pre>
+    <div class="ai-sfoot"><button class="btn ai-add" data-ai="mark" data-b="${n}">✎ 표시 코드 창에 넣기</button></div></div>`;
 }
 function fixCard(m, lines, n, num) {
   const p = sentencePairs(lines)[0];

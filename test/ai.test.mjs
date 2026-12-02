@@ -294,7 +294,7 @@ test('로그인 시작: 화면이 열어 달라고 할 때만 브라우저를 �
 });
 
 // ── 문장 만들기: ChatGPT가 문장 블록으로 주면 카드 + "문장에 넣기"
-const { fences, sentencePairs, fixNo } = await import('../public/ai.js');
+const { fences, sentencePairs, fixNo, isMarkCode } = await import('../public/ai.js');
 const ANS = '옮겨 봤어요.\n\n```sentences\n나는 아침 차를 좋아한다\nमुझे सुबह की चाय पसंद है।\n\n2. 그는 어제 시장에 갔다\n- वह कल बाज़ार गया।\n```\n\n오늘 문장에 넣을까요?\n\n```\nsentence 1\n```';
 
 test('문장 블록: 순서대로 찾고, 번호·글머리를 떼고 한국어/외국어 짝짓기', () => {
@@ -327,6 +327,23 @@ test('문맥: 문장이 없는 날은 문장 만들기부터 · 문장 블록 �
   assert.match(one, /스페인어 문장/);
   assert.match(one, /```fix-1\n한국어 문장\n스페인어 문장/); // 문장이 있으면 고치기 블록 안내
   assert.doesNotMatch(empty, /fix-/);
+  // 대화에서도 표시 코드를 쓸 수 있게: 블록 형식·문법·단어 번호
+  assert.match(one, /```dhcode\nsentence 1/);
+  assert.match(one, /## 문법/);
+  assert.match(one, /단어 번호: नमस्ते@1/);
+  assert.doesNotMatch(empty, /dhcode/);
+});
+
+test('표시 코드 블록: dhcode 이거나 이름 없이 sentence N 으로 시작하면 카드, 표시 코드 채우기에도 쓰임', () => {
+  assert.equal(isMarkCode('dhcode', ['word x']), true);
+  assert.equal(isMarkCode('', ['# 1번', 'sentence 1', 'word x gloss="y"']), true);
+  assert.equal(isMarkCode('', ['तमिल और हिंदी सीखने के साथ-साथ']), false);
+  assert.equal(isMarkCode('python', ['sentence 1']), false);
+  const ans = '표시했어요.\n\n```dhcode\nsentence 1\nphrase "के साथ-साथ" gloss="~하면서"\n```';
+  const seen = [];
+  md(ans, { block: (lang, lines, n) => { seen.push([lang, n, isMarkCode(lang, lines)]); return null; } });
+  assert.deepEqual(seen, [['dhcode', 0, true]]);
+  assert.equal(extractCode(ans), 'sentence 1\nphrase "के साथ-साथ" gloss="~하면서"');
 });
 
 // ── 문장 고치기: ChatGPT가 fix-N 블록으로 주면 카드 + "N번 문장 고치기"

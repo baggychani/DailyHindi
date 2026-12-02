@@ -229,7 +229,7 @@ export function createChatGPT({ dir, appName, log = () => {} }) {
     }
   }
 
-  // ── 모델 목록 (계정마다 다름, 서버가 준 순서 그대로)
+  // ── 모델 목록 (계정마다 다름, 서버가 준 순서 그대로). efforts: 그 모델이 받는 생각 깊이 단계 (없으면 고를 수 없음)
   let modelCache = null;
   async function models() {
     if (modelCache && Date.now() - modelCache.at < 10 * 60 * 1000) return modelCache.list;
@@ -237,7 +237,7 @@ export function createChatGPT({ dir, appName, log = () => {} }) {
     const j = await r.json().catch(() => ({}));
     const list = (j.models || j.data || [])
       .filter((m) => (m.visibility ?? 'list') === 'list')
-      .map((m) => ({ id: String(m.slug || m.id || ''), name: String(m.display_name || m.slug || m.id || '') }))
+      .map((m) => ({ id: String(m.slug || m.id || ''), name: String(m.display_name || m.slug || m.id || ''), ...effortsOf(m) }))
       .filter((m) => m.id);
     modelCache = { at: Date.now(), list };
     return list;
@@ -258,6 +258,9 @@ export function createChatGPT({ dir, appName, log = () => {} }) {
       store: false, // 요금제 사용: 대화를 OpenAI에 저장하지 않고 매번 전체를 보냄
       stream: true,
     };
+    // 생각 깊이: 고른 게 있고 그 모델이 받는 단계일 때만 (아니면 모델 기본값)
+    const info = (await models()).find((m) => m.id === model);
+    if (S.effort && info?.efforts.includes(S.effort)) body.reasoning = { effort: S.effort };
     const sig = AbortSignal.any([signal, AbortSignal.timeout(5 * 60 * 1000)].filter(Boolean));
     const r = await apiFetch('/responses', {
       method: 'POST', headers: { 'content-type': 'application/json', accept: 'text/event-stream' }, body: JSON.stringify(body),
@@ -317,7 +320,7 @@ export function createChatGPT({ dir, appName, log = () => {} }) {
   }
 
   function status() {
-    return { connected: !!S.tokens?.access, name: S.name || null, email: S.email || null, model: S.model || null, welcomed: !!S.welcomed, usageUrl: USAGE_URL };
+    return { connected: !!S.tokens?.access, name: S.name || null, email: S.email || null, model: S.model || null, effort: S.effort || '', welcomed: !!S.welcomed, usageUrl: USAGE_URL };
   }
   function setModel(id) {
     if (typeof id !== 'string' || !/^[\w.:-]{1,100}$/.test(id)) throw new AiError('other', '모델 이름을 확인해 주세요.', 400);
@@ -325,7 +328,25 @@ export function createChatGPT({ dir, appName, log = () => {} }) {
     save();
     return status();
   }
+  /** 생각 깊이. '' 이면 모델 기본값 */
+  function setEffort(e) {
+    if (typeof e !== 'string' || !/^([a-z]{1,20})?$/.test(e)) throw new AiError('other', '생각 깊이를 확인해 주세요.', 400);
+    if (e) S.effort = e; else delete S.effort;
+    save();
+    return status();
+  }
   function welcomed() { S.welcomed = true; save(); return status(); }
 
-  return { status, loginStart, callback, logout, models, setModel, welcomed, chat, pickModel };
+  return { status, loginStart, callback, logout, models, setModel, setEffort, welcomed, chat, pickModel };
+}
+
+/** 모델 정보 → { efforts: ['low', …], defaultEffort } (목록 형식이 조금 달라도 읽음) */
+export function effortsOf(m) {
+  const raw = m.supported_reasoning_levels ?? m.supported_reasoning_efforts ?? m.reasoning_efforts ?? m.reasoning?.supported_efforts ?? [];
+  const efforts = [...new Set((Array.isArray(raw) ? raw : [])
+    .map((x) => String(typeof x === 'string' ? x : x?.effort || x?.id || ''))
+    .filter((x) => /^[a-z]{1,20}$/.test(x)))];
+  const d = m.default_reasoning_level ?? m.default_reasoning_effort ?? m.reasoning?.default_effort;
+  const def = String(typeof d === 'string' ? d : d?.effort || '');
+  return { efforts, defaultEffort: efforts.includes(def) ? def : null };
 }

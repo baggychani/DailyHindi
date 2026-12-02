@@ -304,14 +304,18 @@ export function bindSettings(root) {
     card.innerHTML = `
       <div class="ai-who">${GPT_MARK}<div><b>${esc(ai.name || 'ChatGPT')}</b><span>${esc(ai.email || '')}</span></div></div>
       <label class="ai-model"><span>모델</span><select data-ai="model" disabled><option>불러오는 중…</option></select></label>
+      <label class="ai-model" data-eff hidden><span>생각 깊이</span><select data-ai="effort"></select></label>
       <p class="ai-msg" hidden></p>
       <div class="ai-links"><a href="${esc(ai.usageUrl)}" target="_blank" rel="noopener">사용량 관리</a><button class="btn ghost danger-text" data-ai="logout">연결 끊기</button></div>`;
-    const sel = card.querySelector('select'), msg = card.querySelector('.ai-msg');
+    const sel = card.querySelector('[data-ai="model"]'), msg = card.querySelector('.ai-msg');
     fetch('/api/ai/models').then(async (r) => {
       if (!r.ok) throw new Error(await r.text());
-      const { models, model } = await r.json();
+      const { models, model, effort } = await r.json();
+      modelList = models;
+      ai.effort = effort || '';
       sel.innerHTML = models.map((m) => `<option value="${esc(m.id)}" ${m.id === model ? 'selected' : ''}>${esc(m.name)}</option>`).join('');
       sel.disabled = !models.length;
+      drawEffort(model);
     }).catch((e) => {
       sel.innerHTML = '<option>목록을 못 불러왔어요</option>';
       msg.hidden = false;
@@ -324,12 +328,31 @@ export function bindSettings(root) {
     if (b?.dataset.ai === 'login') startLogin();
     if (b?.dataset.ai === 'logout') logout();
   });
+  let modelList = [];
+  // 생각 깊이: 그 모델이 받는 단계만. 맨 위 "기본"은 모델 기본값 (고른 단계를 그 모델이 안 받으면 기본으로 보임)
+  const drawEffort = (modelId) => {
+    const box = card.querySelector('[data-eff]');
+    const m = modelList.find((x) => x.id === modelId);
+    box.hidden = !m?.efforts?.length;
+    if (box.hidden) return;
+    const cur = m.efforts.includes(ai.effort) ? ai.effort : '';
+    const opt = (v, label) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(label)}</option>`;
+    box.querySelector('select').innerHTML = opt('', `기본${m.defaultEffort ? ` (${effortName(m.defaultEffort)})` : ''}`) + m.efforts.map((v) => opt(v, effortName(v))).join('');
+  };
   card.addEventListener('change', async (e) => {
-    if (e.target.dataset.ai !== 'model') return;
-    try { Object.assign(ai, await C.api('PUT', '/api/ai/model', { model: e.target.value })); C.toast('모델을 바꿨어요'); } catch {}
+    const act = e.target.dataset.ai;
+    if (act === 'model') {
+      drawEffort(e.target.value);
+      try { Object.assign(ai, await C.api('PUT', '/api/ai/model', { model: e.target.value })); C.toast('모델을 바꿨어요'); } catch {}
+    }
+    if (act === 'effort') {
+      try { Object.assign(ai, await C.api('PUT', '/api/ai/effort', { effort: e.target.value })); C.toast('생각 깊이를 바꿨어요'); } catch {}
+    }
   });
   draw();
 }
+const EFFORT_NAMES = { none: '안 함', minimal: '최소', low: '낮음', medium: '보통', high: '높음', xhigh: '매우 높음', max: '최대', ultra: '울트라' };
+const effortName = (v) => EFFORT_NAMES[v] || v;
 const GPT_MARK = `<svg class="gpt-mark" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 1.8l1.1 3.1 3.1 1.1-3.1 1.1-1.1 3.1-1.1-3.1-3.1-1.1 3.1-1.1zM12 9.2l.6 1.7 1.7.6-1.7.6-.6 1.7-.6-1.7-1.7-.6 1.7-.6z" fill="currentColor"/></svg>`;
 
 // ───────────────────────── 날짜 화면 옆 질문 패널

@@ -1504,8 +1504,9 @@ aiRoute('GET', '/api/ai', () => GPT.status());
 aiRoute('POST', '/api/ai/login', (_, body) => GPT.loginStart(PORT, { open: body.open === true }));
 aiRoute('POST', '/api/ai/logout', () => GPT.logout());
 aiRoute('POST', '/api/ai/welcomed', () => GPT.welcomed());
-aiRoute('GET', '/api/ai/models', async () => ({ models: await GPT.models(), model: await GPT.pickModel() }));
+aiRoute('GET', '/api/ai/models', async () => ({ models: await GPT.models(), model: await GPT.pickModel(), effort: GPT.status().effort }));
 aiRoute('PUT', '/api/ai/model', (_, body) => GPT.setModel(body.model));
+aiRoute('PUT', '/api/ai/effort', (_, body) => GPT.setEffort(body.effort));
 // 질문: 화면이 만든 문맥(instructions)과 대화(input). 답은 한 줄에 하나씩 JSON 조각으로 ({ d } … { done } 또는 { error, code })
 aiRoute('POST', '/api/ai/chat', (_, body) => {
   const { instructions, input } = body;

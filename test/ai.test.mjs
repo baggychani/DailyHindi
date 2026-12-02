@@ -61,7 +61,7 @@ function fakeServer() {
         return send(res, 200, { models: [
           { slug: 'gpt-a', display_name: 'GPT A', visibility: 'list' },
           { slug: 'gpt-hidden', display_name: 'Hidden', visibility: 'hide' },
-          { slug: 'gpt-b', display_name: 'GPT B', visibility: 'list' },
+          { slug: 'gpt-b', display_name: 'GPT B', visibility: 'list', default_reasoning_level: 'low', supported_reasoning_levels: [{ effort: 'low', description: 'x' }, { effort: 'medium' }, { effort: 'high' }] },
         ] });
       if (u.pathname === '/v1/responses' && req.method === 'POST') {
         F.lastResponses = await jsonBody(req);
@@ -165,6 +165,13 @@ test('모델 목록: 숨긴 모델 빼고 서버 순서대로 · 고른 모델 �
   assert.equal(m.model, 'gpt-a');
   assert.equal((await ok('PUT', '/api/ai/model', { model: 'gpt-b' })).model, 'gpt-b');
   assert.equal((await call('PUT', '/api/ai/model', { model: 'bad model!' })).status, 400);
+  // 생각 깊이: 모델마다 받는 단계와 기본값
+  assert.deepEqual([m.models[0].efforts, m.models[0].defaultEffort], [[], null]);
+  assert.deepEqual([m.models[1].efforts, m.models[1].defaultEffort], [['low', 'medium', 'high'], 'low']);
+  assert.equal(m.effort, '');
+  assert.equal((await ok('PUT', '/api/ai/effort', { effort: 'high' })).effort, 'high');
+  assert.equal((await ok('GET', '/api/ai/models')).effort, 'high');
+  assert.equal((await call('PUT', '/api/ai/effort', { effort: 'High!' })).status, 400);
 });
 
 test('질문 → 조각조각 답 · OpenAI로 보내는 내용', async () => {
@@ -177,6 +184,19 @@ test('질문 → 조각조각 답 · OpenAI로 보내는 내용', async () => {
   assert.deepEqual([b.model, b.store, b.stream, b.instructions], ['gpt-b', false, true, '너는 힌디어 선생님이야.']);
   assert.deepEqual(b.input, [{ role: 'user', content: 'चाय 성별?' }, { role: 'assistant', content: '여성' }, { role: 'user', content: '예문도' }]);
   assert.ok(!('temperature' in b) && !('previous_response_id' in b));
+  assert.deepEqual(b.reasoning, { effort: 'high' }); // 고른 생각 깊이
+});
+
+test('생각 깊이: 모델이 안 받는 단계면 보내지 않음(모델 기본값) · 기본으로 돌리면 안 보냄', async () => {
+  await ok('PUT', '/api/ai/effort', { effort: 'ultra' }); // gpt-b는 ultra를 안 받음
+  await ask([{ role: 'user', text: 'a' }]);
+  assert.ok(!('reasoning' in F.lastResponses));
+  await ok('PUT', '/api/ai/effort', { effort: 'medium' });
+  await ask([{ role: 'user', text: 'b' }]);
+  assert.deepEqual(F.lastResponses.reasoning, { effort: 'medium' });
+  assert.equal((await ok('PUT', '/api/ai/effort', { effort: '' })).effort, '');
+  await ask([{ role: 'user', text: 'c' }]);
+  assert.ok(!('reasoning' in F.lastResponses));
 });
 
 test('질문: 다른 사이트의 요청 · 잘못된 대화는 거절', async () => {

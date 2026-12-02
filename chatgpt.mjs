@@ -49,7 +49,7 @@ function mapError(status, j) {
   return new AiError('other', `ChatGPT 요청이 실패했어요.${detail ? ` (${detail})` : ''}`, status || 400);
 }
 
-// ── 로그인 화면 열기: 앱 창(Edge)이 아니라 평소 쓰는 브라우저에서 (ChatGPT에 이미 로그인돼 있을 가능성이 큼)
+// ── 로그인 화면 열기: 앱 창이 아니라 평소 쓰는 브라우저 창에서 (ChatGPT에 이미 로그인돼 있을 가능성이 큼)
 // Chrome → Edge → 윈도우 기본 브라우저. 돌아오는 주소는 이 서버라 어느 브라우저든 상관없음
 export function browserCandidates(env = process.env) {
   const pf = env.ProgramFiles, pf86 = env['ProgramFiles(x86)'], local = env.LOCALAPPDATA;

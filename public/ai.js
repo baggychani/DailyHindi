@@ -137,7 +137,17 @@ ${L.name} 문장
 - 블록 다음에 핵심 단어·문법을 짧게 설명하고, 끝에 "오늘 문장에 넣을까요?"라고 물어. 넣는 건 사용자가 앱의 버튼으로 해.
 - 이미 오늘 문장에 있는 문장은 블록에 다시 넣지 마. 설명 중에 잠깐 드는 짧은 예시는 블록 없이 써도 돼.
 ${sents.length ? `- 오늘 문장은 ${sents.length}개야 (하루 목표 다섯 개).` : '- 오늘은 아직 문장이 없어. 오늘 공부할 문장을 만드는 걸 먼저 도와줘 (하루 목표 다섯 개).'}
-
+${sents.length ? `
+## 오늘 문장 고치기
+사용자가 이미 있는 문장을 고쳐 달라고 하거나(단어 넣기·바꾸기, 더 자연스럽게, 틀린 곳 고치기 등) 네가 고친 문장을 권할 때는, 고친 문장을 아래 형식의 코드 블록에 넣어. fix- 뒤의 숫자는 아래 목록의 문장 번호야. 앱이 "그 번호 문장 고치기" 버튼을 붙여.
+\`\`\`fix-1
+한국어 문장
+${L.name} 문장
+\`\`\`
+- 고칠 문장 하나에 블록 하나. 새 문장으로 따로 넣을 때만 sentences 블록을 써.
+- 한국어 뜻이 그대로면 원래 한국어 줄을 그대로 써.
+- 블록 다음에 무엇을 바꿨는지 짧게 설명하고, 끝에 "이렇게 고칠까요?"라고 물어. 고치는 건 사용자가 앱의 버튼으로 해.
+` : ''}
 ## ${day.date} 공부하는 문장
 ${list || '(아직 문장이 없어요)'}
 ${marks ? `\n## 지금 앱에 표시해 둔 내용 (표시 코드)\n${marks}\n` : ''}`;
@@ -165,9 +175,12 @@ export async function askForCode(day, sid, onText, signal) {
   const text = await streamChat({ instructions: dayInstructions(day, C.L), input }, onText, signal);
   return extractCode(text);
 }
-/** 답에서 코드 블록만 (여러 개면 이어 붙임, 문장 블록은 뺌). 없으면 답 전체 */
+/** 고치기 블록(fix-N)이면 문장 번호 N, 아니면 0 */
+export const fixNo = (lang) => Number(/^fix-(\d+)$/.exec(lang)?.[1] || 0);
+const isSentBlock = (lang) => lang === 'sentences' || fixNo(lang) > 0;
+/** 답에서 코드 블록만 (여러 개면 이어 붙임, 문장·고치기 블록은 뺌). 없으면 답 전체 */
 export function extractCode(t) {
-  const blocks = fences(t).filter((f) => f.lang !== 'sentences').map((f) => f.lines.join('\n').trim());
+  const blocks = fences(t).filter((f) => !isSentBlock(f.lang)).map((f) => f.lines.join('\n').trim());
   return (blocks.length ? blocks.join('\n\n') : String(t)).trim();
 }
 /** 답 속 코드 블록들 [{ lang, lines }] (닫히지 않은 블록은 끝까지). md()와 같은 순서로 셈 */
@@ -368,6 +381,7 @@ export function initAI(ctx) {
       return C.openCode(null, { gpt: true });
     }
     if (act === 'add') return addSentences(Number(b.closest('[data-k]').dataset.k), Number(b.dataset.b), b);
+    if (act === 'fix') return fixSentence(Number(b.closest('[data-k]').dataset.k), Number(b.dataset.b), b);
   });
   listeners.add(() => { if (!panel.hidden) drawLog(); });
 }
@@ -386,6 +400,22 @@ async function addSentences(k, n, btn) {
   saveChat(date, msgs.filter((x) => x.role !== 'error'));
   C.toast(`${dayLabel(date)} 문장에 ${pairs.length}개를 넣었어요`);
   C.dayChanged(day); // 날짜 화면을 다시 그림 → syncAI → 문장 수가 바뀌었으니 패널도 다시
+  if (P.msgs === msgs) drawLog();
+}
+
+/** 답 속 고치기 블록(fix-N) → 그 날짜 N번 문장을 바꿈 (문장 ⋯ 메뉴의 수정과 같은 길: 단어 표시는 같은 단어를 따라감) */
+async function fixSentence(k, n, btn) {
+  const msgs = P.msgs, date = P.date, m = msgs[k];
+  const f = m && fences(m.text)[n];
+  const num = fixNo(f?.lang), p = num ? sentencePairs(f.lines)[0] : null;
+  const day = C.getDay(), cur = day?.date === date ? day.sentences[num - 1] : null;
+  if (!p || !cur || P.busy) return;
+  btn.disabled = true;
+  try { await C.editSentence(cur.id, { hi: p.hi, ...(p.ko ? { ko: p.ko } : {}) }); }
+  catch { btn.disabled = false; return; }
+  m.fixed = [...new Set([...(m.fixed || []), n])];
+  saveChat(date, msgs.filter((x) => x.role !== 'error'));
+  C.toast(`${num}번 문장을 고쳤어요`);
   if (P.msgs === msgs) drawLog();
 }
 
@@ -456,9 +486,25 @@ function msgHTML(m, k) {
   }
   return `<div class="ai-m bot" data-k="${k}"><div class="md">${botHTML(m)}</div><div class="ai-acts"><button class="ai-a" data-ai="copy">복사</button></div></div>`;
 }
-/** ChatGPT 답: 문장 블록은 카드 + "문장에 넣기" (넣었거나 이미 있으면 표시만) */
+/** ChatGPT 답: 문장 블록은 카드 + "문장에 넣기", 고치기 블록은 카드 + "N번 문장 고치기" (끝났거나 이미 같으면 표시만) */
 function botHTML(m) {
-  return md(m.text, { block: (lang, lines, n) => (lang === 'sentences' ? sentCard(m, lines, n) : null) });
+  return md(m.text, { block: (lang, lines, n) => (lang === 'sentences' ? sentCard(m, lines, n) : fixNo(lang) ? fixCard(m, lines, n, fixNo(lang)) : null) });
+}
+function fixCard(m, lines, n, num) {
+  const p = sentencePairs(lines)[0];
+  if (!p) return null;
+  const cur = (C.getDay()?.sentences || [])[num - 1];
+  const fixed = m.fixed?.includes(n);
+  const same = cur && normHi(cur.hi) === normHi(p.hi) && (!p.ko || cur.ko.trim() === p.ko.trim());
+  const ask = cur && !fixed && !same;
+  const hiP = (t) => `<p class="ai-shi" lang="${C.L.html}">${esc(t)}</p>`;
+  return `<div class="ai-sents">
+    ${ask ? `<div class="ai-sent ai-old"><span class="ai-sno">${num}번 지금</span>${hiP(cur.hi)}</div>` : ''}
+    <div class="ai-sent">${ask ? '<span class="ai-sno">고친 문장</span>' : ''}${hiP(p.hi)}${p.ko ? `<p class="ai-sko">${esc(p.ko)}</p>` : ''}</div>
+    <div class="ai-sfoot">${ask
+      ? `<button class="btn ai-add" data-ai="fix" data-b="${n}">✎ ${num}번 문장 고치기</button>`
+      : cur ? `<span class="ai-done">✓ ${fixed ? '고쳤어요' : '이미 이렇게 돼 있어요'}</span>` : `<span class="ai-miss">${num}번 문장이 없어요</span>`}</div>
+  </div>`;
 }
 function sentCard(m, lines, n) {
   const pairs = sentencePairs(lines);

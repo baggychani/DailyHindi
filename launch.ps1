@@ -67,12 +67,16 @@ if (-not (Test-Up)) {
   }
 }
 
+# 앱 창: Chrome → Edge → 기본 브라우저. 앱 창 안의 링크(사용량 관리 등)도 같은 브라우저로 열림
 $x86ProgramFiles = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
-$edge = @(
+$browser = @(
+  "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
+  "$x86ProgramFiles\Google\Chrome\Application\chrome.exe",
+  "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe",
   "$x86ProgramFiles\Microsoft\Edge\Application\msedge.exe",
   "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe"
-) | Where-Object { Test-Path $_ } | Select-Object -First 1
+) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
 
 $open = $url + '?start=1' # 시작 언어 설정을 따르라는 표시
-if ($edge) { Start-Process -FilePath $edge -ArgumentList @("--app=$open", '--window-size=1360,920') }
+if ($browser) { Start-Process -FilePath $browser -ArgumentList @("--app=$open", '--window-size=1360,920') }
 else { Start-Process $open }

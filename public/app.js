@@ -2155,6 +2155,15 @@ initAI({
   getDay: () => (state.route.name === 'day' && state.day?.date === state.route.date ? state.day : null),
   openCode: (sid, opts) => openCodeModal(sid, opts),
   dayChanged: (day) => { refreshCurrentDay(day, navSeq); loadDays(); }, // ChatGPT 답의 문장을 넣었을 때
+  // ChatGPT 답의 "N번 문장 고치기": 문장 ⋯ 메뉴의 수정 저장과 같은 길
+  editSentence: (sid, fields) => withSavedNotes(async () => {
+    const my = navSeq;
+    const { noteRemap, ...fresh } = await api('PATCH', `/api/sentences/${sid}`, fields);
+    applyNoteRemap(noteRemap);
+    const sentence = findSent(sid);
+    if (sentence) Object.assign(sentence, fresh);
+    if (state.day && dayViewCurrent(my, state.day.date)) renderDay();
+  }),
 });
 loadAI();
 

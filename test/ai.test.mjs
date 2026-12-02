@@ -294,7 +294,7 @@ test('로그인 시작: 화면이 열어 달라고 할 때만 브라우저를 �
 });
 
 // ── 문장 만들기: ChatGPT가 문장 블록으로 주면 카드 + "문장에 넣기"
-const { fences, sentencePairs } = await import('../public/ai.js');
+const { fences, sentencePairs, fixNo } = await import('../public/ai.js');
 const ANS = '옮겨 봤어요.\n\n```sentences\n나는 아침 차를 좋아한다\nमुझे सुबह की चाय पसंद है।\n\n2. 그는 어제 시장에 갔다\n- वह कल बाज़ार गया।\n```\n\n오늘 문장에 넣을까요?\n\n```\nsentence 1\n```';
 
 test('문장 블록: 순서대로 찾고, 번호·글머리를 떼고 한국어/외국어 짝짓기', () => {
@@ -325,4 +325,21 @@ test('문맥: 문장이 없는 날은 문장 만들기부터 · 문장 블록 �
   const one = dayInstructions({ date: '2026-12-01', pron: {}, sentences: [{ id: 1, hi: 'नमस्ते', ko: '안녕', words: [], phrases: [], marks: [], links: [], note: '' }] }, LANGS.es);
   assert.match(one, /오늘 문장은 1개야/);
   assert.match(one, /스페인어 문장/);
+  assert.match(one, /```fix-1\n한국어 문장\n스페인어 문장/); // 문장이 있으면 고치기 블록 안내
+  assert.doesNotMatch(empty, /fix-/);
+});
+
+// ── 문장 고치기: ChatGPT가 fix-N 블록으로 주면 카드 + "N번 문장 고치기"
+test('고치기 블록: 번호를 읽고, 표시 코드에는 섞이지 않음', () => {
+  const ans = '봉사라는 말을 넣었어요.\n\n```fix-2\n마침 KOICA 봉사단원 모집 공고가 떴다\nतभी KOICA ने स्वयंसेवकों की भर्ती का विज्ञापन जारी किया।\n```\n\n```\nsentence 2\n```';
+  const fs_ = fences(ans);
+  assert.deepEqual(fs_.map((f) => f.lang), ['fix-2', '']);
+  assert.equal(fixNo(fs_[0].lang), 2);
+  assert.equal(fixNo('sentences'), 0);
+  assert.equal(fixNo('fix-'), 0);
+  assert.deepEqual(sentencePairs(fs_[0].lines), [{ ko: '마침 KOICA 봉사단원 모집 공고가 떴다', hi: 'तभी KOICA ने स्वयंसेवकों की भर्ती का विज्ञापन जारी किया।' }]);
+  assert.equal(extractCode(ans), 'sentence 2');
+  const seen = [];
+  md(ans, { block: (lang, lines, n) => { seen.push([lang, n]); return null; } });
+  assert.deepEqual(seen, [['fix-2', 0], ['', 1]]);
 });

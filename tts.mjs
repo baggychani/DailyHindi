@@ -1,0 +1,258 @@
+// 소리(TTS): 단어·문장을 읽어 주는 소리를 만들고 이 컴퓨터에 보관
+//
+// 공급자
+// - browser: 브라우저에 든 음성(speechSynthesis). 서버를 안 거치고 화면(public/tts.js)이 바로 읽음. 무료, 음성 품질은 컴퓨터마다 다름
+// - google: Google 번역의 읽기 소리. 키 없음. 비공식 주소라 언제든 막히거나 바뀔 수 있음. 한 번에 200자까지라 나눠 받아 이어 붙임
+// - azure: 사용자 본인의 Azure Speech 키(BYOK). 품질이 가장 좋고 음성을 고를 수 있음. 글자 수만큼 사용자 Azure 요금
+//
+// 보안
+// - 키는 이 컴퓨터 data/tts.json 에만 (ChatGPT 토큰처럼). 화면에는 "있음"과 끝 4자리만 보냄. 기기 연동·백업에 안 들어감
+// - 지역(region)은 영문 소문자·숫자만: 주소(https://{지역}.tts…)에 들어가므로 다른 서버로 새지 않게
+// - 음성 이름도 형식 검사, 읽을 글자는 SSML 이스케이프 (글자로 SSML 명령을 끼워 넣지 못하게)
+// - 새로 만드는 요청은 1분에 PER_MIN번, 동시에 2개까지 (화면 버그가 Azure 요금을 쓰지 않게). 보관된 소리는 제한 없음
+//
+// 보관: data/tts-cache/<열쇠>.mp3, 열쇠 = sha1(공급자·음성·속도·언어·글자) → 같은 글자는 한 번만 만들고 다시 씀.
+// CACHE_MAX를 넘으면 오래 안 쓴 것부터 지움 (쓸 때마다 파일 시각을 새로 해서 최근에 쓴 것이 남음)
+//
+// 테스트는 DAILYHINDI_TTS_AZURE ({region} 자리 포함) / DAILYHINDI_TTS_GOOGLE 로 가짜 서버를 씀
+import fs from 'node:fs';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+
+const AZURE = process.env.DAILYHINDI_TTS_AZURE || 'https://{region}.tts.speech.microsoft.com';
+const GOOGLE = (process.env.DAILYHINDI_TTS_GOOGLE || 'https://translate.google.com').replace(/\/$/, '');
+const PER_MIN = Number(process.env.DAILYHINDI_TTS_PER_MIN) || 60;
+const PARALLEL = 2;
+const CACHE_MAX = 300 * 1024 * 1024;
+export const TEXT_MAX = 1000;     // 한 번에 읽을 글자 수 (문장 하나는 넉넉히)
+const GOOGLE_CHUNK = 200;         // Google 한 번에 받는 글자 수
+export const PROVIDERS = ['browser', 'google', 'azure'];
+export const RATES = [-50, -40, -30, -20, -10, 0, 10, 20, 30]; // 말 빠르기 (%)
+
+export class TtsError extends Error {
+  constructor(message, status = 400) { super(message); this.status = status; }
+}
+
+const REGION_RE = /^[a-z0-9]{2,30}$/;
+const VOICE_RE = /^[a-z]{2,3}-[A-Z]{2}(-[A-Za-z]+)?-[A-Za-z0-9]+(Neural|Multilingual(Neural)?)$/;
+const xml = (s) => String(s).replace(/[<>&'"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' }[c]));
+/** 읽을 글자 다듬기: 앞뒤 공백·여러 칸 공백 정리 */
+export const cleanText = (t) => String(t ?? '').replace(/\s+/g, ' ').trim();
+
+/** 긴 글을 max자 이하 조각으로: 문장 끝(। . ! ? 등) → 쉼표 → 공백 순으로 자름 */
+export function chunks(text, max = GOOGLE_CHUNK) {
+  const out = [];
+  let rest = text;
+  while (rest.length > max) {
+    const head = rest.slice(0, max + 1);
+    const cutAt = (re) => { let k = -1; for (const m of head.matchAll(re)) k = m.index + m[0].length; return k; };
+    let k = cutAt(/[।॥.!?…]+\s*/g);
+    if (k < max * 0.4) k = Math.max(k, cutAt(/[,;:،、]\s*/g));
+    if (k < max * 0.4) k = Math.max(k, cutAt(/\s+/g));
+    if (k <= 0 || k > max) k = max;
+    out.push(rest.slice(0, k).trim());
+    rest = rest.slice(k).trim();
+  }
+  if (rest) out.push(rest);
+  return out.filter(Boolean);
+}
+
+export function createTTS({ dir, log = () => {} }) {
+  const FILE = path.join(dir, 'tts.json');
+  const CACHE = path.join(dir, 'tts-cache');
+  const read = () => { try { return JSON.parse(fs.readFileSync(FILE, 'utf8')) || {}; } catch { return {}; } };
+  const S = read();
+  S.azure ||= {};
+  S.azure.voices ||= {}; // 언어마다 고른 음성 { hi: 'hi-IN-SwaraNeural' }
+  const save = () => {
+    const tmp = `${FILE}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(S, null, 2), { mode: 0o600 });
+    fs.renameSync(tmp, FILE);
+  };
+
+  const provider = () => (PROVIDERS.includes(S.provider) ? S.provider : 'browser');
+  const rate = () => (RATES.includes(S.rate) ? S.rate : 0);
+  const voiceOf = (L) => S.azure.voices[L.id] || L.tts.voice;
+
+  /** 화면에 보낼 상태 (키는 끝 4자리만) */
+  function status(L) {
+    const key = S.azure.key || '';
+    return {
+      provider: provider(), providers: PROVIDERS, rate: rate(), rates: RATES,
+      lang: { id: L.id, locale: L.tts.locale },
+      azure: { region: S.azure.region || '', hasKey: !!key, keyTail: key ? key.slice(-4) : '', voice: voiceOf(L) },
+    };
+  }
+
+  /** 설정 바꾸기: { provider, rate, azure: { key, region, voice } } — 키는 보낼 때만 바뀜 ('' 이면 지움) */
+  function setSettings(body, L) {
+    if (body.provider !== undefined) {
+      if (!PROVIDERS.includes(body.provider)) throw new TtsError('소리 공급자를 확인해 주세요.');
+      S.provider = body.provider;
+    }
+    if (body.rate !== undefined) {
+      if (!RATES.includes(body.rate)) throw new TtsError('말 빠르기를 확인해 주세요.');
+      S.rate = body.rate;
+    }
+    const a = body.azure;
+    if (a && typeof a === 'object') {
+      if (a.region !== undefined) {
+        const r = String(a.region).trim().toLowerCase();
+        if (r && !REGION_RE.test(r)) throw new TtsError('Azure 지역은 영문 소문자와 숫자만 써요 (예: koreacentral).');
+        S.azure.region = r;
+      }
+      if (a.key !== undefined) {
+        const k = String(a.key).trim();
+        if (k && !/^[A-Za-z0-9]{20,100}$/.test(k)) throw new TtsError('Azure 키 형식이 맞지 않아요.');
+        if (k) S.azure.key = k; else delete S.azure.key;
+      }
+      if (a.voice !== undefined) {
+        const v = String(a.voice).trim();
+        if (v && (!VOICE_RE.test(v) || !v.startsWith(L.tts.locale.split('-')[0] + '-'))) throw new TtsError('음성 이름을 확인해 주세요.');
+        if (v) S.azure.voices[L.id] = v; else delete S.azure.voices[L.id];
+      }
+    }
+    save();
+    return status(L);
+  }
+
+  // ── 남용 막기: 새로 만드는 요청만 셈
+  const recent = [];
+  let running = 0;
+  const waiters = [];
+  function admit() {
+    const now = Date.now();
+    while (recent.length && now - recent[0] > 60000) recent.shift();
+    if (recent.length >= PER_MIN) { log('소리 요청이 너무 잦아 막음'); throw new TtsError('소리 요청이 너무 잦아요. 1분 뒤 다시 해 주세요.', 429); }
+    recent.push(now);
+  }
+  async function slot(fn) {
+    if (running >= PARALLEL) await new Promise((r) => waiters.push(r));
+    running++;
+    try { return await fn(); } finally { running--; waiters.shift()?.(); }
+  }
+
+  // ── 공급자
+  const azureBase = () => {
+    if (!S.azure.key || !S.azure.region) throw new TtsError('Azure 키와 지역을 먼저 넣어 주세요.', 400);
+    return AZURE.replace('{region}', S.azure.region).replace(/\/$/, '');
+  };
+  async function azureFetch(pathname, init = {}) {
+    let r;
+    try {
+      r = await fetch(azureBase() + pathname, {
+        ...init, signal: AbortSignal.timeout(20000),
+        headers: { 'Ocp-Apim-Subscription-Key': S.azure.key, 'User-Agent': 'DailyLanguages', ...init.headers },
+      });
+    } catch (e) {
+      if (e instanceof TtsError) throw e;
+      throw new TtsError('Azure에 연결하지 못했어요. 인터넷 연결과 지역 이름을 확인해 주세요.', 503);
+    }
+    if (r.ok) return r;
+    await r.body?.cancel().catch(() => {});
+    if (r.status === 401 || r.status === 403) throw new TtsError('Azure 키나 지역이 맞지 않아요.', 401);
+    if (r.status === 429) throw new TtsError('Azure 사용 한도에 걸렸어요. 잠시 뒤 다시 해 주세요.', 429);
+    if (r.status === 400) throw new TtsError('Azure가 이 글을 읽지 못했어요. 음성 이름을 확인해 주세요.', 400);
+    throw new TtsError(`Azure 소리를 받지 못했어요 (${r.status}).`, 502);
+  }
+  async function azureSpeak(text, L) {
+    const voice = voiceOf(L);
+    const ssml = `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${xml(L.tts.locale)}">`
+      + `<voice name="${xml(voice)}"><prosody rate="${rate() >= 0 ? '+' : ''}${rate()}%">${xml(text)}</prosody></voice></speak>`;
+    const r = await azureFetch('/cognitiveservices/v1', {
+      method: 'POST', body: ssml,
+      headers: { 'Content-Type': 'application/ssml+xml', 'X-Microsoft-OutputFormat': 'audio-24khz-48kbitrate-mono-mp3' },
+    });
+    return Buffer.from(await r.arrayBuffer());
+  }
+  /** 이 언어로 읽는 Azure 음성 목록 (키 확인도 겸함) */
+  async function voices(L) {
+    const r = await azureFetch('/cognitiveservices/voices/list');
+    const list = await r.json().catch(() => []);
+    return (Array.isArray(list) ? list : [])
+      .filter((v) => v.Locale === L.tts.locale && VOICE_RE.test(v.ShortName || ''))
+      .map((v) => ({ id: v.ShortName, name: v.LocalName || v.DisplayName || v.ShortName, gender: v.Gender || '' }));
+  }
+  async function googleSpeak(text, L) {
+    const parts = chunks(text);
+    const bufs = [];
+    for (const [i, q] of parts.entries()) {
+      const qs = new URLSearchParams({ ie: 'UTF-8', client: 'tw-ob', tl: L.tts.google, q, total: parts.length, idx: i, textlen: q.length });
+      if (rate() < 0) qs.set('ttsspeed', String(Math.max(0.3, 1 + rate() / 100)));
+      let r;
+      try {
+        r = await fetch(`${GOOGLE}/translate_tts?${qs}`, { headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://translate.google.com/' }, signal: AbortSignal.timeout(15000) });
+      } catch { throw new TtsError('Google 소리에 연결하지 못했어요. 인터넷 연결을 확인해 주세요.', 503); }
+      const type = r.headers.get('content-type') || '';
+      if (!r.ok || !type.startsWith('audio/')) {
+        await r.body?.cancel().catch(() => {});
+        throw new TtsError(r.status === 429 ? 'Google이 잠시 소리를 막았어요. 잠시 뒤 다시 해 주세요.' : 'Google 소리를 받지 못했어요. 다른 공급자를 써 보세요.', r.status === 429 ? 429 : 502);
+      }
+      bufs.push(Buffer.from(await r.arrayBuffer()));
+    }
+    return Buffer.concat(bufs); // MP3는 이어 붙여도 그대로 재생됨
+  }
+
+  // ── 보관
+  const keyOf = (p, voice, text, L) => createHash('sha1').update([p, voice, rate(), L.tts.locale, text].join('\0')).digest('hex');
+  let writes = 0;
+  function prune() {
+    try {
+      const files = fs.readdirSync(CACHE).filter((f) => f.endsWith('.mp3')).map((f) => {
+        const st = fs.statSync(path.join(CACHE, f));
+        return { f, size: st.size, at: st.mtimeMs };
+      }).sort((a, b) => a.at - b.at);
+      let total = files.reduce((s, x) => s + x.size, 0);
+      for (const x of files) {
+        if (total <= CACHE_MAX * 0.8) break;
+        fs.rmSync(path.join(CACHE, x.f), { force: true });
+        total -= x.size;
+      }
+    } catch (e) { log('소리 보관함 정리 실패', e.message); }
+  }
+  const inflight = new Map();
+
+  /** 글자 → MP3. { buf, cached }. browser 공급자는 화면이 직접 읽으므로 여기 오지 않음 */
+  async function speak(rawText, L, { provider: want } = {}) {
+    const text = cleanText(rawText);
+    if (!text) throw new TtsError('읽을 글자가 없어요.');
+    if (text.length > TEXT_MAX) throw new TtsError(`한 번에 ${TEXT_MAX}자까지 읽어요.`);
+    const p = want && PROVIDERS.includes(want) ? want : provider();
+    if (p === 'browser') throw new TtsError('브라우저 음성은 화면에서 바로 읽어요.');
+    const k = keyOf(p, p === 'azure' ? voiceOf(L) : L.tts.google, text, L);
+    const file = path.join(CACHE, `${k}.mp3`);
+    try {
+      const buf = fs.readFileSync(file);
+      const now = new Date();
+      fs.utimesSync(file, now, now);
+      return { buf, cached: true };
+    } catch {}
+    if (inflight.has(k)) return { buf: await inflight.get(k), cached: false };
+    admit();
+    const job = slot(() => (p === 'azure' ? azureSpeak(text, L) : googleSpeak(text, L))).then((buf) => {
+      if (buf.length < 100) throw new TtsError('받은 소리가 비어 있어요.', 502);
+      fs.mkdirSync(CACHE, { recursive: true });
+      const tmp = `${file}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, buf);
+      fs.renameSync(tmp, file);
+      if (++writes % 25 === 0) prune();
+      return buf;
+    }).finally(() => inflight.delete(k));
+    inflight.set(k, job);
+    return { buf: await job, cached: false };
+  }
+
+  /** 보관된 소리 모두 지우기 (음성을 바꾼 뒤 예전 소리를 정리할 때) */
+  function clearCache() {
+    fs.rmSync(CACHE, { recursive: true, force: true });
+    return { ok: true };
+  }
+  function cacheInfo() {
+    try {
+      const files = fs.readdirSync(CACHE).filter((f) => f.endsWith('.mp3'));
+      return { files: files.length, bytes: files.reduce((s, f) => s + fs.statSync(path.join(CACHE, f)).size, 0) };
+    } catch { return { files: 0, bytes: 0 }; }
+  }
+
+  return { status, setSettings, voices, speak, clearCache, cacheInfo };
+}

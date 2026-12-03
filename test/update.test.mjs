@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { todayStr } from '../public/shared.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-// 다른 테스트와 겹치지 않는 포트 (server 5300대·sync 5900대·safety 6000~6899·lang 6900대·ai 7100~7999)
+// 다른 테스트와 겹치지 않는 포트 (server 5300대·sync 5900대·safety 6000~6899·lang 6900대·ai 7100~7999·tts 9100~9799)
 const PORT = 8100 + Math.floor(Math.random() * 400);
 const B = `http://127.0.0.1:${PORT}`;
 const DATE = todayStr();
@@ -31,7 +31,8 @@ const json = (method, url, body) => fetch(B + url, { method, headers: { 'content
 before(async () => {
   app = fs.mkdtempSync(path.join(os.tmpdir(), 'dl-app-'));
   data = fs.mkdtempSync(path.join(os.tmpdir(), 'dl-data-'));
-  for (const f of ['server.mjs', 'chatgpt.mjs', 'package.json']) fs.copyFileSync(path.join(ROOT, f), path.join(app, f));
+  // 서버 파일(맨 위 .mjs 전부)과 package.json
+  for (const f of [...fs.readdirSync(ROOT).filter((x) => x.endsWith('.mjs')), 'package.json']) fs.copyFileSync(path.join(ROOT, f), path.join(app, f));
   // 화면 파일은 맨 위 것만 (글꼴·국기 그림은 이 테스트에 필요 없음)
   fs.mkdirSync(path.join(app, 'public'));
   for (const f of fs.readdirSync(path.join(ROOT, 'public'), { withFileTypes: true }))

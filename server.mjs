@@ -11,6 +11,7 @@ import { wordsOf, parsePaste, todayStr, lastOpenStr, remapNoteChips, tagList, no
 import { parseCode } from './public/dhcode.js';
 import { LANGS, LANG_IDS, langOf, foldKey, APP_NAME } from './public/lang.js';
 import { createChatGPT, AiError, CALLBACK_PATH, browserCandidates } from './chatgpt.mjs';
+import { createTTS, TtsError } from './tts.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUB = path.join(ROOT, 'public');
@@ -1639,6 +1640,23 @@ aiRoute('POST', '/api/ai/chat', (_, body) => {
     },
   };
 });
+// ───────────────────────── 소리 (tts.mjs)
+// 기록 파일과 상관없음 (free). 언어는 지금 언어 또는 보낸 lang. 키는 화면으로 안 보냄
+const TTS = createTTS({ dir: DATA, log });
+const ttsLang = (v) => LANGS[v] || L;
+const ttsRoute = (method, pattern, handler) => route(method, pattern, async (...a) => {
+  try { return await handler(...a); } catch (e) { if (e instanceof TtsError) throw httpErr(e.status, e.message); throw e; }
+}, { free: true, anyLang: true });
+ttsRoute('GET', '/api/tts', (_, __, url) => ({ ...TTS.status(ttsLang(url.searchParams.get('lang'))), cache: TTS.cacheInfo() }));
+ttsRoute('PUT', '/api/tts', (_, body) => TTS.setSettings(body, ttsLang(body.lang)));
+ttsRoute('GET', '/api/tts/voices', async (_, __, url) => ({ voices: await TTS.voices(ttsLang(url.searchParams.get('lang'))) }));
+ttsRoute('DELETE', '/api/tts/cache', () => TTS.clearCache());
+// 읽기: { text, lang?, provider? } → MP3 (화면이 받아서 재생하고 이 창에서 다시 씀)
+ttsRoute('POST', '/api/tts/speak', async (_, body) => {
+  const { buf, cached } = await TTS.speak(body.text, ttsLang(body.lang), { provider: body.provider });
+  return { $binary: { buf, type: 'audio/mpeg', headers: { 'x-tts-cached': cached ? '1' : '0' } } };
+});
+
 const callbackPage = ({ ok, message }, nonce) => `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${APP_NAME} · ChatGPT</title>
 <style>:root{color-scheme:light dark}body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:"Pretendard Variable",-apple-system,"Segoe UI","Malgun Gothic",sans-serif;background:Canvas;color:CanvasText}
 main{text-align:center;padding:24px}h1{font-size:20px;margin:0 0 8px}p{margin:0;color:GrayText;font-size:14px}</style></head>
@@ -1810,6 +1828,12 @@ const server = http.createServer(async (req, res) => {
       res.end();
       return;
     }
+    if (result?.$binary) { // 소리 같은 파일 내용 (화면이 받아서 씀)
+      const { buf, type, headers = {} } = result.$binary;
+      res.writeHead(200, { 'content-type': type, 'content-length': buf.length, 'cache-control': 'no-store', ...headers });
+      res.end(buf);
+      return;
+    }
     if (result?.$download) { // 파일 내려받기(백업)
       const { buf, name, type } = result.$download;
       res.writeHead(200, { 'content-type': type, 'content-length': buf.length, 'content-disposition': `attachment; filename="${name}"`, 'cache-control': 'no-store' });
@@ -1843,7 +1867,7 @@ server.on('error', (e) => {
 //   기록 파일·연동 표시를 내려놓은 뒤 새 서버를 띄우고 이 서버는 끝냄. 문법 오류면 예전 서버를 계속 씀
 // - 화면 파일만 바뀜: 버전(APP_FP)만 바꿈 → 화면이 알아채고 새로 고침
 // 서버가 import 하는 파일을 늘리면 SERVER_FILES에도 넣어야 함 (테스트가 확인)
-const SERVER_FILES = ['server.mjs', 'chatgpt.mjs', 'public/shared.js', 'public/dhcode.js', 'public/lang.js'];
+const SERVER_FILES = ['server.mjs', 'chatgpt.mjs', 'tts.mjs', 'public/shared.js', 'public/dhcode.js', 'public/lang.js'];
 const WATCH_MS = Number(process.env.DAILYHINDI_WATCH_MS) || 5000;
 const clientFiles = () => { try { return fs.readdirSync(PUB).filter((f) => /\.(js|css|html)$/.test(f)).sort().map((f) => `public/${f}`); } catch { return []; } };
 function hashFiles(files) {

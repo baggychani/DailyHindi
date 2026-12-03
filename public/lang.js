@@ -2,7 +2,7 @@
 // 프로그램 이름은 APP_NAME. 어느 언어도 기본이 아님 (처음 켜면 고름, 그다음은 시작 언어 설정)
 // 기록은 언어마다 다른 파일(db)이라 서로 섞이지 않음
 //
-// 새 언어를 넣으려면: 아래에 항목 하나 추가 (예문 ex는 표시 코드 설명·사용법·AI 요청문에 쓰임)
+// 새 언어를 넣으려면: 아래에 항목 하나 추가 (예문 ex는 표시 코드 설명·사용법·AI 요청문에 쓰임, tts는 읽어 주기 소리)
 
 export const LANGS = {
   hi: {
@@ -19,6 +19,7 @@ export const LANGS = {
     rom: true,                           // 로마자 발음 줄
     fold: false,                         // 단어장에서 대소문자 같은 단어로 볼지 (라틴 문자)
     tagHint: '사격, 여격, 과거분사 등',
+    tts: { locale: 'hi-IN', voice: 'hi-IN-SwaraNeural', google: 'hi' }, // 소리: Azure 지역 코드·기본 음성, Google 언어 코드
     ex: {
       sent: 'मुझे सुबह की चाय बहुत पसंद है', ko: '나는 아침 차를 아주 좋아한다',
       word: 'चाय', g: 'f', gloss: '차', note: 'चाय पीना 차를 마시다',
@@ -42,6 +43,7 @@ export const LANGS = {
     rom: false,                          // 소리 나는 대로 읽어서 로마자 줄이 필요 없음
     fold: true,                          // Me / me 를 같은 단어로
     tagHint: '시제, 인칭, 재귀 등',
+    tts: { locale: 'es-ES', voice: 'es-ES-ElviraNeural', google: 'es' },
     ex: {
       sent: 'Me gusta mucho el té de la mañana', ko: '나는 아침 차를 아주 좋아한다',
       word: 'té', g: 'm', gloss: '차', note: 'tomar té 차를 마시다',

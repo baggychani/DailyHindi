@@ -476,7 +476,7 @@ const setOpen = (v) => { try { localStorage.setItem('ai-open', v ? '1' : '0'); }
 const curKey = (date) => `ai-cur:${C.L.id}:${date}`;
 // 문장이 없는 날은 문장 만들기부터 (하루 공부의 첫 단계), 있으면 공부한 문장 이야기
 const SUGGEST_MAKE = ['일상에서 자주 쓰는 문장 5개 추천해 줘', '오늘 있었던 일을 말할 때 쓸 만한 문장 5개 만들어 줘', '초급자가 꼭 알아야 할 표현으로 문장 5개 만들어 줘'];
-const SUGGEST_STUDY = ['오늘 문장 문법을 하나씩 설명해 줘', '헷갈리기 쉬운 단어를 정리해 줘', '오늘 표현으로 비슷한 예문 3개 만들어 줘', '오늘 문장으로 작문 퀴즈 내 줘 (한국어를 보여 주고 내가 옮기면 고쳐 줘)'];
+const SUGGEST_STUDY = ['오늘 문장 문법을 하나씩 설명해 줘', '오늘 문장 표시해 줘 (단어 뜻·문법)', '헷갈리기 쉬운 단어를 정리해 줘', '오늘 표현으로 비슷한 예문 3개 만들어 줘', '오늘 문장으로 작문 퀴즈 내 줘 (한국어를 보여 주고 내가 옮기면 고쳐 줘)'];
 // 고른 문장·단어만 붙이고 질문을 비워 보내면 이 질문으로
 const DEFAULT_Q = { sent: '이 문장을 자세히 설명해 줘 (문장 구조, 핵심 단어, 문법)', word: '이 단어를 자세히 설명해 줘 (뜻, 형태, 쓰임)' };
 const VOCAB_Q = '위 답에서 설명한 단어를 단어장에 넣을 수 있게 표시 코드로 정리해 줘 (단어 뜻·성별·원형)';
@@ -518,7 +518,6 @@ export function initAI(ctx) {
     <div class="ai-log" aria-live="polite"></div>
     <div class="ai-dock"><button class="ai-down" data-ai="down" title="맨 아래로" hidden>${IC.down}</button></div>
     <div class="ai-foot">
-      <div class="ai-tools"><button class="btn" data-ai="code">${AI_ICON}표시 코드로 정리</button></div>
       <div class="ai-sel" hidden><span></span><button class="ai-a" data-ai="explain">설명</button><button class="ibtn" data-ai="unsel" title="선택 빼기">✕</button></div>
       <div class="ai-box"><textarea rows="1" placeholder="${PH_STUDY}" spellcheck="false"></textarea>
         <button class="ai-send" data-ai="send" title="보내기 (Enter) · 멈추기 (Esc)"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 13V3M3.8 7.2 8 3l4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
@@ -799,10 +798,6 @@ async function onClick(e) {
   }
   if (act === 'tomemo') { closeMenu(); return toMemo(Number(b.dataset.mk), Number(b.dataset.sid)); }
   if (act === 'vocab') return send(VOCAB_Q);
-  if (act === 'code') {
-    if (!C.getDay()?.sentences.length) return C.toast('문장을 먼저 넣어 주세요');
-    return C.openCode(null, { gpt: true });
-  }
   if (act === 'add') return addSentences(k, Number(b.dataset.b), b);
   if (act === 'fix') return fixSentence(k, Number(b.dataset.b), b);
   if (act === 'mark') {
@@ -878,7 +873,6 @@ export function syncAI() {
     if (!P.busy) drawLog();
   }
   drawHead();
-  panel.querySelector('[data-ai="code"]').hidden = !n;
   panel.querySelector('textarea').placeholder = n ? PH_STUDY : PH_MAKE;
 }
 /** 문장 ⋯ 메뉴 "ChatGPT에게 묻기": 패널을 열고 그 문장을 질문에 붙임 (비워 보내거나 '설명'을 누르면 바로 설명) */

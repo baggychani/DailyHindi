@@ -1990,7 +1990,7 @@ function closeModal() {
 // sid가 있으면 그 문장만, 없으면 그 날 전체. 바깥 클릭·Esc로는 안 닫힘 (✕만)
 let undoCode = null;
 
-// opts.gpt: 열자마자 ChatGPT로 채우기 (ChatGPT 패널의 "표시 코드로 정리") / opts.code: 이 코드로 채워서 열기 (패널 답의 코드 블록)
+// opts.gpt: 열자마자 ChatGPT로 채우기 / opts.code: 이 코드로 채워서 열기 (패널 답의 코드 블록)
 async function openCodeModal(sid, opts = {}) {
   const my = navSeq, date = state.day.date;
   try { await withSavedNotes(() => {}); } catch { return; }

@@ -17,6 +17,12 @@ let audio = null, cur = null; // 지금 재생 중 { key, onState }
 
 export const ttsState = () => cfg;
 
+/** 일괄 생성 대상은 설정에서 고른 음성 자리로 판단. */
+export function needsVoiceFile(sentence, voice) {
+  const file = sentence.audio?.[voice];
+  return !!voice && !!sentence.hi.trim() && (!file || file.changed);
+}
+
 export async function loadTTS(lang) {
   const r = await fetch(`/api/tts${lang ? `?lang=${encodeURIComponent(lang)}` : ''}`);
   if (!r.ok) throw new Error(await r.text());

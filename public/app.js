@@ -12,7 +12,7 @@ import { drawMarks, hasMark, drawBand, applyBreakSpace, drawGaps, fitGloss } fro
 import { parseCode, toCode, promptFor, planApply, exampleCode } from './dhcode.js';
 import { themeSettingsHTML, bindThemeSettings } from './themeset.js';
 import { ttsSettingsHTML, bindTTSSettings, makeLabel } from './ttsset.js';
-import { loadTTS, ttsState, speak, playFile } from './tts.js';
+import { loadTTS, ttsState, speak, playFile, needsVoiceFile } from './tts.js';
 import { renderAudioPage } from './audiopage.js';
 import { ai, initAI, loadAI, syncAI, toggleAI, aiSelect, askForCode, askAboutSentence, settingsHTML as aiSettingsHTML, bindSettings as bindAISettings, AI_ICON } from './ai.js';
 
@@ -416,7 +416,7 @@ const pickAudio = (s) => {
 };
 const audioUrl = (sid, v, a) => `/api/audio/${sid}/${v}?lang=${L.id}&v=${encodeURIComponent(a.at || '')}`;
 /** 만들 문장: 소리가 없거나 문장이 바뀐 것 */
-const needAudio = (sents) => sents.filter((s) => { const p = pickAudio(s); return s.hi.trim() && (!p || p.a.changed); });
+const needAudio = (sents, voice = makeV()) => sents.filter((s) => needsVoiceFile(s, voice));
 
 function speakerHTML(s) {
   const a = pickAudio(s)?.a;
@@ -424,7 +424,7 @@ function speakerHTML(s) {
   return `<button type="button" class="spk${a ? ' has' : ''}${a?.changed ? ' changed' : ''}" data-act="speak" data-sid="${s.id}" title="${title}" aria-label="${title}">${SPK_ICON}</button>`;
 }
 function mkAudioHTML() {
-  const need = makeV() ? needAudio(state.day.sentences).length : 0;
+  const need = needAudio(state.day.sentences).length;
   // 옆의 작은 이름표 = 지금 만들 음성 (말풍선에 엔진·성별·속도, 누르면 설정 TTS로)
   const lab = makeLabel(ttsState());
   return `<span class="mkwrap" ${need ? '' : 'hidden'}><button class="metabtn mkaudio" data-act="mkaudio">TTS 만들기 ${need}</button>`
@@ -436,7 +436,7 @@ function refreshAudioUI() {
   for (const s of state.day.sentences) { const b = $(`.sent[data-id="${s.id}"] .spk`, main); if (b) b.outerHTML = speakerHTML(s); }
   const wrap = $('.meta .mkwrap', main);
   if (wrap && !audioJob) {
-    const need = makeV() ? needAudio(state.day.sentences).length : 0;
+    const need = needAudio(state.day.sentences).length;
     wrap.hidden = !need;
     $('.mkaudio', wrap).textContent = `TTS 만들기 ${need}`;
   }
@@ -446,8 +446,8 @@ const spkState = (sid) => (st) => {
   b?.classList.toggle('playing', st === 'playing');
   b?.classList.toggle('busy', st === 'loading');
 };
-async function makeSentAudio(sid) {
-  const r = await api('POST', `/api/audio/${sid}`, { voice: makeV() });
+async function makeSentAudio(sid, voice = makeV()) {
+  const r = await api('POST', `/api/audio/${sid}`, { voice });
   const s = findSent(sid);
   if (s) s.audio = r.audio;
   return r;
@@ -471,7 +471,8 @@ async function onSpeak(sid) {
 let audioJob = null;
 async function makeDayAudio(btn) {
   if (audioJob) { audioJob.stop = true; return; }
-  const list = needAudio(state.day.sentences);
+  const voice = makeV();
+  const list = needAudio(state.day.sentences, voice);
   const job = (audioJob = { stop: false });
   let done = 0;
   try {
@@ -479,7 +480,7 @@ async function makeDayAudio(btn) {
       if (job.stop || !findSent(s.id)) break;
       btn.textContent = `멈춤 ${done}/${list.length}`;
       $(`.sent[data-id="${s.id}"] .spk`, main)?.classList.add('busy');
-      try { await makeSentAudio(s.id); } catch { break; }
+      try { await makeSentAudio(s.id, voice); } catch { break; }
       done++;
       const b = $(`.sent[data-id="${s.id}"] .spk`, main);
       if (b) b.outerHTML = speakerHTML(findSent(s.id));
@@ -2081,7 +2082,7 @@ async function openPdfModal() {
 
   const frame = $('#prevFrame', wrap);
   const refresh = () => {
-    const qs = new URLSearchParams({ ...o, date: day.date, preview: '1' });
+    const qs = new URLSearchParams({ ...o, date: day.date, lang: L.id, preview: '1' });
     frame.src = `/print.html?${qs}`;
     $('#linesOpt', wrap).style.display = o.layout === 'flow' ? '' : 'none';
     saveOpts(o);

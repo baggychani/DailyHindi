@@ -3,7 +3,7 @@
 // 지우기는 아래 막대의 ⋯ 메뉴 안에만 + 한 번 더 묻고 + 서버 휴지통으로 (알림의 되돌리기로 살림)
 import { $, $$ } from './dom.js';
 import { esc, fmtDate } from './shared.js';
-import { playFile, stopSpeak } from './tts.js';
+import { playFile, stopSpeak, needsVoiceFile } from './tts.js';
 
 const VOICES = [['m', '남성'], ['f', '여성'], ['g', 'Google 번역']]; // m·f: Azure, g: Google 번역
 const FILTERS = [['all', '전체'], ['none', 'TTS 없음'], ['changed', '문장 바뀜']];
@@ -24,10 +24,8 @@ export async function renderAudioPage(main, ctx) {
   if (ctx.stale()) return;
 
   const url = (s, v) => `/api/audio/${s.id}/${v}?lang=${L.id}&v=${encodeURIComponent(s.audio[v].at || '')}`;
-  const pick = (s) => (data.make && s.audio[data.make]) || VOICES.map(([v]) => s.audio[v]).find(Boolean);
   const changed = (s) => VOICES.some(([v]) => s.audio[v]?.changed);
-  const need = (s) => { const a = pick(s); return !a || a.changed; };
-  const shown = () => data.sentences.filter((s) => s.hi.trim() && (ui.filter === 'all' || (ui.filter === 'none' ? !pick(s) : changed(s))));
+  const shown = () => data.sentences.filter((s) => s.hi.trim() && (ui.filter === 'all' || (ui.filter === 'none' ? VOICES.every(([v]) => !s.audio[v]) : changed(s))));
 
   function cell(s) {
     const html = VOICES.filter(([v]) => s.audio[v]).map(([v, t]) => {
@@ -102,7 +100,7 @@ export async function renderAudioPage(main, ctx) {
     if (ui.job) { ui.job.stop = true; return; }
     const v = data.make;
     if (!v) return;
-    const list = [...ui.sel].map(findS).filter((s) => s && s.hi.trim() && need(s));
+    const list = [...ui.sel].map(findS).filter((s) => s && needsVoiceFile(s, v));
     if (!list.length) { toast('고른 문장은 이미 TTS가 있어요'); return; }
     const chars = list.reduce((n, s) => n + s.hi.trim().length, 0);
     const who = v === 'g' ? 'Google 번역' : `Azure ${v === 'm' ? '남성' : '여성'} 음성(${shortName(data.voices?.[v])})`;

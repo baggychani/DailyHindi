@@ -224,6 +224,7 @@ function openDb() {
       COMMIT;
     `);
   }
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_audio_file ON audio(file)`);
   // 예전 DB: kind 목록에 clause가 없으면 표를 새로 만들어 옮김 (CHECK는 고칠 수 없어서)
   if (!String(db.prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'marks'`).get()?.sql).includes("'clause'")) {
     db.exec(`
@@ -284,6 +285,8 @@ function openDb() {
     );
     CREATE INDEX IF NOT EXISTS idx_chats_date ON ai_chats(date, id);
   `);
+  addCol('ai_chats', 'revision', `TEXT NOT NULL DEFAULT ''`);
+  db.exec(`UPDATE ai_chats SET revision = lower(hex(randomblob(16))) WHERE revision = ''`);
 
   Q = {
     pronAll: db.prepare(`SELECT surface, rom FROM pron`),
@@ -304,6 +307,7 @@ function openDb() {
     del: db.prepare(`DELETE FROM sentences WHERE id = ?`),
     audioFor: db.prepare(`SELECT * FROM audio WHERE sentence_id IN (SELECT value FROM json_each(?))`),
     audioOne: db.prepare(`SELECT * FROM audio WHERE sentence_id = ? AND voice = ?`),
+    audioNamed: db.prepare(`SELECT 1 FROM audio WHERE file = ? LIMIT 1`),
     audioPut: db.prepare(`INSERT INTO audio (sentence_id, voice, file, speaker, rate, text, bytes) VALUES (?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (sentence_id, voice) DO UPDATE SET file = excluded.file, speaker = excluded.speaker, rate = excluded.rate, text = excluded.text, bytes = excluded.bytes, created_at = datetime('now','localtime')`),
     audioName: db.prepare(`UPDATE audio SET file = ? WHERE sentence_id = ? AND voice = ?`),
@@ -419,11 +423,13 @@ const extrasOf = (sid) => ({
 /** 구간 a..b의 글자 (공백으로 이음) */
 const spanText = (hi, a, b) => wordsOf(hi).filter((t) => t.idx >= a && t.idx <= b).map((t) => t.text).join(' ');
 
-function getDay(date) {
+function getDay(date, { forPrint = false } = {}) {
   const pron = pronMap();
   const rows = Q.sents.all(date);
+  const sentences = rows.map((s) => ({ ...s, ...extrasOf(s.id) }));
+  if (forPrint) return { date, pron, sentences };
   const au = audioOf(rows, pron);
-  const sentences = rows.map((s) => ({ ...s, ...extrasOf(s.id), audio: au[s.id] || {} }));
+  for (const s of sentences) s.audio = au[s.id] || {};
   return {
     date,
     pron,
@@ -594,25 +600,28 @@ const findBrowser = () => browserCandidates().find((b) => fs.existsSync(b.exe))?
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const pdfJobs = new Map();
+const pdfInputs = new Map();
 
-function queuePdf(date, opts) {
-  const previous = pdfJobs.get(date);
-  const job = (previous || Promise.resolve()).catch(() => {}).then(() => makePdf(date, opts, !!previous));
-  pdfJobs.set(date, job);
-  return job.finally(() => { if (pdfJobs.get(date) === job) pdfJobs.delete(date); });
+function queuePdf(lang, day, opts) {
+  const key = `${lang.id}:${day.date}`;
+  const previous = pdfJobs.get(key);
+  const job = (previous || Promise.resolve()).catch(() => {}).then(() => makePdf(lang, day, opts, !!previous));
+  pdfJobs.set(key, job);
+  return job.finally(() => { if (pdfJobs.get(key) === job) pdfJobs.delete(key); });
 }
 
 /** 인쇄 페이지가 준비되고 PDF가 완성된 뒤에만 출력 파일을 교체함. */
-async function makePdf(date, opts, keepSeparate) {
+async function makePdf(lang, day, opts, keepSeparate) {
   const browser = findBrowser();
   if (!browser) throw httpErr(500, 'Edge 또는 Chrome을 찾을 수 없어요.');
+  const { date } = day;
   const profile = fs.mkdtempSync(path.join(DATA, '.pdf-'));
   const portFile = path.join(profile, 'DevToolsActivePort');
   const id = randomUUID();
   const tmp = path.join(PDF_DIR, '.' + date + '-' + id + '.tmp');
-  const fallback = path.join(PDF_DIR, `${L.app}-${date}_${id.slice(0, 8)}.pdf`);
-  let out = keepSeparate ? fallback : path.join(PDF_DIR, `${L.app}-${date}.pdf`);
-  const qs = new URLSearchParams({ ...opts, date, preview: '0' });
+  const fallback = path.join(PDF_DIR, `${lang.app}-${date}_${id.slice(0, 8)}.pdf`);
+  let out = keepSeparate ? fallback : path.join(PDF_DIR, `${lang.app}-${date}.pdf`);
+  const qs = new URLSearchParams({ ...opts, date, lang: lang.id, job: id, preview: '0' });
   const url = 'http://127.0.0.1:' + PORT + '/print.html?' + qs;
 
   const closed = new AbortController();
@@ -627,6 +636,7 @@ async function makePdf(date, opts, keepSeparate) {
   });
 
   let proc, ws;
+  pdfInputs.set(id, day);
   try {
     proc = spawn(browser, [
       '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
@@ -696,6 +706,7 @@ async function makePdf(date, opts, keepSeparate) {
     const message = error.name === 'TimeoutError' ? '인쇄 준비 또는 생성 시간 초과' : error.message;
     throw httpErr(500, 'PDF 생성 실패: ' + message);
   } finally {
+    pdfInputs.delete(id);
     try { ws?.close(); } catch {}
     proc?.kill();
     try { fs.rmSync(tmp, { force: true }); } catch (error) { log('PDF 임시 파일 정리 실패', error.message); }
@@ -1135,7 +1146,7 @@ function cleanChat(body) {
   if (Buffer.byteLength(json) > CHAT_MAX.bytes) throw httpErr(413, '대화가 너무 길어요. 새 대화로 이어 주세요.');
   return { json, title: cut(String(body.title ?? '').replace(/\s+/g, ' ').trim(), CHAT_MAX.title) };
 }
-const chatOut = (r) => r && { id: r.id, date: r.date, title: r.title, msgs: JSON.parse(r.msgs), created_at: r.created_at, updated_at: r.updated_at };
+const chatOut = (r) => r && { id: r.id, date: r.date, title: r.title, msgs: JSON.parse(r.msgs), revision: r.revision, created_at: r.created_at, updated_at: r.updated_at };
 route('GET', '/api/day/:date/chats', ({ date }) => {
   if (!isDate(date)) throw httpErr(400, 'bad date');
   return { chats: db.prepare(`SELECT * FROM ai_chats WHERE date = ? ORDER BY id DESC`).all(date).map(chatOut) };
@@ -1143,13 +1154,16 @@ route('GET', '/api/day/:date/chats', ({ date }) => {
 route('POST', '/api/day/:date/chats', ({ date }, body) => {
   if (!isDate(date)) throw httpErr(400, 'bad date');
   const { json, title } = cleanChat(body);
-  return chatOut(db.prepare(`INSERT INTO ai_chats (date, title, msgs) VALUES (?, ?, ?) RETURNING *`).get(date, title, json));
+  return chatOut(db.prepare(`INSERT INTO ai_chats (date, title, msgs, revision) VALUES (?, ?, ?, ?) RETURNING *`).get(date, title, json, randomUUID()));
 });
 route('PUT', '/api/chats/:id', ({ id }, body) => {
   const { json, title } = cleanChat(body);
-  const r = db.prepare(`UPDATE ai_chats SET msgs = ?, title = ?, updated_at = datetime('now','localtime') WHERE id = ? RETURNING *`).get(json, title, id);
-  if (!r) throw httpErr(404, '대화를 찾을 수 없어요.');
-  return chatOut(r);
+  const revision = typeof body.revision === 'string' ? body.revision : null;
+  const r = db.prepare(`UPDATE ai_chats SET msgs = ?, title = ?, revision = ?, updated_at = datetime('now','localtime')
+    WHERE id = ? AND revision = ? RETURNING *`).get(json, title, randomUUID(), id, revision);
+  if (r) return chatOut(r);
+  if (!db.prepare(`SELECT 1 FROM ai_chats WHERE id = ?`).get(id)) throw httpErr(404, '대화를 찾을 수 없어요.');
+  throw httpErr(409, '다른 창에서 이 대화가 바뀌었어요.');
 });
 route('DELETE', '/api/chats/:id', ({ id }) => {
   db.prepare(`DELETE FROM ai_chats WHERE id = ?`).run(id);
@@ -1299,9 +1313,15 @@ route('GET', '/api/search', (_, __, url) => {
   return { items: rows.map(annotations).filter((s) => s.matches.length || hit(s.hi) || hit(s.ko) || hit(noteToPlain(s.note))) };
 });
 
+// 생성 요청 시점의 문장을 인쇄 창에 전달. 도중에 앱 언어·기록을 바꿔도 같은 내용으로 출력.
+route('GET', '/api/pdf/input/:id', ({ id }) => {
+  const day = pdfInputs.get(id);
+  if (!day) throw httpErr(404, '인쇄할 문장을 찾을 수 없어요.');
+  return day;
+}, { free: true, anyLang: true });
 route('POST', '/api/pdf/:date', async ({ date }, body) => {
   if (!isDate(date)) throw httpErr(400, 'bad date');
-  const out = await queuePdf(date, body.opts || {});
+  const out = await queuePdf(L, getDay(date, { forPrint: true }), body.opts || {});
   if (body.open !== false) openPath(out);
   return { file: path.relative(ROOT, out) };
 });
@@ -1386,6 +1406,44 @@ const LOCK_BEAT = 30 * 1000, LOCK_STALE = 150 * 1000, SYNC_IDLE = 10 * 60 * 1000
 const ME = { id: CFG.machineId, name: os.hostname() };
 const SYNC = { on: !!CFG.dataDir, dir: CFG.dataDir || null, held: false, myHash: null, fresh: false, lastActive: 0, epoch: 0, other: null, state: 'idle' };
 const fileHash = (f) => { try { return createHash('sha1').update(fs.readFileSync(f)).digest('hex'); } catch { return null; } };
+/** DB 사본과 그 사본이 가리키는 TTS 파일을 함께 옮김. 먼저 복사를 끝낸 뒤 DB를 교체. */
+function copySyncedDb(file, sourceDir, lang, copyDb) {
+  const targetDir = path.dirname(file);
+  const tmp = path.join(targetDir, `.${lang.db}.${randomUUID()}.tmp`);
+  try {
+    copyDb(tmp);
+    if (sourceDir !== targetDir) copySyncedAudio(tmp, sourceDir, targetDir, lang);
+    fs.renameSync(tmp, file);
+  } finally { fs.rmSync(tmp, { force: true }); }
+}
+
+function copySyncedAudio(file, sourceDir, targetDir, lang) {
+  const copy = new DatabaseSync(file);
+  try {
+    if (!copy.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'audio'`).get()) return;
+    const from = audioDir(lang, sourceDir), to = audioDir(lang, targetDir);
+    const rename = copy.prepare(`UPDATE audio SET file = ? WHERE file = ?`);
+    for (const { file: name } of copy.prepare(`SELECT DISTINCT file FROM audio`).all()) {
+      if (!/^[a-z0-9_-]+\.mp3$/.test(name)) continue;
+      const source = path.join(from, name);
+      if (!fs.statSync(source, { throwIfNoEntry: false })) continue; // 아직 내려오지 않은 파일은 다음 연동 때 다시 확인
+      fs.mkdirSync(to, { recursive: true });
+      try { fs.copyFileSync(source, path.join(to, name), fs.constants.COPYFILE_EXCL); }
+      catch (e) {
+        if (e.code === 'ENOENT') continue;
+        if (e.code !== 'EEXIST') throw e;
+        const buf = fs.readFileSync(source);
+        if (buf.equals(fs.readFileSync(path.join(to, name)))) continue;
+        // 같은 이름의 다른 파일도 보존. 다음 사본에서도 같은 이름을 재사용.
+        const alt = spareAudioName(name, createHash('sha256').update(buf).digest('hex').slice(0, 16));
+        const dest = path.join(to, alt);
+        if (!fs.existsSync(dest)) fs.writeFileSync(dest, buf, { flag: 'wx' });
+        else if (!buf.equals(fs.readFileSync(dest))) throw new Error('같은 이름의 TTS 파일이 있어요.');
+        rename.run(alt, name);
+      }
+    }
+  } finally { copy.close(); }
+}
 const lockPath = () => path.join(SYNC.dir, `${L.app}.lock`); // 언어마다 따로 (한쪽은 힌디어, 다른 쪽은 스페인어를 동시에 써도 됨)
 const readLock = () => { try { return JSON.parse(fs.readFileSync(lockPath(), 'utf8')); } catch { return null; } };
 const writeLock = (o) => fs.writeFileSync(lockPath(), JSON.stringify({ id: ME.id, name: ME.name, at: Date.now(), ...o }));
@@ -1415,7 +1473,10 @@ function acquire(force = false) {
   if (!force && other?.held && Date.now() - other.at < LOCK_STALE) { SYNC.state = 'busy'; return syncInfo(); }
   // 이 언어 파일이 동기화 폴더에 아직 없고 이 컴퓨터에 있으면 옮겨 둠 (연동한 뒤 처음 이 언어를 열 때)
   const local = path.join(DATA, L.db);
-  if (!fs.existsSync(DB_PATH) && fs.existsSync(local)) { fs.copyFileSync(local, DB_PATH); log(`sync: ${L.db}를 동기화 폴더로 옮김`); }
+  if (!fs.existsSync(DB_PATH) && fs.existsSync(local)) {
+    copySyncedDb(DB_PATH, DATA, L, (tmp) => fs.copyFileSync(local, tmp));
+    log(`sync: ${L.db}를 동기화 폴더로 옮김`);
+  }
   const cur = fileHash(DB_PATH);
   if (!force && other && !other.held && other.hash && cur !== other.hash) { SYNC.state = 'waiting'; return syncInfo(); }
   if (!db && !openSafe()) return { ...syncInfo(), state: 'broken' };
@@ -1444,15 +1505,14 @@ function release() {
 let mirroredAt = 0;
 function mirrorLocal() {
   if (!SYNC.on || !db) return;
-  const tmp = path.join(DATA, `.mirror-${process.pid}.db`), to = path.join(DATA, L.db);
   try {
     fs.mkdirSync(DATA, { recursive: true });
-    snapshot(tmp);
-    if (!fileOk(tmp, true)) throw new Error('검사 실패');
-    fs.renameSync(tmp, to);
+    copySyncedDb(path.join(DATA, L.db), path.dirname(DB_PATH), L, (tmp) => {
+      snapshot(tmp);
+      if (!fileOk(tmp, true)) throw new Error('검사 실패');
+    });
     mirroredAt = Date.now();
   } catch (e) { log('sync: 이 컴퓨터 사본 실패', e.message); }
-  finally { fs.rmSync(tmp, { force: true }); }
 }
 
 /** /api 요청 전: 기록 파일을 쓸 수 있는지. 못 쓰면 423과 함께 보낼 상태 */
@@ -1544,14 +1604,14 @@ route('POST', '/api/sync/connect', (_, body) => {
   fs.mkdirSync(target, { recursive: true });
   if (!useThere) {
     if (fs.existsSync(file)) fs.copyFileSync(file, path.join(BACKUP_DIR, `sync-folder-before_${L.app}_${stamp()}.db`));
-    snapshot(file);
+    copySyncedDb(file, path.dirname(DB_PATH), L, snapshot);
   }
   // 다른 언어: 폴더에 없으면 이 컴퓨터 것을 옮기고, 둘 다 있으면 폴더 것을 쓰되 이 컴퓨터 것은 보관
   for (const x of Object.values(LANGS)) {
     if (x.id === L.id) continue;
     const lf = path.join(DATA, x.db), tf = path.join(target, x.db);
     if (!fs.existsSync(lf)) continue;
-    if (!fs.existsSync(tf)) fs.copyFileSync(lf, tf);
+    if (!fs.existsSync(tf)) copySyncedDb(tf, DATA, x, (tmp) => fs.copyFileSync(lf, tmp));
     else fs.copyFileSync(lf, path.join(BACKUP_DIR, `before-sync_${x.app}_${stamp()}.db`));
   }
   release();
@@ -1573,7 +1633,7 @@ route('POST', '/api/sync/disconnect', () => {
   if (fs.existsSync(SYNC.dir) && fs.existsSync(DB_PATH)) {
     if (!db) acquire(true);
     if (fs.existsSync(local)) { fs.mkdirSync(BACKUP_DIR, { recursive: true }); fs.copyFileSync(local, path.join(BACKUP_DIR, `before-unsync_${L.app}_${stamp()}.db`)); }
-    snapshot(local);
+    copySyncedDb(local, path.dirname(DB_PATH), L, snapshot);
   }
   // 다른 언어도 동기화 폴더의 마지막 기록을 이 컴퓨터로 (원래 것은 보관)
   if (fs.existsSync(SYNC.dir)) for (const x of Object.values(LANGS)) {
@@ -1581,7 +1641,7 @@ route('POST', '/api/sync/disconnect', () => {
     const sf = path.join(SYNC.dir, x.db), lf = path.join(DATA, x.db);
     if (!fs.existsSync(sf) || !fileOk(sf)) continue;
     if (fs.existsSync(lf)) { fs.mkdirSync(BACKUP_DIR, { recursive: true }); fs.copyFileSync(lf, path.join(BACKUP_DIR, `before-unsync_${x.app}_${stamp()}.db`)); }
-    fs.copyFileSync(sf, lf);
+    copySyncedDb(lf, SYNC.dir, x, (tmp) => fs.copyFileSync(sf, tmp));
   }
   release();
   try { db?.close(); } catch {}
@@ -1703,25 +1763,49 @@ ttsRoute('POST', '/api/tts/speak', async (_, body) => {
 // 파일: 기록 파일 옆 audio/<앱 이름>/261203-1_hi_f_mujhe-subah-ki-chaay.mp3 (기기 연동이면 연동 폴더 안 → 다른 컴퓨터도 그대로 씀)
 // 캐시(tts-cache)와 달리 지우기 전까지 남음. 백업(.db)에는 안 들어감 (기록에는 이름만, 없어졌으면 다시 만들면 됨)
 const VOICES = ['m', 'f', 'g']; // m·f: Azure 남성·여성, g: Google 번역
-const audioDir = () => path.join(path.dirname(DB_PATH), 'audio', L.app);
+const audioDir = (lang = L, dir = path.dirname(DB_PATH)) => path.join(dir, 'audio', lang.app);
+const spareAudioName = (name, suffix = randomUUID()) => `${name.slice(0, -4)}-${suffix}.mp3`;
 const speakerName = (v) => String(v).replace(/^[a-z]{2,3}-[A-Z]{2}-/, '').replace(/Neural$/, '').replace(/(?<=[a-z])(?=Multilingual)/, ' ');
 
-/** 문장들의 소리 { [문장 id]: { f: { file, bytes, speaker, changed }, m: … } }
- *  문장 순서·날짜가 바뀌었으면 파일 이름도 맞춰 바꿈, 파일이 없어졌으면(백업 불러오기·다른 컴퓨터) 기록도 지움 */
+function cleanAudioFile(dir, file) {
+  try {
+    if (!Q.audioNamed.get(file)) fs.rmSync(path.join(dir, file), { force: true });
+  } catch (e) { log('남은 소리 파일 정리 실패', file, e.message); }
+}
+
+function moveAudioFile(dir, row, name) {
+  if (row.file === name || Q.audioNamed.get(name)) return;
+  const source = row.file;
+  try {
+    fs.copyFileSync(path.join(dir, source), path.join(dir, name), fs.constants.COPYFILE_EXCL);
+    try { Q.audioName.run(name, row.sentence_id, row.voice); }
+    catch (e) { cleanAudioFile(dir, name); throw e; }
+    row.file = name;
+    cleanAudioFile(dir, source);
+  } catch (e) {
+    if (e.code !== 'EEXIST') log('소리 파일 이름 바꾸기 실패', source, e.message);
+  }
+}
+
+/** 파일이 아직 동기화되지 않았으면 목록에서만 가림. 순서가 바뀌면 파일 이름도 맞춤. */
 function audioOf(sents, pron = pronMap()) {
   if (!sents.length) return {};
   const byId = new Map(sents.map((s) => [s.id, s]));
-  const out = {};
-  for (const a of Q.audioFor.all(JSON.stringify([...byId.keys()]))) {
+  const dir = audioDir();
+  const rows = Q.audioFor.all(JSON.stringify([...byId.keys()])).filter((a) => fs.existsSync(path.join(dir, a.file)));
+  const moves = rows.map((a) => {
     const s = byId.get(a.sentence_id);
-    const dir = audioDir();
-    let file = a.file;
-    if (!fs.existsSync(path.join(dir, file))) { Q.audioDel.run(a.sentence_id, a.voice); continue; }
-    const want = fileNameOf({ date: s.date, pos: s.pos, voice: a.voice, text: a.text }, L, pron);
-    if (want !== file) {
-      try { fs.renameSync(path.join(dir, file), path.join(dir, want)); Q.audioName.run(want, a.sentence_id, a.voice); file = want; } catch (e) { log('소리 파일 이름 바꾸기 실패', file, e.message); }
-    }
-    (out[a.sentence_id] ||= {})[a.voice] = { file, bytes: a.bytes, speaker: speakerName(a.speaker), changed: cleanText(s.hi) !== a.text, at: a.created_at };
+    return { a, want: fileNameOf({ date: s.date, pos: s.pos, voice: a.voice, text: a.text }, L, pron) };
+  }).filter(({ a, want }) => a.file !== want);
+  const moving = new Set(moves.map(({ a }) => a.file));
+  // 두 이름을 맞바꾸는 경우 먼저 빈 이름에 보관한 뒤 최종 이름으로 옮김.
+  for (const { a, want } of moves) if (moving.has(want)) moveAudioFile(dir, a, spareAudioName(a.file));
+  for (const { a, want } of moves) moveAudioFile(dir, a, want);
+
+  const out = {};
+  for (const a of rows) {
+    const s = byId.get(a.sentence_id);
+    (out[a.sentence_id] ||= {})[a.voice] = { file: a.file, bytes: a.bytes, speaker: speakerName(a.speaker), changed: cleanText(s.hi) !== a.text, at: a.created_at };
   }
   return out;
 }
@@ -1773,22 +1857,26 @@ function restoreAudio(id) {
   let rows;
   try { rows = JSON.parse(fs.readFileSync(path.join(dir, 'rows.json'), 'utf8')); } catch { throw httpErr(404, '되돌릴 파일이 없어요.'); }
   let n = 0;
-  tx(() => {
-    for (const a of rows) {
-      const src = path.join(dir, a.file);
-      // 문장이 지워졌거나 그사이 새로 만들었으면 건너뜀
-      if (!Q.get.get(a.sentence_id) || Q.audioOne.get(a.sentence_id, a.voice) || !fs.existsSync(src)) continue;
-      fs.mkdirSync(audioDir(), { recursive: true });
-      fs.renameSync(src, path.join(audioDir(), a.file));
-      Q.audioPut.run(a.sentence_id, a.voice, a.file, a.speaker, a.rate, a.text, a.bytes);
-      n++;
-    }
-  });
+  const target = audioDir(), pron = pronMap();
+  for (const a of rows) {
+    const src = path.join(dir, a.file), s = Q.get.get(a.sentence_id);
+    // 문장이 지워졌거나 그사이 새로 만들었으면 건너뜀
+    if (!s || Q.audioOne.get(a.sentence_id, a.voice) || !fs.existsSync(src)) continue;
+    fs.mkdirSync(target, { recursive: true });
+    const want = fileNameOf({ date: s.date, pos: s.pos, voice: a.voice, text: a.text }, L, pron);
+    const name = availableAudioName(target, want);
+    fs.copyFileSync(src, path.join(target, name), fs.constants.COPYFILE_EXCL);
+    try { Q.audioPut.run(a.sentence_id, a.voice, name, a.speaker, a.rate, a.text, a.bytes); }
+    catch (e) { cleanAudioFile(target, name); throw e; }
+    n++;
+  }
   fs.rmSync(dir, { recursive: true, force: true });
   return { n };
 }
 
-/** 문장 소리 만들기 (Azure, 보관함은 안 씀) → 파일 + 기록 */
+const availableAudioName = (dir, want) => Q.audioNamed.get(want) || fs.existsSync(path.join(dir, want)) ? spareAudioName(want) : want;
+
+/** 문장 소리 만들기 (보관함은 안 씀) → 파일 + 기록 */
 async function makeAudio(sid, voice) {
   if (!voice) throw httpErr(400, '설정에서 TTS 엔진을 Azure나 Google 번역으로 골라 주세요.');
   if (!VOICES.includes(voice)) throw httpErr(400, '음성을 확인해 주세요.');
@@ -1798,27 +1886,27 @@ async function makeAudio(sid, voice) {
   if (!text) throw httpErr(400, '문장이 비어 있어요.');
   const google = voice === 'g';
   if (!google && !TTS.status(L).azure.connected) throw httpErr(400, '설정에서 Azure TTS를 먼저 연결해 주세요.');
-  const lang = L.id;
+  const record = db;
   let r;
   try { r = await TTS.speak(text, L, { provider: google ? 'google' : 'azure', voice, keep: false }); }
   catch (e) { if (e instanceof TtsError) throw httpErr(e.status, e.message); throw e; }
-  // 기다리는 사이 언어가 바뀌었거나 문장이 지워졌으면 저장 안 함
-  if (L.id !== lang) throw httpErr(409, '언어가 바뀌어 저장하지 않았어요.');
+  // 언어 전환·연동·복원 중에 다른 기록에 같은 문장 번호로 쓰지 않음.
+  if (db !== record) throw httpErr(409, '기록이 바뀌어 저장하지 않았어요.');
   const now = Q.get.get(sid);
   if (!now) throw httpErr(404, '문장이 지워졌어요.');
   const dir = audioDir();
   fs.mkdirSync(dir, { recursive: true });
-  const name = fileNameOf({ date: now.date, pos: now.pos, voice, text }, L, pronMap());
+  const want = fileNameOf({ date: now.date, pos: now.pos, voice, text }, L, pronMap());
+  const name = availableAudioName(dir, want);
   const buf = withId3(r.buf, {
     title: text, artist: google ? 'Google 번역' : `${speakerName(r.voice)} (Azure)`, album: `${L.app} ${now.date}`,
     track: now.pos, year: now.date.slice(0, 4), comment: now.ko, lang: L.id,
   });
-  const tmp = path.join(dir, `.${name}.${process.pid}.tmp`);
-  fs.writeFileSync(tmp, buf);
-  fs.renameSync(tmp, path.join(dir, name));
   const old = Q.audioOne.get(sid, voice);
-  if (old && old.file !== name) fs.rmSync(path.join(dir, old.file), { force: true });
-  Q.audioPut.run(sid, voice, name, google ? 'Google' : r.voice, r.rate, text, buf.length);
+  fs.writeFileSync(path.join(dir, name), buf, { flag: 'wx' });
+  try { Q.audioPut.run(sid, voice, name, google ? 'Google' : r.voice, r.rate, text, buf.length); }
+  catch (e) { cleanAudioFile(dir, name); throw e; }
+  if (old) cleanAudioFile(dir, old.file);
   return audioOf([now])[sid] || {};
 }
 

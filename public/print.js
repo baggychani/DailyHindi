@@ -3,12 +3,12 @@ import { renderRoman } from './roman.js';
 import { BOOT_LANG } from './boot.js';
 import { langOf } from './lang.js';
 
-const L = langOf(BOOT_LANG);
-document.documentElement.dataset.lang = L.id;
 import { drawLinks } from './links.js';
 import { drawMarks, applyBreakSpace, fitGloss } from './marks.js';
 
 const P = new URLSearchParams(location.search);
+const L = langOf(P.get('lang') || BOOT_LANG);
+document.documentElement.dataset.lang = L.id;
 function choice(key, values) {
   const value = P.get(key);
   return values.includes(value) ? value : values[0];
@@ -69,7 +69,9 @@ function inlineParts(html) {
 }
 
 async function build() {
-  const response = await fetch('/api/day/' + encodeURIComponent(o.date));
+  const job = P.get('job');
+  const url = job ? '/api/pdf/input/' + encodeURIComponent(job) : '/api/day/' + encodeURIComponent(o.date);
+  const response = await fetch(url, { headers: { 'x-dh-lang': L.id } });
   if (!response.ok) throw new Error('날짜의 문장을 불러오지 못했어요.');
   const day = await response.json();
   const n = day.sentences.length;

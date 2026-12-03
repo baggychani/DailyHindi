@@ -642,13 +642,27 @@ function persist(chat, date) {
   chat.saving = (chat.saving || Promise.resolve()).then(async () => {
     if (!chat.id && !msgs.length) return;
     try {
-      const r = chat.id
-        ? await C.api('PUT', `/api/chats/${chat.id}`, { title: chat.title, msgs })
-        : await C.api('POST', `/api/day/${date}/chats`, { title: chat.title, msgs });
-      const fresh = !chat.id;
-      Object.assign(chat, { id: r.id, created_at: r.created_at, updated_at: r.updated_at });
-      if (fresh && P.date === date && !P.chats.includes(chat)) P.chats.unshift(chat);
+      const payload = { title: chat.title, msgs };
+      const oldId = chat.id;
+      const create = () => C.api('POST', `/api/day/${date}/chats`, payload);
+      let r;
+      try {
+        r = oldId ? await C.api('PUT', `/api/chats/${oldId}`, { ...payload, revision: chat.revision }) : await create();
+      } catch (e) {
+        // 다른 창이 고쳤거나 지웠으면 양쪽 기록을 보호하기 위해 새 대화에 보관.
+        if (!oldId || (e.status !== 409 && e.status !== 404) || e.message === 'lang') throw e;
+        r = await create();
+        C.toast('이 창의 내용은 새 대화에 저장했어요');
+      }
+      Object.assign(chat, { id: r.id, revision: r.revision, created_at: r.created_at, updated_at: r.updated_at });
+      if (oldId !== chat.id && P.date === date) P.chats = [chat, ...P.chats.filter((c) => c !== chat)];
       if (P.cur === chat) rememberCur();
+      if (oldId && oldId !== chat.id && P.date === date) {
+        const saved = await C.api('GET', `/api/day/${date}/chats`).catch(() => null);
+        const original = saved?.chats.find((c) => c.id === oldId);
+        if (P.date === date && original && !P.chats.some((c) => c.id === oldId)) P.chats.push(original);
+        if (P.date === date && menuOpen('history')) openHistory();
+      }
     } catch {} // api()가 알림을 띄움
   });
   return chat.saving;

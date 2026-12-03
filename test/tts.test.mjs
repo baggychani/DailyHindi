@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { chunks, cleanText } from '../tts.mjs';
 import { readId3 } from '../audio.mjs';
 import { todayStr } from '../public/shared.js';
+import { needsVoiceFile } from '../public/tts.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 // 다른 테스트 파일과 겹치지 않는 포트 (server 5300대·sync 5900대·safety 6000~6899·lang 6900대·ai 7100~7999·update 8100~8499)
@@ -276,10 +277,14 @@ test('문장 소리 파일: 이름·태그·재생·받기 · 순서 바뀌면 �
   await ok('DELETE', `/api/sentences/${b.id}`);
   assert.deepEqual(fs.readdirSync(dir), []);
 
-  // 파일이 없어졌으면(다른 컴퓨터·백업 불러오기) 기록도 없는 것으로
+  // 파일이 늦게 동기화되면 도착한 뒤 다시 재생
   const c = (await ok('POST', `/api/audio/${a.id}`, { voice: 'f' })).json.audio.f;
-  fs.rmSync(path.join(dir, c.file));
+  const delayed = path.join(dir, c.file);
+  const saved = fs.readFileSync(delayed);
+  fs.rmSync(delayed);
   assert.deepEqual((await ok('GET', `/api/day/${D}`)).json.sentences[0].audio, {});
+  fs.writeFileSync(delayed, saved);
+  assert.equal((await ok('GET', `/api/audio/${a.id}/f`)).status, 200);
 
   // TTS 엔진: Azure(연결됨) → 기본 음성 자리, Google 번역 → g, 브라우저 → 파일 못 만듦
   assert.equal((await ok('GET', '/api/tts?lang=hi')).json.make, 'm');
@@ -295,6 +300,51 @@ test('문장 소리 파일: 이름·태그·재생·받기 · 순서 바뀌면 �
   assert.equal((await call('POST', `/api/audio/${a.id}`, {})).status, 400);
   await ok('PUT', '/api/tts', { lang: 'hi', provider: 'azure' });
   await ok('DELETE', '/api/audio', { items: [{ id: a.id }] });
+});
+
+test('같은 앞부분의 문장 두 개를 맞바꿔도 각 TTS 파일을 보존', async () => {
+  await ok('POST', '/api/lang', { lang: 'es' });
+  const D = todayStr();
+  const prefix = 'Camino de la universidad cada manana con';
+  const [a, b] = (await ok('POST', `/api/day/${D}/import`, { text: `첫째\t${prefix} Ana\n둘째\t${prefix} Pablo` })).json.sentences;
+  for (const s of [a, b]) await ok('POST', `/api/audio/${s.id}`, { voice: 'g' });
+  const moved = (await ok('POST', `/api/sentences/${a.id}/move`, { dir: 1 })).json;
+  assert.deepEqual(moved.sentences.map((s) => s.id), [b.id, a.id]);
+  for (const s of moved.sentences) {
+    const mp3 = (await ok('GET', `/api/audio/${s.id}/g`)).buf;
+    assert.equal(readId3(mp3).TIT2, s.hi);
+    assert.match(s.audio.g.file, new RegExp(`-${s.pos}_es_g_camino-de-la-universidad-cada-manana-con\\.mp3$`));
+  }
+  await ok('POST', '/api/lang', { lang: 'hi' });
+});
+
+test('기기 연동 전후로 TTS를 재생하고, 기존 폴더의 이름이 같은 파일을 보존', async () => {
+  const D = todayStr();
+  const [a] = (await ok('POST', `/api/day/${D}/import`, { text: '물 주세요\tपानी दीजिए' })).json.sentences.filter((s) => s.hi === 'पानी दीजिए');
+  const { file } = (await ok('POST', `/api/audio/${a.id}`, { voice: 'g' })).json.audio.g;
+  const homeAudio = path.join(dir, 'audio', 'DailyHindi');
+  const cloud = path.join(dir, 'cloud', 'DailyLanguages');
+  const cloudAudio = path.join(cloud, 'audio', 'DailyHindi');
+  fs.mkdirSync(cloudAudio, { recursive: true });
+  fs.writeFileSync(path.join(cloudAudio, file), '이전 파일');
+  await ok('POST', '/api/sync/connect', { path: cloud, use: 'here' });
+  const original = (await ok('GET', `/api/audio/${a.id}/g`)).buf;
+  assert.equal(readId3(original).TIT2, a.hi);
+  assert.equal(fs.readFileSync(path.join(cloudAudio, file), 'utf8'), '이전 파일');
+  await ok('POST', `/api/audio/${a.id}`, { voice: 'm' });
+  await ok('POST', '/api/sync/disconnect');
+  assert.deepEqual((await ok('GET', `/api/audio/${a.id}/g`)).buf, original);
+  const day = (await ok('GET', `/api/day/${D}`)).json;
+  const sentence = day.sentences.find((s) => s.id === a.id);
+  assert.equal(readId3(fs.readFileSync(path.join(homeAudio, sentence.audio.m.file))).TIT2, a.hi);
+});
+
+test('일괄 생성: 다른 음성의 파일은 선택한 음성의 생성 여부에 영향 없음', () => {
+  const s = { hi: 'नमस्ते', audio: { g: { changed: false }, f: { changed: true } } };
+  assert.equal(needsVoiceFile(s, 'm'), true);
+  assert.equal(needsVoiceFile(s, 'f'), true);
+  assert.equal(needsVoiceFile(s, 'g'), false);
+  assert.equal(needsVoiceFile(s, null), false);
 });
 
 test('소리: 다른 사이트에서 시키는 요청은 거절 (키로 요금이 나가지 않게)', async () => {

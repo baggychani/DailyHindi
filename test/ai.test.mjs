@@ -392,10 +392,13 @@ test('대화 저장: 날짜마다 여러 개 · 고치기 · 지우기 · 잘못
   const b = await (await j('POST', '/api/day/2026-01-02/chats', { title: '둘째', msgs: [msgs[0]] })).json();
   assert.ok(a.id && b.id && a.id !== b.id);
   assert.deepEqual(a.msgs[1], { role: 'assistant', text: '답', stopped: true, added: [0] });
-  const up = await (await j('PUT', `/api/chats/${a.id}`, { title: '첫 대화', msgs: [...msgs, { role: 'user', text: '또' }] })).json();
+  const up = await (await j('PUT', `/api/chats/${a.id}`, { title: '첫 대화', msgs: [...msgs, { role: 'user', text: '또' }], revision: a.revision })).json();
   assert.equal(up.msgs.length, 3);
+  assert.notEqual(up.revision, a.revision);
+  assert.equal((await j('PUT', `/api/chats/${a.id}`, { title: '다른 창', msgs, revision: a.revision })).status, 409);
   let list = (await (await j('GET', '/api/day/2026-01-02/chats')).json()).chats;
   assert.deepEqual(list.map((c) => c.id), [b.id, a.id]); // 새것부터
+  assert.deepEqual(list[1].msgs, up.msgs);
   assert.equal((await (await j('GET', '/api/day/2026-01-03/chats')).json()).chats.length, 0);
   assert.equal((await j('POST', '/api/day/2026-01-02/chats', { msgs: [{ role: 'error', text: 'x' }] })).status, 400);
   assert.equal((await j('PUT', '/api/chats/999999', { msgs: [] })).status, 404);

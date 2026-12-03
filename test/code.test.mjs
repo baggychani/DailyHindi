@@ -8,7 +8,7 @@ const HI = 'उलटे, करने को इतने सारे का�
 const full = () => ({
   id: 99, hi: HI, ko: '',
   words: [{ idx: 0, gender: 'm', gloss: '오히려', lemma: 'उलटा', note: '메모', tags: '부사,강조' }, { idx: 16, gloss: '이다', novocab: 1 }],
-  phrases: [{ id: 1, a: 9, b: 12, gloss: '어느 한 일에', note: '- 글머리 **굵게**', tags: '후치사구' }, { id: 2, a: 1, b: 2, gloss: '하기에', novocab: 1 }],
+  phrases: [{ id: 1, a: 9, b: 12, gloss: '어느 한 일에', note: '- 글머리 **굵게**', tags: '후치사구' }, { id: 2, a: 1, b: 2, gloss: '하기에', vocab: true }],
   marks: [
     { kind: 'clause', color: '', a: 8, b: 14 }, { kind: 'circle', color: '', a: 2, b: 3 }, { kind: 'strike', color: '', a: 5, b: 5 },
     { kind: 'hl', color: 'g', a: 4, b: 6 }, { kind: 'ul', color: '', a: 0, b: 0 },
@@ -34,7 +34,8 @@ test('표시 코드: 모든 표시가 코드로 갔다가 그대로 돌아옴', 
   assert.match(code, /from=phrase/);
   assert.match(code, /word उलटे g=m gloss="오히려" lemma="उलटा"/);
   assert.match(code, /word है gloss="이다" vocab=no/);
-  assert.match(code, /phrase "करने को" gloss="하기에" vocab=no/);
+  assert.match(code, /phrase "करने को" gloss="하기에" vocab=yes/);
+  assert.doesNotMatch(code, /gloss="어느 한 일에".*vocab/); // 구 기본은 단어장 밖 → 안 씀
   assert.match(code, /phrase "एक काम पर भी" gloss="어느 한 일에" tag="후치사구"/);
 });
 

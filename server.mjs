@@ -241,6 +241,8 @@ function openDb() {
   if (!db.prepare(`PRAGMA table_info(phrases)`).all().some((c) => c.name === 'tags')) db.exec(`ALTER TABLE phrases ADD COLUMN tags TEXT NOT NULL DEFAULT ''`);
   // 마이그레이션: 단어장에서 빼기 (표시 코드 vocab=no)
   for (const t of ['words', 'phrases']) if (!db.prepare(`PRAGMA table_info(${t})`).all().some((c) => c.name === 'novocab')) db.exec(`ALTER TABLE ${t} ADD COLUMN novocab INTEGER NOT NULL DEFAULT 0`);
+  // 마이그레이션: 구는 기본으로 단어장에 안 넣고, 고른 것만 (vocab=1, 표시 코드 vocab=yes). 예전 novocab은 구에서는 안 씀
+  if (!db.prepare(`PRAGMA table_info(phrases)`).all().some((c) => c.name === 'vocab')) db.exec(`ALTER TABLE phrases ADD COLUMN vocab INTEGER NOT NULL DEFAULT 0`);
   const lkCols = db.prepare(`PRAGMA table_info(links)`).all().map((c) => c.name);
   if (!lkCols.includes('a_ph')) db.exec(`ALTER TABLE links ADD COLUMN a_ph INTEGER NOT NULL DEFAULT 0`);
   if (!lkCols.includes('b_ph')) db.exec(`ALTER TABLE links ADD COLUMN b_ph INTEGER NOT NULL DEFAULT 0`);
@@ -307,7 +309,7 @@ function openDb() {
     marksDelAll: db.prepare(`DELETE FROM marks WHERE sentence_id = ?`),
     markAdd: db.prepare(`INSERT INTO marks (sentence_id, kind, color, a, b) VALUES (?, ?, ?, ?, ?)`),
     markDel: db.prepare(`DELETE FROM marks WHERE id = ?`),
-    phrases: db.prepare(`SELECT id, a, b, surface, gloss, note, tags, novocab FROM phrases WHERE sentence_id = ? ORDER BY a, b`),
+    phrases: db.prepare(`SELECT id, a, b, surface, gloss, note, tags, vocab FROM phrases WHERE sentence_id = ? ORDER BY a, b`),
     phraseGet: db.prepare(`SELECT * FROM phrases WHERE id = ?`),
     phraseFind: db.prepare(`SELECT id FROM phrases WHERE sentence_id = ? AND a = ? AND b = ?`),
     phraseAdd: db.prepare(`INSERT INTO phrases (sentence_id, a, b, surface) VALUES (?, ?, ?, ?)`),
@@ -363,7 +365,7 @@ const linksOf = (sid) => Q.links.all(sid).map((l) => ({ id: l.id, a: idxList(l.a
 /** 화살표 끝이 구(구 뜻 자리)인지: 이어진 단어 두 개 이상일 때만 */
 const phEnd = (flag, idxs) => (flag && idxs.length > 1 && idxs.every((v, k) => !k || v === idxs[k - 1] + 1) ? 1 : 0);
 const LK_STYLES = new Set(['', 'dash']);
-const phrasesOf = (sid) => Q.phrases.all(sid).map((p) => ({ ...p }));
+const phrasesOf = (sid) => Q.phrases.all(sid).map((p) => ({ ...p, vocab: !!p.vocab }));
 /** 문장 하나에 딸린 것 전부 (단어 표시 · 화살표 · 펜 · 구) */
 /** 끊어 읽기: 저장 "3:1,7:2" ↔ [{ after: 3, level: 1 }, …] (after = 그 단어 뒤). level은 지금 늘 1 (예전 2도 1로 읽음) */
 const parseBreaks = (str) => String(str || '').split(',').filter(Boolean)
@@ -787,8 +789,9 @@ route('PATCH', '/api/phrases/:id', ({ id }, body) => {
   const gloss = typeof body.gloss === 'string' ? body.gloss.replace(/\s+/g, ' ').trim().slice(0, 80) : p.gloss;
   const note = typeof body.note === 'string' ? cut(body.note.trim(), LIM.note) : p.note;
   const tags = 'tags' in body ? cleanTags(body.tags) : p.tags;
+  const vocab = typeof body.vocab === 'boolean' ? (body.vocab ? 1 : 0) : p.vocab;
   if (!gloss && !note && !tags && body.keep !== true) Q.phraseDel.run(id);
-  else db.prepare(`UPDATE phrases SET gloss = ?, note = ?, tags = ?, updated_at = datetime('now','localtime') WHERE id = ?`).run(gloss, note, tags, id);
+  else db.prepare(`UPDATE phrases SET gloss = ?, note = ?, tags = ?, vocab = ?, updated_at = datetime('now','localtime') WHERE id = ?`).run(gloss, note, tags, vocab, id);
   return { sid: p.sentence_id, phrases: phrasesOf(p.sentence_id) };
 });
 
@@ -849,7 +852,7 @@ function applyBlock(b) {
     const tags = cleanTags(p.tags);
     if (!p.gloss && !p.note && !tags) continue;
     const id = Number(Q.phraseAdd.run(sid, p.a, p.b, spanText(s.hi, p.a, p.b)).lastInsertRowid);
-    db.prepare(`UPDATE phrases SET gloss = ?, note = ?, tags = ?, novocab = ? WHERE id = ?`).run(p.gloss || '', p.note || '', tags, p.novocab ? 1 : 0, id);
+    db.prepare(`UPDATE phrases SET gloss = ?, note = ?, tags = ?, vocab = ? WHERE id = ?`).run(p.gloss || '', p.note || '', tags, p.vocab ? 1 : 0, id);
   }
   for (const m of b.marks) {
     if (m.kind === 'circle') setCircles(sid, m.idxs, true);
@@ -1144,7 +1147,7 @@ route('GET', '/api/vocab', () => {
   for (const r of db.prepare(`
     SELECT p.sentence_id AS sid, p.a, p.b, p.surface, p.gloss, p.note, p.tags, p.updated_at, s.date
     FROM phrases p JOIN sentences s ON s.id = p.sentence_id
-    WHERE p.gloss <> '' AND p.novocab = 0 -- 뜻 없는 구(태그만 등)는 단어장에 안 넣음
+    WHERE p.gloss <> '' AND p.vocab = 1 -- 구는 단어장에 넣기로 고른 것만 (뜻 없는 구는 안 넣음)
     ORDER BY s.date, s.pos, p.a`).all()) {
     let g = pgroups.get(foldKey(L, r.surface));
     if (!g) pgroups.set(foldKey(L, r.surface), (g = { key: r.surface, phrase: true, forms: [r.surface], genders: [], glosses: [], notes: [], tags: [], occ: [], first: r.date, last: r.date, updated: r.updated_at }));

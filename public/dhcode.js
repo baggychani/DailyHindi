@@ -26,7 +26,7 @@ const COLORS = { y: 'y', g: 'g', p: 'p', o: 'o', yellow: 'y', green: 'g', pink: 
 const DIRS = { '->': 'fwd', '<-': 'back', '<->': 'both', '--': 'none' };
 const ARROW = Object.fromEntries(Object.entries(DIRS).map(([k, v]) => [v, k]));
 const KEYS = { g: 'g', gender: 'g', 성별: 'g', gloss: 'gloss', 뜻: 'gloss', note: 'note', 메모: 'note', color: 'color', c: 'color', 색: 'color', label: 'label', 라벨: 'label', rom: 'rom', tag: 'tag', tags: 'tag', 태그: 'tag', lemma: 'lemma', 원형: 'lemma', to: 'to', from: 'from', style: 'style', 선: 'style', vocab: 'vocab', 단어장: 'vocab' };
-/** vocab=no → 단어장에서 뺌 */
+/** vocab=no → 단어장에서 뺌 (단어), vocab=yes → 단어장에 넣음 (구는 기본이 안 넣음) */
 const NOVOCAB = (v) => { const x = String(v).trim().toLowerCase(); if (['no', 'off', 'n', '0', 'x', '아니오', '안함', '빼기'].includes(x)) return true; if (['yes', 'on', 'y', '1', 'o', '예', '넣기', ''].includes(x)) return false; return null; };
 const PH_WORDS = new Set(['phrase', '구']);
 const STYLES = { dash: 'dash', 점선: 'dash', solid: '', 실선: '', '': '' };
@@ -348,7 +348,7 @@ export function parseCode(code, sentences, opt = {}) {
         if ('gloss' in kv) p.gloss = kv.gloss.replace(/\s+/g, ' ').trim().slice(0, 80);
         if ('note' in kv) p.note = kv.note.trim();
         if ('tag' in kv) p.tags = tagList(kv.tag);
-        if ('vocab' in kv) { p.novocab = NOVOCAB(kv.vocab); if (p.novocab == null) fail('vocab은 no(단어장에서 빼기)나 yes예요'); }
+        if ('vocab' in kv) { const no = NOVOCAB(kv.vocab); if (no == null) fail('vocab은 yes(단어장에 넣기)나 no예요'); p.vocab = !no; }
         B.phrases.set(key, p);
       } else if (cmd === 'link') {
         if (r.idxs.some((x) => r2.idxs.includes(x))) fail('화살표 양 끝에 같은 단어가 있어요');
@@ -401,7 +401,7 @@ function canon(x) {
   }
   return {
     words: x.words.map((w) => `${w.idx}|${w.gender || ''}|${w.gloss || ''}|${w.lemma || ''}|${tagList(Array.isArray(w.tags) ? w.tags.join(',') : w.tags).join(',')}|${w.note || ''}|${w.novocab ? 1 : 0}`).sort(),
-    phrases: x.phrases.map((p) => `${p.a}-${p.b}|${p.gloss || ''}|${tagList(Array.isArray(p.tags) ? p.tags.join(',') : p.tags).join(',')}|${p.note || ''}|${p.novocab ? 1 : 0}`).sort(),
+    phrases: x.phrases.map((p) => `${p.a}-${p.b}|${p.gloss || ''}|${tagList(Array.isArray(p.tags) ? p.tags.join(',') : p.tags).join(',')}|${p.note || ''}|${p.vocab ? 1 : 0}`).sort(),
     pen: [...[...pen].map(([k, c]) => `${k}${c}`), ...[...circles].map((c) => `o${c}`)].sort(),
     links: x.links.map((l) => `${l.a.join(',')}>${l.b.join(',')}|${l.dir}|${l.label || ''}|${l.aPh ? 1 : 0}${l.bPh ? 1 : 0}|${l.style || ''}`).sort(),
     breaks: (x.breaks || []).map((b) => `${b.after}:${b.level}`).sort(),
@@ -489,7 +489,7 @@ export function toCode(sentences, only = null, opt = {}) {
       if (p.gloss) kv.push(`gloss=${quote(p.gloss)}`);
       if (tagList(p.tags).length) kv.push(`tag=${quote(tagList(p.tags).join(', '))}`);
       if (p.note) kv.push(`note=${quote(p.note)}`);
-      if (kv.length && p.novocab) kv.push('vocab=no');
+      if (kv.length && p.vocab) kv.push('vocab=yes');
       if (kv.length) L.push(`phrase ${w.span(p.a, p.b)} ${kv.join(' ')}`);
     }
     for (const m of s.marks || []) {
@@ -535,7 +535,8 @@ ul 단어들                                     밑줄
 circle "이어진 단어"                          동그라미
 clause "이어진 단어"                          절 괄호 [ ] (관계절·종속절 등. 안에 또 넣을 수 있음)
 strike 단어들                                 취소선
-vocab=no                                    word·phrase 줄 끝에 붙이면 단어장에 안 넣음 (뜻 없는 단어·구는 원래 안 들어감)
+vocab=no                                    word 줄 끝에 붙이면 단어장에 안 넣음 (뜻 없는 단어는 원래 안 들어감)
+vocab=yes                                   phrase 줄 끝에 붙이면 단어장에 넣음 (구는 기본으로 안 넣음. 외워 둘 숙어·관용구에만)
 link 단어들 -> 단어들 label="라벨"             화살표. 방향은 -> <- <-> -- 중 하나
                                             to=phrase / from=phrase: 그쪽 끝을 구로. style=dash: 점선
 memo """

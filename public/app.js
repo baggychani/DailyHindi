@@ -1439,6 +1439,8 @@ main.addEventListener('scroll', closePop);
 // 뜻·메모를 다 비우고 닫으면 구도 지워짐
 const phEl = (sid, id) => $(`.sent[data-id="${sid}"] .hi .phg[data-id="${id}"]`, main);
 
+// 책갈피: 비어 있으면 단어장 밖, 채워지면 단어장 안
+const VB_ICON = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M4.5 2.5h7v11L8 11l-3.5 2.5z"/></svg>';
 async function openPhrase(sid, id) {
   closePop();
   closeLinkMenu();
@@ -1447,10 +1449,10 @@ async function openPhrase(sid, id) {
   const s = findSent(sid);
   const p = s?.phrases?.find((x) => x.id === id);
   if (!p) return;
-  phState = { sid, id, gloss: p.gloss || '', note: p.note || '', tags: tagList(p.tags).join(', '), surface: p.surface };
+  phState = { sid, id, gloss: p.gloss || '', note: p.note || '', tags: tagList(p.tags).join(', '), surface: p.surface, vocab: !!p.vocab };
   drawSent(sid);
   pop.innerHTML = `
-    <div class="pop-h"><span class="pop-w" lang="${L.html}">${esc(p.surface)}</span><span class="pop-k">구</span><button class="pop-x" id="phDel" title="구 지우기" aria-label="구 지우기"><svg viewBox="0 0 20 20" width="16" height="16"><path d="M8.2 15.5 3.9 11.2a1.4 1.4 0 0 1 0-2l5.5-5.5a1.4 1.4 0 0 1 2 0l4.3 4.3a1.4 1.4 0 0 1 0 2l-6 6M7 7l6.2 6.2M8.2 15.5H16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
+    <div class="pop-h"><span class="pop-w" lang="${L.html}">${esc(p.surface)}</span><span class="pop-k">구</span><button class="ph-vb${phState.vocab ? ' on' : ''}" id="phVocab" aria-pressed="${phState.vocab}" title="단어장에 넣기">${VB_ICON}단어장</button><button class="pop-x" id="phDel" title="구 지우기" aria-label="구 지우기"><svg viewBox="0 0 20 20" width="16" height="16"><path d="M8.2 15.5 3.9 11.2a1.4 1.4 0 0 1 0-2l5.5-5.5a1.4 1.4 0 0 1 2 0l4.3 4.3a1.4 1.4 0 0 1 0 2l-6 6M7 7l6.2 6.2M8.2 15.5H16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
     <div class="lbl"><span>뜻</span></div>
     <input class="in" id="phGloss" maxlength="80" value="${esc(phState.gloss)}" />
     <label class="lbl" for="phTags">태그</label>
@@ -1470,6 +1472,16 @@ async function openPhrase(sid, id) {
   const grow = () => { note.style.height = 'auto'; note.style.height = Math.min(note.scrollHeight + 2, 260) + 'px'; };
   grow();
   note.addEventListener('input', () => { phState.note = note.value; grow(); savePhraseSoon(); });
+  // 단어장 토글: 바로 저장 (구는 기본으로 단어장에 안 들어감)
+  const vb = $('#phVocab');
+  vb.addEventListener('click', () => {
+    phState.vocab = !phState.vocab;
+    vb.classList.toggle('on', phState.vocab);
+    vb.setAttribute('aria-pressed', phState.vocab);
+    vb.title = phState.vocab ? '단어장에서 빼기' : '단어장에 넣기';
+    savePhraseSoon.flush();
+  });
+  if (phState.vocab) vb.title = '단어장에서 빼기';
   $('#phDel').addEventListener('click', async () => {
     const st = phState;
     savePhraseSoon.cancel();
@@ -1510,7 +1522,7 @@ function placePhrasePop() {
 async function savePhrase(st, keep) {
   pendingSaves.delete(`p${st.id}`);
   let r;
-  try { r = await api('PATCH', `/api/phrases/${st.id}`, { gloss: st.gloss, note: st.note, tags: tagList(st.tags), keep }); }
+  try { r = await api('PATCH', `/api/phrases/${st.id}`, { gloss: st.gloss, note: st.note, tags: tagList(st.tags), vocab: !!st.vocab, keep }); }
   catch (e) { keepForRetry(`p${st.id}`, e, () => savePhrase(st, keep)); throw e; }
   const s = findSent(r.sid);
   if (s) { s.phrases = r.phrases; drawSent(s.id); }
@@ -1605,8 +1617,9 @@ function codeRefHTML() {
       [hc('word'), `단어 성별·뜻·태그·메모. ${hc(`word ${E.word} g=${E.g} gloss="${E.gloss}" note="${E.note}"`)} · 성별 지우기는 <code>g=-</code>`],
       [hc('lemma='), `원형 (사전형). 단어장은 원형으로 묶임. ${hc(`word ${E.lemmaWord} gloss="${E.lemmaGloss}" lemma="${E.lemma}"`)}`],
       [hc('tag='), `태그 (쉼표로 여러 개, 빈 값이면 지우기). ${hc(`word ${E.tagWord} gloss="${E.tagGloss}" tag="${E.tag}"`)}`],
-      [hc('vocab=no'), `word·phrase 줄 끝에 붙이면 단어장에 안 넣음. 뜻 없는 단어·구는 원래 안 들어감. ${hc(`word ${E.word} gloss="${E.gloss}" vocab=no`)}`],
+      [hc('vocab=no'), `word 줄 끝에 붙이면 단어장에 안 넣음. 뜻 없는 단어는 원래 안 들어감. ${hc(`word ${E.word} gloss="${E.gloss}" vocab=no`)}`],
       [hc('phrase'), `구: 뜻·태그·메모 (이어진 단어 둘 이상). ${hc(`phrase "${E.phrase}" gloss="${E.phraseGloss}"`)}`],
+      [hc('vocab=yes'), `구는 기본으로 단어장에 안 넣음. 넣을 구에만. ${hc(`phrase "${E.phrase}" gloss="${E.phraseGloss}" vocab=yes`)}`],
       [hc('hl'), `형광펜. <code>color=</code> y 노랑 · g 초록 · p 분홍 · o 주황 (없으면 노랑). ${hc(`hl "${E.span}" color=g`)}`],
       [hc('ul') + ' ' + hc('strike'), `밑줄 · 취소선. ${hc(`ul ${E.rangeA}..${E.rangeB}`)}`],
       [hc('circle'), `동그라미 (이어진 단어). ${hc(`circle "${E.span}"`)}`],

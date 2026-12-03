@@ -95,12 +95,18 @@ test('표시 코드 적용 · 되돌리기', async () => {
   assert.equal(u.sentences[0].words.find((w) => w.idx === 2).gloss, '차!');
 });
 
-test('단어장: 뜻 단 것만, vocab=no는 빼기', async () => {
+test('단어장: 뜻 단 것만, vocab=no는 빼기, 구는 vocab=yes만', async () => {
   const d = await ok('GET', `/api/day/${DATE}`);
-  const code = 'sentence 1\nword अब gloss="지금"\nword मुझे g=f tag="여격"\nword चाय gloss="차" vocab=no\nphrase "बहुत पसंद" tag="부사구"\nphrase "पसंद है" gloss="좋아하다"';
-  await ok('POST', `/api/day/${DATE}/code`, { code, source: d.sentences.map((s) => [s.id, s.hi]) });
+  const code = 'sentence 1\nword अब gloss="지금"\nword मुझे g=f tag="여격"\nword चाय gloss="차" vocab=no\nphrase "बहुत पसंद" tag="부사구"\nphrase "पसंद है" gloss="좋아하다" vocab=yes\nphrase "अब मुझे" gloss="이제 나에게"';
+  const r = await ok('POST', `/api/day/${DATE}/code`, { code, source: d.sentences.map((s) => [s.id, s.hi]) });
   const v = await ok('GET', '/api/vocab');
   assert.deepEqual(v.items.map((i) => i.key).sort(), ['अब', 'पसंद है']);
+  // 구 팝업의 단어장 토글 (PATCH vocab)
+  const ph = r.sentences[0].phrases.find((p) => p.gloss === '이제 나에게');
+  assert.equal(ph.vocab, false);
+  assert.equal((await ok('PATCH', `/api/phrases/${ph.id}`, { vocab: true })).phrases.find((p) => p.id === ph.id).vocab, true);
+  assert.ok((await ok('GET', '/api/vocab')).items.some((i) => i.key === 'अब मुझे'));
+  await ok('PATCH', `/api/phrases/${ph.id}`, { vocab: false });
   assert.equal((await ok('GET', '/api/days')).stats.words, 1);
 });
 

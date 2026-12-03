@@ -280,6 +280,21 @@ test('문장 소리 파일: 이름·태그·재생·받기 · 순서 바뀌면 �
   const c = (await ok('POST', `/api/audio/${a.id}`, { voice: 'f' })).json.audio.f;
   fs.rmSync(path.join(dir, c.file));
   assert.deepEqual((await ok('GET', `/api/day/${D}`)).json.sentences[0].audio, {});
+
+  // TTS 엔진: Azure(연결됨) → 기본 음성 자리, Google 번역 → g, 브라우저 → 파일 못 만듦
+  assert.equal((await ok('GET', '/api/tts?lang=hi')).json.make, 'm');
+  assert.equal((await ok('PUT', '/api/tts', { lang: 'hi', provider: 'google' })).json.make, 'g');
+  const ng = F.google.length;
+  const g = (await ok('POST', `/api/audio/${a.id}`, {})).json.audio.g;
+  assert.ok(F.google.length > ng);
+  assert.equal(g.file, `${yymmdd}-1_hi_g_mujhe-chaay-bahut-pasand-hai.mp3`);
+  assert.equal(g.speaker, 'Google');
+  assert.equal(readId3(fs.readFileSync(path.join(dir, g.file))).TPE1, 'Google 번역');
+  assert.equal((await ok('GET', '/api/audio')).json.make, 'g');
+  assert.equal((await ok('PUT', '/api/tts', { lang: 'hi', provider: 'browser' })).json.make, null);
+  assert.equal((await call('POST', `/api/audio/${a.id}`, {})).status, 400);
+  await ok('PUT', '/api/tts', { lang: 'hi', provider: 'azure' });
+  await ok('DELETE', '/api/audio', { items: [{ id: a.id }] });
 });
 
 test('소리: 다른 사이트에서 시키는 요청은 거절 (키로 요금이 나가지 않게)', async () => {

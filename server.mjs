@@ -200,21 +200,30 @@ function openDb() {
     );
     CREATE INDEX IF NOT EXISTS idx_marks_sent ON marks(sentence_id);
   `);
-  // 문장 소리 파일: 문장마다 음성 자리(m 남성·f 여성) 하나씩. 파일은 기록 파일 옆 audio/<앱 이름>/ 에 (이 표는 이름·만든 글자만)
-  // text = 만들 때의 문장 (지금 문장과 다르면 "문장이 바뀜"), speaker = Azure 음성 이름
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS audio (
+  // 문장 TTS 파일: 문장마다 음성 자리(m·f Azure 남성·여성, g Google 번역) 하나씩. 파일은 기록 파일 옆 audio/<앱 이름>/ 에 (이 표는 이름·만든 글자만)
+  // text = 만들 때의 문장 (지금 문장과 다르면 "문장이 바뀜"), speaker = Azure 음성 이름 또는 'Google'
+  const AUDIO_COLS = `
       sentence_id INTEGER NOT NULL REFERENCES sentences(id) ON DELETE CASCADE,
-      voice       TEXT NOT NULL CHECK (voice IN ('f','m')),
+      voice       TEXT NOT NULL CHECK (voice IN ('f','m','g')),
       file        TEXT NOT NULL,
       speaker     TEXT NOT NULL DEFAULT '',
       rate        INTEGER NOT NULL DEFAULT 0,
       text        TEXT NOT NULL DEFAULT '',
       bytes       INTEGER NOT NULL DEFAULT 0,
       created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-      PRIMARY KEY (sentence_id, voice)
-    );
-  `);
+      PRIMARY KEY (sentence_id, voice)`;
+  db.exec(`CREATE TABLE IF NOT EXISTS audio (${AUDIO_COLS});`);
+  // 예전 DB: voice 목록에 g가 없으면 표를 새로 만들어 옮김 (CHECK는 고칠 수 없어서)
+  if (!String(db.prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'audio'`).get()?.sql).includes("'g'")) {
+    db.exec(`
+      BEGIN;
+      ALTER TABLE audio RENAME TO audio_old;
+      CREATE TABLE audio (${AUDIO_COLS});
+      INSERT INTO audio SELECT sentence_id, voice, file, speaker, rate, text, bytes, created_at FROM audio_old;
+      DROP TABLE audio_old;
+      COMMIT;
+    `);
+  }
   // 예전 DB: kind 목록에 clause가 없으면 표를 새로 만들어 옮김 (CHECK는 고칠 수 없어서)
   if (!String(db.prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'marks'`).get()?.sql).includes("'clause'")) {
     db.exec(`
@@ -1693,7 +1702,7 @@ ttsRoute('POST', '/api/tts/speak', async (_, body) => {
 // ───────────────────────── 문장 소리 파일 (audio.mjs: 이름·태그)
 // 파일: 기록 파일 옆 audio/<앱 이름>/261203-1_hi_f_mujhe-subah-ki-chaay.mp3 (기기 연동이면 연동 폴더 안 → 다른 컴퓨터도 그대로 씀)
 // 캐시(tts-cache)와 달리 지우기 전까지 남음. 백업(.db)에는 안 들어감 (기록에는 이름만, 없어졌으면 다시 만들면 됨)
-const VOICES = ['m', 'f'];
+const VOICES = ['m', 'f', 'g']; // m·f: Azure 남성·여성, g: Google 번역
 const audioDir = () => path.join(path.dirname(DB_PATH), 'audio', L.app);
 const speakerName = (v) => String(v).replace(/^[a-z]{2,3}-[A-Z]{2}-/, '').replace(/Neural$/, '').replace(/(?<=[a-z])(?=Multilingual)/, ' ');
 
@@ -1781,15 +1790,17 @@ function restoreAudio(id) {
 
 /** 문장 소리 만들기 (Azure, 보관함은 안 씀) → 파일 + 기록 */
 async function makeAudio(sid, voice) {
+  if (!voice) throw httpErr(400, '설정에서 TTS 엔진을 Azure나 Google 번역으로 골라 주세요.');
   if (!VOICES.includes(voice)) throw httpErr(400, '음성을 확인해 주세요.');
   const s = Q.get.get(sid);
   if (!s) throw httpErr(404, '문장을 찾을 수 없어요.');
   const text = cleanText(s.hi);
   if (!text) throw httpErr(400, '문장이 비어 있어요.');
-  if (!TTS.status(L).azure.connected) throw httpErr(400, '설정에서 Azure TTS를 먼저 연결해 주세요.');
+  const google = voice === 'g';
+  if (!google && !TTS.status(L).azure.connected) throw httpErr(400, '설정에서 Azure TTS를 먼저 연결해 주세요.');
   const lang = L.id;
   let r;
-  try { r = await TTS.speak(text, L, { provider: 'azure', voice, keep: false }); }
+  try { r = await TTS.speak(text, L, { provider: google ? 'google' : 'azure', voice, keep: false }); }
   catch (e) { if (e instanceof TtsError) throw httpErr(e.status, e.message); throw e; }
   // 기다리는 사이 언어가 바뀌었거나 문장이 지워졌으면 저장 안 함
   if (L.id !== lang) throw httpErr(409, '언어가 바뀌어 저장하지 않았어요.');
@@ -1799,7 +1810,7 @@ async function makeAudio(sid, voice) {
   fs.mkdirSync(dir, { recursive: true });
   const name = fileNameOf({ date: now.date, pos: now.pos, voice, text }, L, pronMap());
   const buf = withId3(r.buf, {
-    title: text, artist: `${speakerName(r.voice)} (Azure)`, album: `${L.app} ${now.date}`,
+    title: text, artist: google ? 'Google 번역' : `${speakerName(r.voice)} (Azure)`, album: `${L.app} ${now.date}`,
     track: now.pos, year: now.date.slice(0, 4), comment: now.ko, lang: L.id,
   });
   const tmp = path.join(dir, `.${name}.${process.pid}.tmp`);
@@ -1807,14 +1818,14 @@ async function makeAudio(sid, voice) {
   fs.renameSync(tmp, path.join(dir, name));
   const old = Q.audioOne.get(sid, voice);
   if (old && old.file !== name) fs.rmSync(path.join(dir, old.file), { force: true });
-  Q.audioPut.run(sid, voice, name, r.voice, r.rate, text, buf.length);
+  Q.audioPut.run(sid, voice, name, google ? 'Google' : r.voice, r.rate, text, buf.length);
   return audioOf([now])[sid] || {};
 }
 
 route('POST', '/api/audio/restore', (_, body) => restoreAudio(body?.undo)); // :id 보다 먼저
 route('POST', '/api/audio/open', () => { fs.mkdirSync(audioDir(), { recursive: true }); openPath(audioDir()); return { ok: true }; }); // :id 보다 먼저
 // 만들기: 화면이 문장마다 하나씩 부름 (진행 막대·멈춤). 1분 제한·동시 2개는 tts.mjs가 지킴
-route('POST', '/api/audio/:id', async ({ id }, body) => ({ audio: await makeAudio(Number(id), body.voice || 'f'), usage: TTS.status(L).usage }));
+route('POST', '/api/audio/:id', async ({ id }, body) => ({ audio: await makeAudio(Number(id), body.voice || TTS.status(L).make), usage: TTS.status(L).usage }));
 // 재생(그대로)·받기(?dl=1, 파일 이름으로). 화면의 <audio>가 바로 씀
 route('GET', '/api/audio/:id/:voice', ({ id, voice }, _, url) => {
   const a = VOICES.includes(voice) && Q.audioOne.get(Number(id), voice);
@@ -1837,7 +1848,7 @@ route('GET', '/api/audio', () => {
   let files = 0, bytes = 0;
   for (const v of Object.values(au)) for (const a of Object.values(v)) { files++; bytes += a.bytes; }
   const st = TTS.status(L);
-  return { dir: audioDir(), files, bytes, usage: st.usage, connected: st.azure.connected, voices: st.azure.voices, use: st.azure.use, sentences: sents.map((s) => ({ ...s, audio: au[s.id] || {} })) };
+  return { dir: audioDir(), files, bytes, usage: st.usage, connected: st.azure.connected, voices: st.azure.voices, use: st.azure.use, provider: st.provider, make: st.make, sentences: sents.map((s) => ({ ...s, audio: au[s.id] || {} })) };
 });
 
 const callbackPage = ({ ok, message }, nonce) => `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${APP_NAME} · ChatGPT</title>

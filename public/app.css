@@ -1153,6 +1153,7 @@ body.ai-resizing iframe { pointer-events: none; }
 .ai-plan a, .ai-links a, .ai-wfoot a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .ai-tog.on { background: var(--press); }
 /* 설정: 연결 카드 */
+.tts-eng { max-width: 600px; margin-bottom: 12px; }
 .ai-card { max-width: 600px; border: 1px solid var(--line); border-radius: 10px; padding: 16px; display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
 .btn.gpt { height: 36px; padding: 0 16px; background: #0d0d0d; color: #fff; border-color: transparent; }
 .btn.gpt:hover { background: #2b2b2b; }

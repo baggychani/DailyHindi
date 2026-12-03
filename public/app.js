@@ -407,13 +407,13 @@ function sentHTML(s, i) {
 const STAR_ICON = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="m8 1.5 2 4.1 4.5.7-3.2 3.2.7 4.5L8 11.9 4 14l.7-4.5-3.2-3.2 4.5-.7z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>';
 
 // ───────────────────────── 문장 소리 (Azure로 만든 파일, 연결 전에는 브라우저 음성으로 듣기만)
-// 음성은 설정의 "기본 음성"(남성·여성)으로 만듦. 재생은 기본 음성 파일, 없으면 다른 음성 파일
+// 설정의 TTS 엔진으로 만듦: Azure(기본 음성 남성·여성) · Google 번역 · 브라우저(파일 없이 읽기만). 재생은 지금 엔진 파일, 없으면 다른 파일
 const SPK_ICON = '<svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path class="spk-b" d="M2.6 6.1v3.8h2.5l3.3 2.8V3.3L5.1 6.1z"/><path class="spk-w" d="M10.7 6a2.9 2.9 0 0 1 0 4M12.5 4.3a5.4 5.4 0 0 1 0 7.4"/></svg>';
-const azureOn = () => !!ttsState()?.azure?.connected;
-const useSlot = () => ttsState()?.azure?.use || 'm';
+/** 만들 음성 자리 m·f(Azure)·g(Google), 못 만들면 null — 서버가 정해 줌 */
+const makeV = () => ttsState()?.make || null;
 /** 이 문장에서 들을 소리 { v, a } (없으면 null) */
 const pickAudio = (s) => {
-  const u = useSlot(), v = s?.audio?.[u] ? u : ['m', 'f'].find((x) => s?.audio?.[x]);
+  const u = makeV(), v = u && s?.audio?.[u] ? u : ['m', 'f', 'g'].find((x) => s?.audio?.[x]);
   return v ? { v, a: s.audio[v] } : null;
 };
 const audioUrl = (sid, v, a) => `/api/audio/${sid}/${v}?lang=${L.id}&v=${encodeURIComponent(a.at || '')}`;
@@ -422,11 +422,11 @@ const needAudio = (sents) => sents.filter((s) => { const p = pickAudio(s); retur
 
 function speakerHTML(s) {
   const a = pickAudio(s)?.a;
-  const title = a ? (a.changed ? '재생 · 문장이 바뀜' : '재생') : azureOn() ? 'TTS 만들기' : '듣기';
+  const title = a ? (a.changed ? '재생 · 문장이 바뀜' : '재생') : makeV() ? 'TTS 만들기' : '듣기';
   return `<button type="button" class="spk${a ? ' has' : ''}${a?.changed ? ' changed' : ''}" data-act="speak" data-sid="${s.id}" title="${title}" aria-label="${title}">${SPK_ICON}</button>`;
 }
 function mkAudioHTML() {
-  const need = azureOn() ? needAudio(state.day.sentences).length : 0;
+  const need = makeV() ? needAudio(state.day.sentences).length : 0;
   return `<button class="metabtn mkaudio" data-act="mkaudio" ${need ? '' : 'hidden'}>TTS 만들기 ${need}</button>`;
 }
 /** 스피커·머리 막대만 다시 그림 (문장 본문은 그대로) */
@@ -435,7 +435,7 @@ function refreshAudioUI() {
   for (const s of state.day.sentences) { const b = $(`.sent[data-id="${s.id}"] .spk`, main); if (b) b.outerHTML = speakerHTML(s); }
   const mk = $('.meta .mkaudio', main);
   if (mk && !audioJob) {
-    const need = azureOn() ? needAudio(state.day.sentences).length : 0;
+    const need = makeV() ? needAudio(state.day.sentences).length : 0;
     mk.hidden = !need;
     mk.textContent = `TTS 만들기 ${need}`;
   }
@@ -446,7 +446,7 @@ const spkState = (sid) => (st) => {
   b?.classList.toggle('busy', st === 'loading');
 };
 async function makeSentAudio(sid) {
-  const r = await api('POST', `/api/audio/${sid}`, { voice: useSlot() });
+  const r = await api('POST', `/api/audio/${sid}`, { voice: makeV() });
   const s = findSent(sid);
   if (s) s.audio = r.audio;
   return r;
@@ -456,7 +456,7 @@ async function onSpeak(sid) {
   if (!s?.hi.trim()) return;
   const p = pickAudio(s);
   if (p) return playFile(audioUrl(sid, p.v, p.a), { key: `s${sid}${p.v}`, onState: spkState(sid) }).catch(() => {});
-  if (!azureOn()) return speak(s.hi, { lang: L.id, provider: 'browser', onState: spkState(sid) }).catch((e) => toast(esc(e.message)));
+  if (!makeV()) return speak(s.hi, { lang: L.id, provider: 'browser', onState: spkState(sid) }).catch((e) => toast(esc(e.message)));
   const b = $(`.sent[data-id="${sid}"] .spk`, main);
   b?.classList.add('busy');
   try {
@@ -588,7 +588,7 @@ function toggleSentMenu(sentEl) {
   // 소리: Azure가 연결돼 있으면 만들기·다시 만들기, 파일이 있으면 받기 (삭제 바로 위)
   const s = findSent(sentEl.dataset.id), a = pickAudio(s);
   const audioItems = [
-    ...(azureOn() && s?.hi.trim() ? [['aremake', a ? 'TTS 다시 만들기' : 'TTS 만들기', 'M2.6 6.1v3.8h2.5l3.3 2.8V3.3L5.1 6.1zM10.7 6a2.9 2.9 0 0 1 0 4M12.5 4.3a5.4 5.4 0 0 1 0 7.4']] : []),
+    ...(makeV() && s?.hi.trim() ? [['aremake', a ? 'TTS 다시 만들기' : 'TTS 만들기', 'M2.6 6.1v3.8h2.5l3.3 2.8V3.3L5.1 6.1zM10.7 6a2.9 2.9 0 0 1 0 4M12.5 4.3a5.4 5.4 0 0 1 0 7.4']] : []),
     ...(a ? [['adl', 'TTS 파일 받기', 'M8 2.5v7.5M4.8 7 8 10.2 11.2 7M3 13.2h10']] : []),
   ];
   const items = [...SENT_MENU.slice(0, -1), ...audioItems, SENT_MENU.at(-1)];

@@ -1,4 +1,5 @@
-// 설정 > Azure TTS: 지역·키로 연결(서버가 음성 목록을 받아 보며 확인) → 음성·속도 고르기·미리 듣기·캐시 지우기·연결 끊기
+// 설정 > TTS: 엔진 고르기(Azure · Google 번역 · 브라우저) → 문장 TTS 파일은 이 엔진으로 만듦 (브라우저는 파일 없이 읽기만)
+// Azure: 지역·키로 연결(서버가 음성 목록을 받아 보며 확인) → 음성·기본 음성·속도·미리 듣기·캐시 지우기·연결 끊기
 // 키는 서버로 한 번 보내고 끝 (화면에는 끝 4자리만 다시 옴). 서버는 금고로 암호화해서 data/tts.json에 둠
 import { esc } from './shared.js';
 import { loadTTS, speak, stopSpeak } from './tts.js';
@@ -23,6 +24,7 @@ const sealedKey = (tail) => `<span class="vk sealed" data-ok>${LOCK}<code>••
 const MARK = '<svg class="tts-mark" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 6v4h2.6L8.5 13V3L5.1 6z" fill="currentColor"/><path d="M10.6 5.6a3.4 3.4 0 0 1 0 4.8M12.4 3.8a6 6 0 0 1 0 8.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
 const PLAY = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M5 3.2v9.6L12.6 8z" fill="currentColor"/></svg>';
 const STOP = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1" fill="currentColor"/></svg>';
+const ENGINES = [['azure', 'Azure'], ['google', 'Google 번역'], ['browser', '브라우저']];
 const SLOTS = [['m', '남성'], ['f', '여성']]; // 음성 두 자리. 스피커·소리 만들기는 "기본 음성" 자리로
 const GENDER_OF = { f: 'Female', m: 'Male' };
 const speed = (r) => `${(1 + r / 100).toFixed(1)}×`;
@@ -30,16 +32,42 @@ const mb = (b) => (b < 1024 * 1024 ? `${Math.max(1, Math.round(b / 1024))}KB` : 
 
 export function ttsSettingsHTML() {
   return `<section class="set" id="set-tts">
-    <h2>Azure TTS</h2>
-    <p class="set-sub">내 Azure 키로 단어·문장을 원어민 음성 파일로 만들어 읽어 주고, 이 컴퓨터에 저장해 다시 써요.</p>
+    <h2>TTS</h2>
+    <p class="set-sub">문장을 원어민 음성 파일로 만들어 이 컴퓨터에 저장하고 다시 써요.</p>
+    <div class="seg tts-eng" role="group" aria-label="TTS 엔진">${ENGINES.map(([k, t]) => `<button data-eng="${k}">${t}</button>`).join('')}</div>
     <div class="ai-card"></div>
   </section>`;
 }
 
 /** ctx: { api, L } — api는 app.js의 것(오류는 알림으로) */
 export function bindTTSSettings(root, { api, L }) {
-  const card = root.querySelector('#set-tts .ai-card');
+  const card = root.querySelector('#set-tts .ai-card'), seg = root.querySelector('#set-tts .tts-eng');
   if (!card) return;
+  const rateSel = (st) => `<select id="tts-rate" data-tts="rate">${st.rates.map((r) => `<option value="${r}" ${r === st.rate ? 'selected' : ''}>${speed(r)}</option>`).join('')}</select>`;
+  /** 엔진에 맞는 카드 */
+  function draw(st, voices) {
+    seg.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.eng === st.provider));
+    if (st.provider === 'azure') return st.azure.connected ? drawOn(st, voices) : drawForm(st);
+    drawSimple(st);
+  }
+  // Google 번역·브라우저: 따로 넣을 것 없음 → 속도·미리 듣기만
+  function drawSimple(st) {
+    const g = st.provider === 'google';
+    card.innerHTML = `
+      <div class="ai-who">${MARK}<div><b>${g ? 'Google 번역' : '브라우저'}</b><span>${g ? '무료 · 비공식' : '파일 없음 · 읽기만'}</span></div></div>
+      <div class="ai-opts">
+        <label class="ai-lab" for="tts-rate">속도</label>
+        <div class="tts-voice">${rateSel(st)}<button class="btn tts-play" data-tts="play" data-prov="${st.provider}" title="미리 듣기" aria-label="미리 듣기">${PLAY}</button></div>
+      </div>
+      <p class="ai-msg" hidden></p>
+      ${g && st.cache?.files ? `<div class="ai-links"><button class="btn ghost" data-tts="cache">캐시 지우기 · ${mb(st.cache.bytes)}</button></div>` : ''}`;
+  }
+  seg.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-eng]');
+    if (!b || b.classList.contains('on')) return;
+    stopSpeak();
+    try { draw(await save({ provider: b.dataset.eng })); } catch {}
+  });
   const q = (s) => card.querySelector(s);
   const msg = (t) => { const m = q('.ai-msg'); if (m) { m.hidden = !t; m.textContent = t || ''; } };
 
@@ -69,7 +97,7 @@ export function bindTTSSettings(root, { api, L }) {
         const st2 = await r.json();
         keyIn.value = ''; // 화면에 남기지 않음
         await loadTTS(L.id);
-        drawOn(st2, st2.voices);
+        draw(st2, st2.voices);
       } catch (e) {
         msg(e.message);
         go.disabled = false;
@@ -91,7 +119,7 @@ export function bindTTSSettings(root, { api, L }) {
         <label class="ai-lab" for="tts-use">기본 음성</label>
         <select id="tts-use" data-tts="use">${SLOTS.map(([vs, label]) => `<option value="${vs}" ${vs === a.use ? 'selected' : ''}>${label}</option>`).join('')}</select>
         <label class="ai-lab" for="tts-rate">속도</label>
-        <select id="tts-rate" data-tts="rate">${st.rates.map((r) => `<option value="${r}" ${r === st.rate ? 'selected' : ''}>${speed(r)}</option>`).join('')}</select>
+        ${rateSel(st)}
       </div>
       <p class="ai-msg" hidden></p>
       <div class="ai-links"><button class="btn ghost" data-tts="cache" ${st.cache?.files ? '' : 'hidden'}>캐시 지우기 · ${mb(st.cache?.bytes || 0)}</button><span class="sp"></span><button class="btn ghost danger-text" data-tts="off">연결 끊기</button></div>`;
@@ -129,6 +157,7 @@ export function bindTTSSettings(root, { api, L }) {
     if (t === 'play') {
       speak(L.tts.sample, {
         lang: L.id,
+        provider: b.dataset.prov || 'azure',
         voice: b.dataset.slot,
         onState: (s, err) => {
           b.innerHTML = s === 'loading' || s === 'playing' ? STOP : PLAY;
@@ -143,12 +172,12 @@ export function bindTTSSettings(root, { api, L }) {
     }
     if (t === 'off') {
       stopSpeak();
-      try { drawForm(await api('DELETE', `/api/tts/azure?lang=${encodeURIComponent(L.id)}`)); await loadTTS(L.id); } catch {}
+      try { draw(await api('DELETE', `/api/tts/azure?lang=${encodeURIComponent(L.id)}`)); await loadTTS(L.id); } catch {}
     }
   });
 
   fetch(`/api/tts?lang=${encodeURIComponent(L.id)}`).then((r) => r.json()).then((st) => {
     if (!card.isConnected) return;
-    st.azure.connected ? drawOn(st) : drawForm(st);
+    draw(st);
   }).catch(() => { card.textContent = '불러오지 못했어요.'; });
 }

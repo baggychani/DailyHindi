@@ -91,6 +91,8 @@ export function createTTS({ dir, vault, log = () => {} }) {
   const VSLOTS = ['m', 'f'];
   const voiceOf = (L, vs = 'f') => S.azure.voices[L.id]?.[vs] || L.tts.voices[vs];
   const useOf = (L) => (VSLOTS.includes(S.azure.use[L.id]) ? S.azure.use[L.id] : 'm');
+  /** 문장 TTS 파일을 만들 음성 자리: Azure(연결됨) → 기본 음성 m·f, Google 번역 → g, 브라우저 → null(파일 못 만듦) */
+  const makeVoice = (L) => (provider() === 'azure' ? (S.azure.key && S.azure.region ? useOf(L) : null) : provider() === 'google' ? 'g' : null);
 
   // ── 이번 달 Azure 사용 글자 수 (요금 = 글자 수. 무료 등급은 한 달 50만 자)
   const month = () => new Date().toISOString().slice(0, 7);
@@ -105,6 +107,7 @@ export function createTTS({ dir, vault, log = () => {} }) {
       lang: { id: L.id, locale: L.tts.locale },
       azure: { connected: hasKey && !!S.azure.region, region: S.azure.region || '', hasKey, keyTail: hasKey ? S.azure.tail || '' : '', voice: voiceOf(L), voices: { f: voiceOf(L, 'f'), m: voiceOf(L, 'm') }, use: useOf(L) },
       usage: { month: month(), chars: usage() },
+      make: makeVoice(L),
     };
   }
 
@@ -277,7 +280,7 @@ export function createTTS({ dir, vault, log = () => {} }) {
    * voice: 음성 자리 f·m (Azure). keep: false면 보관함(tts-cache)을 안 씀 — 문장 소리 파일처럼 따로 저장하는 경우
    */
   async function speak(rawText, L, { provider: want, voice: vs = 'f', keep = true } = {}) {
-    if (!VSLOTS.includes(vs)) throw new TtsError('음성 자리를 확인해 주세요.');
+    if (!VSLOTS.includes(vs) && vs !== 'g') throw new TtsError('음성 자리를 확인해 주세요.');
     const text = cleanText(rawText);
     if (!text) throw new TtsError('읽을 글자가 없어요.');
     if (text.length > TEXT_MAX) throw new TtsError(`한 번에 ${TEXT_MAX}자까지 읽어요.`);

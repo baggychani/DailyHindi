@@ -21,7 +21,7 @@
 | `public/theme.js` · `themeset.js` · `reload.js` · `langmenu.js` | 테마 · 테마 예약 막대 · 자동 새로고침 반복 막기 · 언어 메뉴 |
 | `public/translit.js` | 싱할라·타밀 → 로마자 (파일 이름용, DOM 없음) |
 | `public/audiopage.js` | 사이드바 "TTS" 관리 화면 (지우기는 서버 휴지통 → 되돌리기) |
-| `public/ttsset.js` | 설정의 Azure TTS 카드 (ChatGPT 카드 부품 `.ai-card` 그대로) |
+| `public/ttsset.js` | 설정의 TTS 카드: 엔진(Azure·Google 번역·브라우저) 고르기 + Azure 연결 (ChatGPT 카드 부품 `.ai-card` 그대로). 파일을 만들 음성 자리는 서버 `status().make` (m·f·g, 못 만들면 null) |
 
 - 서버가 import 하는 파일을 늘리면 `server.mjs`의 `SERVER_FILES`에도 넣기 (업데이트 감지·테스트가 확인).
 - 지금 언어는 서버가 `/boot.js`로 알려 줌. 화면은 `import * as BOOT`로만 읽고, 힌디어를 기본값으로 가정하지 않기.

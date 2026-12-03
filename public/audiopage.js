@@ -5,7 +5,7 @@ import { $, $$ } from './dom.js';
 import { esc, fmtDate } from './shared.js';
 import { playFile, stopSpeak } from './tts.js';
 
-const VOICES = [['m', '남성'], ['f', '여성']];
+const VOICES = [['m', '남성'], ['f', '여성'], ['g', 'Google 번역']]; // m·f: Azure, g: Google 번역
 const FILTERS = [['all', '전체'], ['none', 'TTS 없음'], ['changed', '문장 바뀜']];
 // 날짜 화면 스피커와 같은 그림
 const SPK = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path class="spk-b" d="M2.6 6.1v3.8h2.5l3.3 2.8V3.3L5.1 6.1z"/><path class="spk-w" d="M10.7 6a2.9 2.9 0 0 1 0 4M12.5 4.3a5.4 5.4 0 0 1 0 7.4"/></svg>';
@@ -23,9 +23,8 @@ export async function renderAudioPage(main, ctx) {
   let data = await api('GET', '/api/audio');
   if (ctx.stale()) return;
 
-  const use = () => (data.use === 'f' ? 'f' : 'm');
   const url = (s, v) => `/api/audio/${s.id}/${v}?lang=${L.id}&v=${encodeURIComponent(s.audio[v].at || '')}`;
-  const pick = (s) => s.audio[use()] || VOICES.map(([v]) => s.audio[v]).find(Boolean);
+  const pick = (s) => (data.make && s.audio[data.make]) || VOICES.map(([v]) => s.audio[v]).find(Boolean);
   const changed = (s) => VOICES.some(([v]) => s.audio[v]?.changed);
   const need = (s) => { const a = pick(s); return !a || a.changed; };
   const shown = () => data.sentences.filter((s) => s.hi.trim() && (ui.filter === 'all' || (ui.filter === 'none' ? !pick(s) : changed(s))));
@@ -63,7 +62,7 @@ export async function renderAudioPage(main, ctx) {
     const n = ui.sel.size;
     if (!n) return '';
     return `<span class="au-n">${n}문장 선택</span>`
-      + (data.connected ? '<button class="btn primary" data-a="make">TTS 만들기</button>' : '')
+      + (data.make ? '<button class="btn primary" data-a="make">TTS 만들기</button>' : '')
       + '<span class="sp"></span><button class="btn ghost" data-a="clear">선택 해제</button>'
       + `<span class="au-more"><button class="btn ghost au-morebtn" data-a="more" title="더 보기" aria-label="더 보기">${DOTS}</button></span>`;
   }
@@ -71,7 +70,9 @@ export async function renderAudioPage(main, ctx) {
   main.innerHTML = '<div class="page au-page"></div>';
   const page = main.firstElementChild;
   function draw() {
-    const who = data.connected ? `<span>이번 달 Azure ${(data.usage?.chars || 0).toLocaleString()}자</span>` : '<a href="#/settings">Azure 연결</a>';
+    const who = !data.make ? '<a href="#/settings">TTS 엔진 고르기</a>'
+      : data.make === 'g' ? '<span>Google 번역</span>'
+      : `<span>Azure · 이번 달 ${(data.usage?.chars || 0).toLocaleString()}자</span>`;
     page.innerHTML = `
       <h1 class="title">TTS</h1>
       <div class="meta"><span>파일 ${data.files}개 · ${size(data.bytes)}</span><span class="dot"></span>${who}
@@ -98,11 +99,12 @@ export async function renderAudioPage(main, ctx) {
 
   async function makeMany(btn) {
     if (ui.job) { ui.job.stop = true; return; }
-    const v = use();
+    const v = data.make;
+    if (!v) return;
     const list = [...ui.sel].map(findS).filter((s) => s && s.hi.trim() && need(s));
     if (!list.length) { toast('고른 문장은 이미 TTS가 있어요'); return; }
     const chars = list.reduce((n, s) => n + s.hi.trim().length, 0);
-    const who = `${v === 'm' ? '남성' : '여성'} 음성(${shortName(data.voices?.[v])})`;
+    const who = v === 'g' ? 'Google 번역' : `Azure ${v === 'm' ? '남성' : '여성'} 음성(${shortName(data.voices?.[v])})`;
     if (!confirm(`${who}으로 ${list.length}문장 · ${chars.toLocaleString()}자를 만들어요.`)) return;
     const job = (ui.job = { stop: false });
     let done = 0;
@@ -122,9 +124,9 @@ export async function renderAudioPage(main, ctx) {
     const files = [...ui.sel].flatMap((id) => VOICES.map(([v]) => findS(id)?.audio[v]).filter(Boolean));
     if (!files.length) { toast('고른 문장에 TTS 파일이 없어요'); return; }
     const sents = [...ui.sel].filter((id) => VOICES.some(([v]) => findS(id)?.audio[v])).length;
-    if (!confirm(`TTS 파일 ${files.length}개(${sents}문장)를 지울까요?
-
-Azure 요금을 내고 만든 파일이에요. 지운 뒤 알림의 "되돌리기"로 살릴 수 있어요.`)) return;
+    const az = files.filter((a) => a.speaker !== 'Google').length, gg = files.length - az;
+    const what = [az && `Azure로 만든 TTS 파일 ${az}개`, gg && `Google 번역으로 만든 TTS 파일 ${gg}개`].filter(Boolean).join(', ');
+    if (!confirm(`${what}(${sents}문장)를 지울까요?`)) return;
     stopSpeak();
     try {
       const r = await api('DELETE', '/api/audio', { items: [...ui.sel].map((id) => ({ id })) });

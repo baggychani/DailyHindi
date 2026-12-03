@@ -66,6 +66,7 @@ export function createTTS({ dir, vault, log = () => {} }) {
   S.azure ||= {};
   S.azure.voices ||= {}; // 언어마다 고른 음성 두 자리 { hi: { f: 'hi-IN-SwaraNeural', m: 'hi-IN-MadhurNeural' } } (예전: 문자열 하나 = f)
   for (const [k, v] of Object.entries(S.azure.voices)) if (typeof v === 'string') S.azure.voices[k] = { f: v };
+  S.azure.use ||= {}; // 언어마다 기본 음성 자리 { hi: 'm' } — 스피커·소리 만들기가 이 음성으로
   const save = () => {
     const tmp = `${FILE}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(S, null, 2), { mode: 0o600 });
@@ -86,9 +87,10 @@ export function createTTS({ dir, vault, log = () => {} }) {
 
   const provider = () => (PROVIDERS.includes(S.provider) ? S.provider : 'browser');
   const rate = () => (RATES.includes(S.rate) ? S.rate : 0);
-  /** 음성 자리: f(여성)·m(남성). 고른 게 없으면 lang.js 기본 */
-  const VSLOTS = ['f', 'm'];
+  /** 음성 자리: m(남성)·f(여성). 고른 게 없으면 lang.js 기본. 기본 자리는 남성 */
+  const VSLOTS = ['m', 'f'];
   const voiceOf = (L, vs = 'f') => S.azure.voices[L.id]?.[vs] || L.tts.voices[vs];
+  const useOf = (L) => (VSLOTS.includes(S.azure.use[L.id]) ? S.azure.use[L.id] : 'm');
 
   // ── 이번 달 Azure 사용 글자 수 (요금 = 글자 수. 무료 등급은 한 달 50만 자)
   const month = () => new Date().toISOString().slice(0, 7);
@@ -101,12 +103,12 @@ export function createTTS({ dir, vault, log = () => {} }) {
     return {
       provider: provider(), providers: PROVIDERS, rate: rate(), rates: RATES,
       lang: { id: L.id, locale: L.tts.locale },
-      azure: { connected: hasKey && !!S.azure.region, region: S.azure.region || '', hasKey, keyTail: hasKey ? S.azure.tail || '' : '', voice: voiceOf(L), voices: { f: voiceOf(L, 'f'), m: voiceOf(L, 'm') } },
+      azure: { connected: hasKey && !!S.azure.region, region: S.azure.region || '', hasKey, keyTail: hasKey ? S.azure.tail || '' : '', voice: voiceOf(L), voices: { f: voiceOf(L, 'f'), m: voiceOf(L, 'm') }, use: useOf(L) },
       usage: { month: month(), chars: usage() },
     };
   }
 
-  /** 설정 바꾸기: { provider, rate, azure: { voice, slot: 'f'|'m' } } — 키·지역은 connectAzure로만 (확인한 뒤 저장) */
+  /** 설정 바꾸기: { provider, rate, azure: { voice, slot: 'm'|'f', use: 'm'|'f' } } — 키·지역은 connectAzure로만 (확인한 뒤 저장) */
   function setSettings(body, L) {
     if (body.provider !== undefined) {
       if (!PROVIDERS.includes(body.provider)) throw new TtsError('소리 공급자를 확인해 주세요.');
@@ -125,6 +127,10 @@ export function createTTS({ dir, vault, log = () => {} }) {
         if (!VSLOTS.includes(vs)) throw new TtsError('음성 자리를 확인해 주세요.');
         const cur = (S.azure.voices[L.id] ||= {});
         if (v) cur[vs] = v; else delete cur[vs];
+      }
+      if (a.use !== undefined) {
+        if (!VSLOTS.includes(a.use)) throw new TtsError('음성 자리를 확인해 주세요.');
+        S.azure.use[L.id] = a.use;
       }
     }
     save();

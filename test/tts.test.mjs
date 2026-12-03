@@ -198,10 +198,14 @@ test('서버를 다시 켜도 저장된 키를 풀어 씀 (금고 열쇠는 이 
   assert.equal(F.azure.length, n + 1);
 });
 
-test('음성 두 자리(여·남): 자리마다 고르고, 읽을 때 그 음성으로 · 이번 달 사용 글자 수', async () => {
+test('음성 두 자리(남·여): 자리마다 고르고, 읽을 때 그 음성으로 · 기본 음성(처음엔 남성) · 이번 달 사용 글자 수', async () => {
+  assert.equal((await ok('GET', '/api/tts?lang=hi')).json.azure.use, 'm');
   const st = (await ok('PUT', '/api/tts', { lang: 'hi', azure: { voice: 'hi-IN-SwaraNeural', slot: 'm' } })).json;
   assert.deepEqual(st.azure.voices, { f: 'hi-IN-MadhurNeural', m: 'hi-IN-SwaraNeural' });
   assert.equal((await call('PUT', '/api/tts', { lang: 'hi', azure: { voice: 'hi-IN-SwaraNeural', slot: 'x' } })).status, 400);
+  assert.equal((await ok('PUT', '/api/tts', { lang: 'hi', azure: { use: 'f' } })).json.azure.use, 'f');
+  assert.equal((await call('PUT', '/api/tts', { lang: 'hi', azure: { use: 'x' } })).status, 400);
+  await ok('PUT', '/api/tts', { lang: 'hi', azure: { use: 'm' } });
   const before = st.usage.chars;
   await ok('POST', '/api/tts/speak', { text: 'दूसरी आवाज़', lang: 'hi', voice: 'm' });
   assert.match(F.azure.at(-1).ssml, /name="hi-IN-SwaraNeural"/);
@@ -256,6 +260,7 @@ test('문장 소리 파일: 이름·태그·재생·받기 · 순서 바뀌면 �
   const list = (await ok('GET', '/api/audio')).json;
   assert.equal(list.files, 2);
   assert.ok(list.connected && list.bytes > 0);
+  assert.equal(list.use, 'm');
 
   // 지우기: 고른 것 · 문장을 지우면 그 소리도
   await ok('DELETE', '/api/audio', { items: [{ id: a.id }] });

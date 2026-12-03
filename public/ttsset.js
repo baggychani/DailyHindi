@@ -23,7 +23,7 @@ const sealedKey = (tail) => `<span class="vk sealed" data-ok>${LOCK}<code>••
 const MARK = '<svg class="tts-mark" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 6v4h2.6L8.5 13V3L5.1 6z" fill="currentColor"/><path d="M10.6 5.6a3.4 3.4 0 0 1 0 4.8M12.4 3.8a6 6 0 0 1 0 8.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
 const PLAY = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M5 3.2v9.6L12.6 8z" fill="currentColor"/></svg>';
 const STOP = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1" fill="currentColor"/></svg>';
-const SLOTS = [['f', '여성'], ['m', '남성']]; // 음성 두 자리: 날짜 화면 머리의 여·남으로 고름
+const SLOTS = [['m', '남성'], ['f', '여성']]; // 음성 두 자리. 스피커·소리 만들기는 "기본 음성" 자리로
 const GENDER_OF = { f: 'Female', m: 'Male' };
 const speed = (r) => `${(1 + r / 100).toFixed(1)}×`;
 const mb = (b) => (b < 1024 * 1024 ? `${Math.max(1, Math.round(b / 1024))}KB` : `${(b / 1024 / 1024).toFixed(1)}MB`);
@@ -88,6 +88,8 @@ export function bindTTSSettings(root, { api, L }) {
         <span class="ai-lab">키</span>${sealedKey(a.keyTail)}
         ${SLOTS.map(([vs, label]) => `<label class="ai-lab" for="tts-voice-${vs}">${label}</label>
         <div class="tts-voice"><select id="tts-voice-${vs}" data-tts="voice" data-slot="${vs}" disabled><option>불러오는 중…</option></select><button class="btn tts-play" data-tts="play" data-slot="${vs}" title="미리 듣기" aria-label="${label} 미리 듣기">${PLAY}</button></div>`).join('')}
+        <label class="ai-lab" for="tts-use">기본 음성</label>
+        <select id="tts-use" data-tts="use">${SLOTS.map(([vs, label]) => `<option value="${vs}" ${vs === a.use ? 'selected' : ''}>${label}</option>`).join('')}</select>
         <label class="ai-lab" for="tts-rate">속도</label>
         <select id="tts-rate" data-tts="rate">${st.rates.map((r) => `<option value="${r}" ${r === st.rate ? 'selected' : ''}>${speed(r)}</option>`).join('')}</select>
       </div>
@@ -118,6 +120,7 @@ export function bindTTSSettings(root, { api, L }) {
   card.addEventListener('change', async (e) => {
     const t = e.target.dataset.tts;
     if (t === 'voice') await save({ azure: { voice: e.target.value, slot: e.target.dataset.slot } }).catch(() => {});
+    if (t === 'use') await save({ azure: { use: e.target.value } }).catch(() => {});
     if (t === 'rate') await save({ rate: Number(e.target.value) }).catch(() => {});
   });
   card.addEventListener('click', async (e) => {

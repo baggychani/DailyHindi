@@ -12,7 +12,7 @@ import { drawMarks, hasMark, drawBand, applyBreakSpace, drawGaps, fitGloss } fro
 import { parseCode, toCode, promptFor, planApply, exampleCode } from './dhcode.js';
 import { themeSettingsHTML, bindThemeSettings } from './themeset.js';
 import { ttsSettingsHTML, bindTTSSettings } from './ttsset.js';
-import { loadTTS, ttsState, speak, playFile, stopSpeak } from './tts.js';
+import { loadTTS, ttsState, speak, playFile } from './tts.js';
 import { renderAudioPage } from './audiopage.js';
 import { ai, initAI, loadAI, syncAI, toggleAI, aiSelect, askForCode, askAboutSentence, settingsHTML as aiSettingsHTML, bindSettings as bindAISettings, AI_ICON } from './ai.js';
 
@@ -358,7 +358,7 @@ const findSent = (id) => state.day?.sentences.find((s) => s.id === Number(id));
 function renderDay() {
   const d = state.day;
   const n = d.sentences.length;
-  const range = n ? ` · 문장 #${d.offset + 1}–${d.offset + n}` : '';
+  const range = n ? ` · 문장 #${d.offset + 1}${n > 1 ? `–${d.offset + n}` : ''}` : '';
   main.innerHTML = `
     <div class="page">
       <div class="crumb">Day ${d.dayNo}${range}</div>
@@ -371,7 +371,7 @@ function renderDay() {
         </span>
         <span class="saving" id="saving"></span>
         ${n && L.rom ? `<button class="metabtn ${romOn() ? 'on' : ''}" data-act="rom" title="로마자 발음 보이기 / 숨기기">로마자</button>` : ''}
-        ${n ? audioBarHTML() : ''}
+        ${n ? mkAudioHTML() : ''}
         <span class="sp"></span>
         <button class="btn ai-tog" data-act="ai" title="ChatGPT (Ctrl+J)">${AI_ICON}ChatGPT</button>
         <button class="btn primary" data-act="pdf" ${n ? '' : 'disabled'}>
@@ -397,35 +397,37 @@ function sentHTML(s, i) {
     <div class="gut">
       <div class="num">${i + 1}</div>
       ${bookmarkHTML(s.id, !!s.saved_at)}
-      ${speakerHTML(s)}
       <button class="more" data-act="menu" title="문장 메뉴">⋯</button>
     </div>
     <div class="body">${sentBodyHTML(s)}</div>
+    ${speakerHTML(s)}
   </section>`;
 }
 
 const STAR_ICON = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="m8 1.5 2 4.1 4.5.7-3.2 3.2.7 4.5L8 11.9 4 14l.7-4.5-3.2-3.2 4.5-.7z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>';
 
 // ───────────────────────── 문장 소리 (Azure로 만든 파일, 연결 전에는 브라우저 음성으로 듣기만)
-// 음성 자리: f 여성 · m 남성 (설정에서 언어마다 화자를 고름). 날짜 화면 머리에서 고르면 이 컴퓨터에 기억
-const VOICE_KEY = `dh-voice-${L.id}`;
-let voiceSlot = (() => { try { return localStorage.getItem(VOICE_KEY) === 'm' ? 'm' : 'f'; } catch { return 'f'; } })();
-const SPK_ICON = '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path class="spk-b" d="M2.6 6.1v3.8h2.5l3.3 2.8V3.3L5.1 6.1z"/><path class="spk-w" d="M10.7 6a2.9 2.9 0 0 1 0 4M12.5 4.3a5.4 5.4 0 0 1 0 7.4"/></svg>';
+// 음성은 설정의 "기본 음성"(남성·여성)으로 만듦. 재생은 기본 음성 파일, 없으면 다른 음성 파일
+const SPK_ICON = '<svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path class="spk-b" d="M2.6 6.1v3.8h2.5l3.3 2.8V3.3L5.1 6.1z"/><path class="spk-w" d="M10.7 6a2.9 2.9 0 0 1 0 4M12.5 4.3a5.4 5.4 0 0 1 0 7.4"/></svg>';
 const azureOn = () => !!ttsState()?.azure?.connected;
+const useSlot = () => ttsState()?.azure?.use || 'm';
+/** 이 문장에서 들을 소리 { v, a } (없으면 null) */
+const pickAudio = (s) => {
+  const u = useSlot(), v = s?.audio?.[u] ? u : ['m', 'f'].find((x) => s?.audio?.[x]);
+  return v ? { v, a: s.audio[v] } : null;
+};
 const audioUrl = (sid, v, a) => `/api/audio/${sid}/${v}?lang=${L.id}&v=${encodeURIComponent(a.at || '')}`;
-/** 만들 문장: 이 음성 소리가 없거나 문장이 바뀐 것 */
-const needAudio = (sents) => sents.filter((s) => s.hi.trim() && (!s.audio?.[voiceSlot] || s.audio[voiceSlot].changed));
+/** 만들 문장: 소리가 없거나 문장이 바뀐 것 */
+const needAudio = (sents) => sents.filter((s) => { const p = pickAudio(s); return s.hi.trim() && (!p || p.a.changed); });
 
 function speakerHTML(s) {
-  const a = s.audio?.[voiceSlot];
+  const a = pickAudio(s)?.a;
   const title = a ? (a.changed ? '재생 · 문장이 바뀜' : '재생') : azureOn() ? '소리 만들기' : '듣기';
   return `<button type="button" class="spk${a ? ' has' : ''}${a?.changed ? ' changed' : ''}" data-act="speak" data-sid="${s.id}" title="${title}" aria-label="${title}">${SPK_ICON}</button>`;
 }
-function audioBarHTML() {
+function mkAudioHTML() {
   const need = azureOn() ? needAudio(state.day.sentences).length : 0;
-  return `<span class="vseg" role="group" aria-label="음성">${[['f', '여', '여성'], ['m', '남', '남성']].map(([v, t, full]) =>
-    `<button class="metabtn ${voiceSlot === v ? 'on' : ''}" data-act="voice" data-v="${v}" title="${full} 음성" aria-pressed="${voiceSlot === v}">${t}</button>`).join('')}</span>`
-    + `<button class="metabtn mkaudio" data-act="mkaudio" ${need ? '' : 'hidden'}>소리 만들기 ${need}</button>`;
+  return `<button class="metabtn mkaudio" data-act="mkaudio" ${need ? '' : 'hidden'}>소리 만들기 ${need}</button>`;
 }
 /** 스피커·머리 막대만 다시 그림 (문장 본문은 그대로) */
 function refreshAudioUI() {
@@ -444,7 +446,7 @@ const spkState = (sid) => (st) => {
   b?.classList.toggle('busy', st === 'loading');
 };
 async function makeSentAudio(sid) {
-  const r = await api('POST', `/api/audio/${sid}`, { voice: voiceSlot });
+  const r = await api('POST', `/api/audio/${sid}`, { voice: useSlot() });
   const s = findSent(sid);
   if (s) s.audio = r.audio;
   return r;
@@ -452,16 +454,16 @@ async function makeSentAudio(sid) {
 async function onSpeak(sid) {
   const s = findSent(sid);
   if (!s?.hi.trim()) return;
-  const a = s.audio?.[voiceSlot];
-  if (a) return playFile(audioUrl(sid, voiceSlot, a), { key: `s${sid}${voiceSlot}`, onState: spkState(sid) }).catch(() => {});
+  const p = pickAudio(s);
+  if (p) return playFile(audioUrl(sid, p.v, p.a), { key: `s${sid}${p.v}`, onState: spkState(sid) }).catch(() => {});
   if (!azureOn()) return speak(s.hi, { lang: L.id, provider: 'browser', onState: spkState(sid) }).catch((e) => toast(esc(e.message)));
   const b = $(`.sent[data-id="${sid}"] .spk`, main);
   b?.classList.add('busy');
   try {
     await makeSentAudio(sid);
     refreshAudioUI();
-    const made = findSent(sid)?.audio?.[voiceSlot];
-    if (made) playFile(audioUrl(sid, voiceSlot, made), { key: `s${sid}${voiceSlot}`, onState: spkState(sid) }).catch(() => {});
+    const made = pickAudio(findSent(sid));
+    if (made) playFile(audioUrl(sid, made.v, made.a), { key: `s${sid}${made.v}`, onState: spkState(sid) }).catch(() => {});
   } catch {} finally { $(`.sent[data-id="${sid}"] .spk`, main)?.classList.remove('busy'); }
 }
 // 하루치 한 번에 (머리의 "소리 만들기 N"). 만드는 중에 다시 누르면 멈춤
@@ -584,7 +586,7 @@ function toggleSentMenu(sentEl) {
   const m = document.createElement('div');
   m.className = 'smenu';
   // 소리: Azure가 연결돼 있으면 만들기·다시 만들기, 파일이 있으면 받기 (삭제 바로 위)
-  const s = findSent(sentEl.dataset.id), a = s?.audio?.[voiceSlot];
+  const s = findSent(sentEl.dataset.id), a = pickAudio(s);
   const audioItems = [
     ...(azureOn() && s?.hi.trim() ? [['aremake', a ? '소리 다시 만들기' : '소리 만들기', 'M2.6 6.1v3.8h2.5l3.3 2.8V3.3L5.1 6.1zM10.7 6a2.9 2.9 0 0 1 0 4M12.5 4.3a5.4 5.4 0 0 1 0 7.4']] : []),
     ...(a ? [['adl', '소리 파일 받기', 'M8 2.5v7.5M4.8 7 8 10.2 11.2 7M3 13.2h10']] : []),
@@ -1265,19 +1267,11 @@ main.addEventListener('click', async (e) => {
   if (act === 'ai') return toggleAI();
   if (act === 'bookmark') { await toggleBookmark(b).catch(() => {}); return; }
   if (act === 'speak') return onSpeak(Number(b.dataset.sid));
-  if (act === 'voice') {
-    voiceSlot = b.dataset.v;
-    try { localStorage.setItem(VOICE_KEY, voiceSlot); } catch {}
-    stopSpeak();
-    $$('.vseg .metabtn', main).forEach((x) => { const on = x.dataset.v === voiceSlot; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); });
-    refreshAudioUI();
-    return;
-  }
   if (act === 'mkaudio') return makeDayAudio(b);
   if (act === 'aremake' || act === 'adl') {
     closeSentMenu();
-    const a = findSent(sid)?.audio?.[voiceSlot];
-    if (act === 'adl') { if (a) location.href = audioUrl(sid, voiceSlot, a) + '&dl=1'; return; }
+    const p = pickAudio(findSent(sid));
+    if (act === 'adl') { if (p) location.href = audioUrl(sid, p.v, p.a) + '&dl=1'; return; }
     const sp = $(`.sent[data-id="${sid}"] .spk`, main);
     sp?.classList.add('busy');
     try { await makeSentAudio(Number(sid)); refreshAudioUI(); toast('소리를 다시 만들었어요'); } catch {} finally { $(`.sent[data-id="${sid}"] .spk`, main)?.classList.remove('busy'); }

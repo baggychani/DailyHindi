@@ -200,7 +200,7 @@ function openDb() {
     );
     CREATE INDEX IF NOT EXISTS idx_marks_sent ON marks(sentence_id);
   `);
-  // 문장 소리 파일: 문장마다 음성 자리(f 여성·m 남성) 하나씩. 파일은 기록 파일 옆 audio/<앱 이름>/ 에 (이 표는 이름·만든 글자만)
+  // 문장 소리 파일: 문장마다 음성 자리(m 남성·f 여성) 하나씩. 파일은 기록 파일 옆 audio/<앱 이름>/ 에 (이 표는 이름·만든 글자만)
   // text = 만들 때의 문장 (지금 문장과 다르면 "문장이 바뀜"), speaker = Azure 음성 이름
   db.exec(`
     CREATE TABLE IF NOT EXISTS audio (
@@ -1693,7 +1693,7 @@ ttsRoute('POST', '/api/tts/speak', async (_, body) => {
 // ───────────────────────── 문장 소리 파일 (audio.mjs: 이름·태그)
 // 파일: 기록 파일 옆 audio/<앱 이름>/261203-1_hi_f_mujhe-subah-ki-chaay.mp3 (기기 연동이면 연동 폴더 안 → 다른 컴퓨터도 그대로 씀)
 // 캐시(tts-cache)와 달리 지우기 전까지 남음. 백업(.db)에는 안 들어감 (기록에는 이름만, 없어졌으면 다시 만들면 됨)
-const VOICES = ['f', 'm'];
+const VOICES = ['m', 'f'];
 const audioDir = () => path.join(path.dirname(DB_PATH), 'audio', L.app);
 const speakerName = (v) => String(v).replace(/^[a-z]{2,3}-[A-Z]{2}-/, '').replace(/Neural$/, '').replace(/(?<=[a-z])(?=Multilingual)/, ' ');
 
@@ -1783,7 +1783,7 @@ route('GET', '/api/audio', () => {
   let files = 0, bytes = 0;
   for (const v of Object.values(au)) for (const a of Object.values(v)) { files++; bytes += a.bytes; }
   const st = TTS.status(L);
-  return { dir: audioDir(), files, bytes, usage: st.usage, connected: st.azure.connected, voices: st.azure.voices, sentences: sents.map((s) => ({ ...s, audio: au[s.id] || {} })) };
+  return { dir: audioDir(), files, bytes, usage: st.usage, connected: st.azure.connected, voices: st.azure.voices, use: st.azure.use, sentences: sents.map((s) => ({ ...s, audio: au[s.id] || {} })) };
 });
 
 const callbackPage = ({ ok, message }, nonce) => `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${APP_NAME} · ChatGPT</title>

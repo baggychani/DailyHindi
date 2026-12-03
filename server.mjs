@@ -1727,6 +1727,58 @@ function dropAudio(sid, voice) {
   }
 }
 
+// 관리 화면에서 지운 TTS 파일은 바로 없애지 않고 휴지통(audio/.trash/<앱 이름>/<묶음>/)으로 → 되돌리기. 7일 지나면 비움
+// (요금을 내고 만든 파일이라 실수로 지워도 살릴 수 있게)
+const trashRoot = () => path.join(path.dirname(DB_PATH), 'audio', '.trash', L.app);
+function emptyOldTrash() {
+  let list = [];
+  try { list = fs.readdirSync(trashRoot()); } catch { return; }
+  for (const d of list) {
+    const p = path.join(trashRoot(), d);
+    try { if (Date.now() - fs.statSync(p).mtimeMs > 7 * 864e5) fs.rmSync(p, { recursive: true, force: true }); } catch {}
+  }
+}
+function trashAudio(items) {
+  const id = `${Date.now().toString(36)}${randomUUID().slice(0, 6)}`.replace(/[^a-z0-9]/g, '');
+  const dir = path.join(trashRoot(), id), rows = [];
+  for (const it of items) {
+    for (const v of VOICES.includes(it?.voice) ? [it.voice] : VOICES) {
+      const a = Q.audioOne.get(Number(it?.id), v);
+      if (!a) continue;
+      const src = path.join(audioDir(), a.file);
+      if (fs.existsSync(src)) {
+        fs.mkdirSync(dir, { recursive: true });
+        fs.renameSync(src, path.join(dir, a.file));
+        rows.push(a);
+      }
+      Q.audioDel.run(a.sentence_id, v);
+    }
+  }
+  if (rows.length) fs.writeFileSync(path.join(dir, 'rows.json'), JSON.stringify(rows));
+  emptyOldTrash();
+  return rows.length ? { n: rows.length, undo: id } : { n: 0 };
+}
+function restoreAudio(id) {
+  if (!/^[a-z0-9]{6,40}$/.test(String(id))) throw httpErr(400, '되돌릴 묶음을 확인해 주세요.');
+  const dir = path.join(trashRoot(), id);
+  let rows;
+  try { rows = JSON.parse(fs.readFileSync(path.join(dir, 'rows.json'), 'utf8')); } catch { throw httpErr(404, '되돌릴 파일이 없어요.'); }
+  let n = 0;
+  tx(() => {
+    for (const a of rows) {
+      const src = path.join(dir, a.file);
+      // 문장이 지워졌거나 그사이 새로 만들었으면 건너뜀
+      if (!Q.get.get(a.sentence_id) || Q.audioOne.get(a.sentence_id, a.voice) || !fs.existsSync(src)) continue;
+      fs.mkdirSync(audioDir(), { recursive: true });
+      fs.renameSync(src, path.join(audioDir(), a.file));
+      Q.audioPut.run(a.sentence_id, a.voice, a.file, a.speaker, a.rate, a.text, a.bytes);
+      n++;
+    }
+  });
+  fs.rmSync(dir, { recursive: true, force: true });
+  return { n };
+}
+
 /** 문장 소리 만들기 (Azure, 보관함은 안 씀) → 파일 + 기록 */
 async function makeAudio(sid, voice) {
   if (!VOICES.includes(voice)) throw httpErr(400, '음성을 확인해 주세요.');
@@ -1759,6 +1811,7 @@ async function makeAudio(sid, voice) {
   return audioOf([now])[sid] || {};
 }
 
+route('POST', '/api/audio/restore', (_, body) => restoreAudio(body?.undo)); // :id 보다 먼저
 route('POST', '/api/audio/open', () => { fs.mkdirSync(audioDir(), { recursive: true }); openPath(audioDir()); return { ok: true }; }); // :id 보다 먼저
 // 만들기: 화면이 문장마다 하나씩 부름 (진행 막대·멈춤). 1분 제한·동시 2개는 tts.mjs가 지킴
 route('POST', '/api/audio/:id', async ({ id }, body) => ({ audio: await makeAudio(Number(id), body.voice || 'f'), usage: TTS.status(L).usage }));
@@ -1773,8 +1826,9 @@ route('GET', '/api/audio/:id/:voice', ({ id, voice }, _, url) => {
 // 지우기: { items: [{ id, voice? }] }
 route('DELETE', '/api/audio', (_, body) => {
   const items = Array.isArray(body?.items) ? body.items.slice(0, 5000) : [];
-  tx(() => { for (const it of items) dropAudio(Number(it.id), VOICES.includes(it.voice) ? it.voice : undefined); });
-  return { ok: true, n: items.length };
+  let r;
+  tx(() => { r = trashAudio(items); });
+  return { ok: true, ...r };
 });
 // 관리 화면: 모든 문장 + 소리, 폴더·합계·이번 달 사용량
 route('GET', '/api/audio', () => {

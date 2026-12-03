@@ -20,7 +20,7 @@
 | `public/ai.js` · `sync.js` · `memo.js` · `links.js` · `marks.js` · `tts.js` | ChatGPT 패널 · 연동 · 메모 칩 · 화살표 · 펜 · 소리 재생 |
 | `public/theme.js` · `themeset.js` · `reload.js` · `langmenu.js` | 테마 · 테마 예약 막대 · 자동 새로고침 반복 막기 · 언어 메뉴 |
 | `public/translit.js` | 싱할라·타밀 → 로마자 (파일 이름용, DOM 없음) |
-| `public/audiopage.js` | 사이드바 "소리" 관리 화면 |
+| `public/audiopage.js` | 사이드바 "TTS" 관리 화면 (지우기는 서버 휴지통 → 되돌리기) |
 | `public/ttsset.js` | 설정의 Azure TTS 카드 (ChatGPT 카드 부품 `.ai-card` 그대로) |
 
 - 서버가 import 하는 파일을 늘리면 `server.mjs`의 `SERVER_FILES`에도 넣기 (업데이트 감지·테스트가 확인).

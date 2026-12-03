@@ -263,8 +263,16 @@ test('문장 소리 파일: 이름·태그·재생·받기 · 순서 바뀌면 �
   assert.equal(list.use, 'm');
 
   // 지우기: 고른 것 · 문장을 지우면 그 소리도
-  await ok('DELETE', '/api/audio', { items: [{ id: a.id }] });
+  const gone = (await ok('DELETE', '/api/audio', { items: [{ id: a.id }] })).json;
+  assert.equal(gone.n, 1);
   assert.ok(!fs.existsSync(path.join(dir, `${yymmdd}-2_hi_f_mujhe-chaay-pasand-hai.mp3`)));
+  // 되돌리기: 휴지통에서 그대로 돌아옴 (한 번만)
+  assert.equal((await ok('POST', '/api/audio/restore', { undo: gone.undo })).json.n, 1);
+  assert.ok(fs.existsSync(path.join(dir, `${yymmdd}-2_hi_f_mujhe-chaay-pasand-hai.mp3`)));
+  assert.equal((await ok('GET', `/api/day/${D}`)).json.sentences.find((s) => s.id === a.id).audio.f.changed, true);
+  assert.equal((await call('POST', '/api/audio/restore', { undo: gone.undo })).status, 404);
+  assert.equal((await call('POST', '/api/audio/restore', { undo: '../x' })).status, 400);
+  await ok('DELETE', '/api/audio', { items: [{ id: a.id }] });
   await ok('DELETE', `/api/sentences/${b.id}`);
   assert.deepEqual(fs.readdirSync(dir), []);
 

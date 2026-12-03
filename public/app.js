@@ -422,12 +422,12 @@ const needAudio = (sents) => sents.filter((s) => { const p = pickAudio(s); retur
 
 function speakerHTML(s) {
   const a = pickAudio(s)?.a;
-  const title = a ? (a.changed ? '재생 · 문장이 바뀜' : '재생') : azureOn() ? '소리 만들기' : '듣기';
+  const title = a ? (a.changed ? '재생 · 문장이 바뀜' : '재생') : azureOn() ? 'TTS 만들기' : '듣기';
   return `<button type="button" class="spk${a ? ' has' : ''}${a?.changed ? ' changed' : ''}" data-act="speak" data-sid="${s.id}" title="${title}" aria-label="${title}">${SPK_ICON}</button>`;
 }
 function mkAudioHTML() {
   const need = azureOn() ? needAudio(state.day.sentences).length : 0;
-  return `<button class="metabtn mkaudio" data-act="mkaudio" ${need ? '' : 'hidden'}>소리 만들기 ${need}</button>`;
+  return `<button class="metabtn mkaudio" data-act="mkaudio" ${need ? '' : 'hidden'}>TTS 만들기 ${need}</button>`;
 }
 /** 스피커·머리 막대만 다시 그림 (문장 본문은 그대로) */
 function refreshAudioUI() {
@@ -437,7 +437,7 @@ function refreshAudioUI() {
   if (mk && !audioJob) {
     const need = azureOn() ? needAudio(state.day.sentences).length : 0;
     mk.hidden = !need;
-    mk.textContent = `소리 만들기 ${need}`;
+    mk.textContent = `TTS 만들기 ${need}`;
   }
 }
 const spkState = (sid) => (st) => {
@@ -486,7 +486,7 @@ async function makeDayAudio(btn) {
   } finally {
     audioJob = null;
     refreshAudioUI();
-    if (done) toast(`소리 ${done}개를 만들었어요`);
+    if (done) toast(`TTS ${done}개를 만들었어요`);
   }
 }
 
@@ -588,8 +588,8 @@ function toggleSentMenu(sentEl) {
   // 소리: Azure가 연결돼 있으면 만들기·다시 만들기, 파일이 있으면 받기 (삭제 바로 위)
   const s = findSent(sentEl.dataset.id), a = pickAudio(s);
   const audioItems = [
-    ...(azureOn() && s?.hi.trim() ? [['aremake', a ? '소리 다시 만들기' : '소리 만들기', 'M2.6 6.1v3.8h2.5l3.3 2.8V3.3L5.1 6.1zM10.7 6a2.9 2.9 0 0 1 0 4M12.5 4.3a5.4 5.4 0 0 1 0 7.4']] : []),
-    ...(a ? [['adl', '소리 파일 받기', 'M8 2.5v7.5M4.8 7 8 10.2 11.2 7M3 13.2h10']] : []),
+    ...(azureOn() && s?.hi.trim() ? [['aremake', a ? 'TTS 다시 만들기' : 'TTS 만들기', 'M2.6 6.1v3.8h2.5l3.3 2.8V3.3L5.1 6.1zM10.7 6a2.9 2.9 0 0 1 0 4M12.5 4.3a5.4 5.4 0 0 1 0 7.4']] : []),
+    ...(a ? [['adl', 'TTS 파일 받기', 'M8 2.5v7.5M4.8 7 8 10.2 11.2 7M3 13.2h10']] : []),
   ];
   const items = [...SENT_MENU.slice(0, -1), ...audioItems, SENT_MENU.at(-1)];
   m.innerHTML = items.map(([act, label, d]) =>
@@ -1274,7 +1274,7 @@ main.addEventListener('click', async (e) => {
     if (act === 'adl') { if (p) location.href = audioUrl(sid, p.v, p.a) + '&dl=1'; return; }
     const sp = $(`.sent[data-id="${sid}"] .spk`, main);
     sp?.classList.add('busy');
-    try { await makeSentAudio(Number(sid)); refreshAudioUI(); toast('소리를 다시 만들었어요'); } catch {} finally { $(`.sent[data-id="${sid}"] .spk`, main)?.classList.remove('busy'); }
+    try { await makeSentAudio(Number(sid)); refreshAudioUI(); toast('TTS를 다시 만들었어요'); } catch {} finally { $(`.sent[data-id="${sid}"] .spk`, main)?.classList.remove('busy'); }
     return;
   }
   if (act === 'scode') { closeSentMenu(); return openCodeModal(Number(sid)); }

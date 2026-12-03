@@ -51,7 +51,7 @@ export function themeSettingsHTML() {
   const mode = T()?.mode() || 'time';
   const [a, b] = T()?.sched() || [420, 1140];
   const knob = (k, m, icon, name) =>
-    `<span class="sk sk-${k ? 'moon' : 'sun'}" data-k="${k}" role="slider" tabindex="0" aria-label="${name} 시작" aria-valuemin="0" aria-valuemax="${DAY - STEP}" aria-valuenow="${m}" aria-valuetext="${hm(m)}">${icon}<span class="stip" aria-hidden="true">${hm(m)}</span></span>`;
+    `<span class="sk sk-${k ? 'moon' : 'sun'}" data-k="${k}" role="slider" tabindex="0" aria-label="${name} 시작" aria-valuemin="0" aria-valuemax="${DAY}" aria-valuenow="${m}" aria-valuetext="${hm(m)}">${icon}<span class="stip" aria-hidden="true">${hm(m)}</span></span>`;
   const ticks = Array.from({ length: 25 }, (_, h) =>
     `<i class="tk${h % 3 ? '' : ' major'}" style="left:${pos(h * 60)}"></i>${h % 3 ? '' : `<span style="left:${pos(h * 60)}">${String(h).padStart(2, '0')}</span>`}`).join('');
   return `<section class="set">
@@ -111,9 +111,11 @@ export function bindThemeSettings(root) {
     now.style.left = pos(d.getHours() * 60 + d.getMinutes());
     setTimeout(tick, 60000 - d.getSeconds() * 1000);
   };
+  // 0(00:00)과 1440(24:00)은 같은 시각, 막대 양 끝 어디든 둘 수 있음
   const put = (i, m, save) => {
-    m = ((Math.round(m / STEP) * STEP) % DAY + DAY) % DAY;
-    if (m === v[1 - i]) return;
+    m = Math.round(m / STEP) * STEP;
+    if (m < 0) m += DAY; else if (m > DAY) m -= DAY;
+    if (m % DAY === v[1 - i] % DAY) return;
     v = i ? [v[0], m] : [m, v[1]];
     draw();
     if (save) T()?.setSched(v[0], v[1]);
@@ -121,7 +123,7 @@ export function bindThemeSettings(root) {
   const at = (x) => {
     const r = track.getBoundingClientRect();
     const p = Math.min(1, Math.max(0, (x - r.left - 11) / (r.width - 22)));
-    return Math.min(DAY - STEP, Math.round((p * DAY) / STEP) * STEP); // 24:00은 00:00으로 튀지 않게 23:45까지
+    return Math.round((p * DAY) / STEP) * STEP;
   };
 
   // 막대 위에 올리면 그 자리 시각을 미리 보여 줌
@@ -165,7 +167,7 @@ export function bindThemeSettings(root) {
     if (!d) return;
     e.preventDefault();
     let m = v[i] + d;
-    if (m === v[1 - i]) m += d; // 겹치면 한 칸 건너뛰기
+    if (m % DAY === v[1 - i] % DAY) m += d; // 겹치면 한 칸 건너뛰기
     put(i, m, true);
   }));
 

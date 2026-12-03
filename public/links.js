@@ -113,7 +113,8 @@ export function drawLinks(hi, links = [], opt = {}) {
   const phrases = (opt.phrases || []).filter((p) => p.b > p.a);
   const list = [...links];
   if (opt.preview) list.push({ id: 'pv', ...opt.preview, dir: 'fwd', label: '', pv: true });
-  if (!list.length && !phrases.length) {
+  // 화살표·구 뜻이 없어도 뜻 아래 태그 줄이 있으면 아래 줄과 벌려야 해서 계속
+  if (!list.length && !phrases.length && !hi.querySelector('.gl > .tgs')) {
     if (!opt.fixLk) { setLineSpace(hi, new Map(), null); hi.style.paddingBottom = ''; }
     return;
   }
@@ -232,7 +233,8 @@ export function drawLinks(hi, links = [], opt = {}) {
       const g = geo(s.line, last);
       for (const i of s.idxs) { const w = m.words.get(i); w.b = Math.max(w.b, g.bottom); }
     }
-    for (const [line, h] of lineGl) if (h > m.gl.h + 1) below.set(line, Math.max(below.get(line) || 0, h - m.gl.h + 4));
+    // 뜻 아래 태그 줄: 늘어난 높이만큼 아래 줄을 밀어 뜻만 있는 줄과 같은 틈을 남김 (아래 줄 모음이 위로 솟아도 안 닿게)
+    for (const [line, h] of lineGl) if (h > m.gl.h + 1) below.set(line, Math.max(below.get(line) || 0, h - m.gl.h + 12));
     return { placed, below, geo };
   };
 

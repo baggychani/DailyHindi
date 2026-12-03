@@ -11,13 +11,14 @@
   function sched() {
     try {
       var v = (localStorage.getItem(SKEY) || '').split('-').map(Number);
-      if (v.length === 2 && v[0] !== v[1] && v.every(function (n) { return n >= 0 && n < 1440 && n % 1 === 0; })) return v;
+      // 1440(24:00)은 00:00과 같은 시각 — 막대 오른쪽 끝에 두려고 따로 받음
+      if (v.length === 2 && v[0] % 1440 !== v[1] % 1440 && v.every(function (n) { return n >= 0 && n <= 1440 && n % 1 === 0; })) return v;
     } catch (e) {}
     return DEF.slice();
   }
   function isDay(d) {
-    var s = sched(), m = d.getHours() * 60 + d.getMinutes();
-    return s[0] < s[1] ? m >= s[0] && m < s[1] : m >= s[0] || m < s[1];
+    var s = sched(), a = s[0] % 1440, b = s[1] % 1440, m = d.getHours() * 60 + d.getMinutes();
+    return a < b ? m >= a && m < b : m >= a || m < b;
   }
   function resolve(m) {
     if (m === 'light' || m === 'dark') return m;

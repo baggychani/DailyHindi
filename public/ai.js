@@ -384,75 +384,79 @@ export function bindSettings(root) {
     if (b?.dataset.ai === 'logout') logout();
   });
   let modelList = [];
-  // 생각 깊이 슬라이더: 그 모델이 받는 단계만. 고른 게 없으면(또는 그 모델이 안 받으면) 모델 기본값에 "기본" 표시, ↺ 로 기본으로
   const drawEffort = (modelId) => {
-    const box = card.querySelector('.eff');
     const m = modelList.find((x) => x.id === modelId);
     const show = !!m?.efforts?.length;
     card.querySelectorAll('[data-eff]').forEach((el) => { el.hidden = !show; });
-    if (!show) return;
-    const L = m.efforts, n = L.length;
-    const chosen = L.includes(ai.effort) ? ai.effort : '';
-    const start = Math.max(0, L.indexOf(chosen || m.defaultEffort || L[0]));
-    let pos = start, saved = start, saving = false;
-    box.innerHTML = `
-      <div class="eff-top"><b class="eff-name"></b><span class="eff-def" ${chosen ? 'hidden' : ''}>기본</span><span class="sp"></span>
-        <button class="eff-reset" data-ai="effreset" title="기본으로" ${chosen ? '' : 'hidden'}><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3.2 8a4.8 4.8 0 1 0 1.5-3.5M3.2 2.6v2.6h2.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
-      <div class="eff-track" role="slider" tabindex="0" aria-label="생각 깊이" aria-valuemin="0" aria-valuemax="${n - 1}">
-        <div class="eff-fill"></div>${L.map((_, k) => `<i style="--p:${n > 1 ? k / (n - 1) : 1}"></i>`).join('')}<span class="eff-knob"></span>
-      </div>`;
-    const track = box.querySelector('.eff-track'), name = box.querySelector('.eff-name'), dots = [...track.querySelectorAll('i')];
-    const setPos = (k) => {
-      pos = Math.max(0, Math.min(n - 1, k));
-      box.style.setProperty('--p', n > 1 ? pos / (n - 1) : 1);
-      box.classList.toggle('ultra', L[pos] === 'ultra');
-      name.textContent = effortName(L[pos]);
-      dots.forEach((d, j) => d.classList.toggle('on', j <= pos));
-      track.setAttribute('aria-valuenow', pos);
-      track.setAttribute('aria-valuetext', name.textContent);
-    };
-    const commit = async () => {
-      if (pos === saved || saving) return;
-      saving = true;
-      try {
-        Object.assign(ai, await C.api('PUT', '/api/ai/effort', { effort: L[pos] }));
-        saved = pos;
-        box.querySelector('.eff-def').hidden = true;
-        box.querySelector('.eff-reset').hidden = false;
-        C.toast(`생각 깊이: ${effortName(L[pos])}`);
-      } catch { setPos(saved); }
-      saving = false;
-      if (pos !== saved) commit(); // 저장하는 사이에 또 움직였으면
-    };
-    const commitSoon = debounce(commit, 400);
-    const at = (x) => { const r = track.getBoundingClientRect(); return Math.round(((x - r.left - 11) / Math.max(1, r.width - 22)) * (n - 1)); };
-    track.addEventListener('pointerdown', (e) => { track.setPointerCapture(e.pointerId); track.classList.add('drag'); setPos(at(e.clientX)); });
-    track.addEventListener('pointermove', (e) => { if (track.hasPointerCapture(e.pointerId)) setPos(at(e.clientX)); });
-    const up = () => { track.classList.remove('drag'); commit(); };
-    track.addEventListener('pointerup', up);
-    track.addEventListener('pointercancel', up);
-    track.addEventListener('keydown', (e) => {
-      const step = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[e.key];
-      const k = e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : step != null ? pos + step : null;
-      if (k == null) return;
-      e.preventDefault();
-      e.stopPropagation();
-      setPos(k);
-      commitSoon();
-    });
-    setPos(start);
+    if (show) mountEffort(card.querySelector('.eff'), m);
   };
   card.addEventListener('change', async (e) => {
     if (e.target.dataset.ai !== 'model') return;
     drawEffort(e.target.value);
     try { Object.assign(ai, await C.api('PUT', '/api/ai/model', { model: e.target.value })); C.toast('모델을 바꿨어요'); } catch {}
   });
-  card.addEventListener('click', async (e) => {
-    if (!e.target.closest('[data-ai="effreset"]')) return;
-    try { Object.assign(ai, await C.api('PUT', '/api/ai/effort', { effort: '' })); C.toast('생각 깊이를 기본으로 돌렸어요'); } catch { return; }
-    drawEffort(card.querySelector('[data-ai="model"]').value);
-  });
   draw();
+}
+// 생각 깊이 슬라이더 (설정 · 패널 모델 메뉴 공용): 그 모델이 받는 단계만. 고른 게 없으면(또는 그 모델이 안 받으면)
+// 모델 기본값에 "기본" 표시, ↺ 로 기본으로. onSaved: 저장한 뒤 (패널 머리 다시 그리기 등)
+function mountEffort(box, m, onSaved) {
+  const L = m.efforts, n = L.length;
+  const chosen = L.includes(ai.effort) ? ai.effort : '';
+  const start = Math.max(0, L.indexOf(chosen || m.defaultEffort || L[0]));
+  let pos = start, saved = start, saving = false;
+  box.innerHTML = `
+    <div class="eff-top"><b class="eff-name"></b><span class="eff-def" ${chosen ? 'hidden' : ''}>기본</span><span class="sp"></span>
+      <button class="eff-reset" title="기본으로" ${chosen ? '' : 'hidden'}><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3.2 8a4.8 4.8 0 1 0 1.5-3.5M3.2 2.6v2.6h2.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
+    <div class="eff-track" role="slider" tabindex="0" aria-label="생각 깊이" aria-valuemin="0" aria-valuemax="${n - 1}">
+      <div class="eff-fill"></div>${L.map((_, k) => `<i style="--p:${n > 1 ? k / (n - 1) : 1}"></i>`).join('')}<span class="eff-knob"></span>
+    </div>`;
+  const track = box.querySelector('.eff-track'), name = box.querySelector('.eff-name'), dots = [...track.querySelectorAll('i')];
+  const keepModel = (r) => { const model = ai.model; Object.assign(ai, r); ai.model ||= model; };
+  const setPos = (k) => {
+    pos = Math.max(0, Math.min(n - 1, k));
+    box.style.setProperty('--p', n > 1 ? pos / (n - 1) : 1);
+    box.classList.toggle('ultra', L[pos] === 'ultra');
+    name.textContent = effortName(L[pos]);
+    dots.forEach((d, j) => d.classList.toggle('on', j <= pos));
+    track.setAttribute('aria-valuenow', pos);
+    track.setAttribute('aria-valuetext', name.textContent);
+  };
+  const commit = async () => {
+    if (pos === saved || saving) return;
+    saving = true;
+    try {
+      keepModel(await C.api('PUT', '/api/ai/effort', { effort: L[pos] }));
+      saved = pos;
+      box.querySelector('.eff-def').hidden = true;
+      box.querySelector('.eff-reset').hidden = false;
+      C.toast(`생각 깊이: ${effortName(L[pos])}`);
+      onSaved?.();
+    } catch { setPos(saved); }
+    saving = false;
+    if (pos !== saved) commit(); // 저장하는 사이에 또 움직였으면
+  };
+  const commitSoon = debounce(commit, 400);
+  const at = (x) => { const r = track.getBoundingClientRect(); return Math.round(((x - r.left - 11) / Math.max(1, r.width - 22)) * (n - 1)); };
+  track.addEventListener('pointerdown', (e) => { track.setPointerCapture(e.pointerId); track.classList.add('drag'); setPos(at(e.clientX)); });
+  track.addEventListener('pointermove', (e) => { if (track.hasPointerCapture(e.pointerId)) setPos(at(e.clientX)); });
+  const up = () => { track.classList.remove('drag'); commit(); };
+  track.addEventListener('pointerup', up);
+  track.addEventListener('pointercancel', up);
+  track.addEventListener('keydown', (e) => {
+    const step = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[e.key];
+    const k = e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : step != null ? pos + step : null;
+    if (k == null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setPos(k);
+    commitSoon();
+  });
+  box.querySelector('.eff-reset').addEventListener('click', async () => {
+    try { keepModel(await C.api('PUT', '/api/ai/effort', { effort: '' })); C.toast('생각 깊이를 기본으로 돌렸어요'); } catch { return; }
+    mountEffort(box, m, onSaved);
+    onSaved?.();
+  });
+  setPos(start);
 }
 const debounce = (fn, ms) => { let t; return () => { clearTimeout(t); t = setTimeout(fn, ms); }; };
 const EFFORT_NAMES = { none: '안 함', minimal: '최소', low: '낮음', medium: '보통', high: '높음', xhigh: '매우 높음', max: '최대', ultra: '울트라' };
@@ -503,7 +507,6 @@ export function initAI(ctx) {
     <div class="ai-grip" title="너비 조절"></div>
     <div class="ai-h">
       <button class="ai-model" data-ai="models" title="모델·생각 깊이">${GPT_MARK}<b>ChatGPT</b><span class="ai-eff"></span>${IC.chev}</button>
-      <span class="ai-sub"></span>
       <span class="sp"></span>
       <button class="ibtn" data-ai="history" title="대화 목록">${IC.list}</button>
       <button class="ibtn" data-ai="new" title="새 대화">${IC.plus}</button>
@@ -713,14 +716,13 @@ async function openModels(anchor, refresh = false) {
   const cur = ai.model || pickedModel;
   const m = models.find((x) => x.id === cur);
   const effs = m?.efforts || [];
-  const chosen = effs.includes(ai.effort) ? ai.effort : '';
   const html = `<div class="aim-sec">모델</div>
     ${models.map((x) => `<button class="aim-row${x.id === cur ? ' on' : ''}" data-ai="pickmodel" data-v="${esc(x.id)}"><span>${esc(x.name)}</span>${x.id === cur ? IC.check : ''}</button>`).join('')}
-    ${effs.length ? `<div class="aim-sec">생각 깊이</div><div class="aim-chips">
-      <button class="aim-chip${chosen ? '' : ' on'}" data-ai="pickeff" data-v="">기본${m.defaultEffort ? ` · ${esc(effortName(m.defaultEffort))}` : ''}</button>
-      ${effs.map((v) => `<button class="aim-chip${v === chosen ? ' on' : ''}${v === 'ultra' ? ' ultra' : ''}" data-ai="pickeff" data-v="${esc(v)}">${esc(effortName(v))}</button>`).join('')}</div>` : ''}`;
-  if (refresh && menuOpen('models')) { panel.querySelector('.ai-menu').innerHTML = html; return; }
-  openMenu(anchor, html, 'models');
+    ${effs.length ? '<div class="aim-sec">생각 깊이</div><div class="aim-eff"><div class="eff"></div></div>' : ''}`;
+  if (refresh && menuOpen('models')) panel.querySelector('.ai-menu').innerHTML = html;
+  else openMenu(anchor, html, 'models');
+  const box = panel.querySelector('.ai-menu .eff');
+  if (box) mountEffort(box, m, drawHead);
 }
 const timeOf = (c) => (c.updated_at || '').slice(11, 16);
 function openHistory(anchor = panel.querySelector('[data-ai="history"]'), refresh = true) {
@@ -760,12 +762,6 @@ async function onClick(e) {
   if (act === 'pickmodel') {
     if (b.dataset.v === (ai.model || pickedModel)) return;
     try { Object.assign(ai, await C.api('PUT', '/api/ai/model', { model: b.dataset.v })); ai.model = b.dataset.v; } catch { return; }
-    drawHead();
-    return openModels(b, true);
-  }
-  if (act === 'pickeff') {
-    const keep = ai.model;
-    try { Object.assign(ai, await C.api('PUT', '/api/ai/effort', { effort: b.dataset.v })); ai.model ||= keep; ai.effort = b.dataset.v; } catch { return; }
     drawHead();
     return openModels(b, true);
   }
@@ -879,7 +875,6 @@ export function syncAI() {
     if (!P.busy) drawLog();
   }
   drawHead();
-  panel.querySelector('.ai-sub').textContent = fmtDate(day.date, 'short');
   panel.querySelector('[data-ai="code"]').hidden = !n;
   panel.querySelector('textarea').placeholder = n ? PH_STUDY : PH_MAKE;
 }
@@ -1005,7 +1000,7 @@ function drawLog() {
     ? msgs.map((m, i) => msgHTML(m, i, i === lastBot)).join('')
     : n
       ? `<div class="ai-empty"><p><b>${when} 문장</b>을 알고 있어요.</p>
-          <p>문장에서 단어를 고르고 물으면 그 단어 이야기로 알아들어요.</p>
+          <p>문장에서 단어를 고르고 물으면 그 단어에 대한 질문으로 이해해요.</p>
           ${sugs(n < 5 ? [...SUGGEST_STUDY.slice(0, 2), `오늘 문장과 이어지게 문장 ${5 - n}개 더 만들어 줘`] : SUGGEST_STUDY)}</div>`
       : `<div class="ai-empty"><p><b>${when} 공부할 문장을 같이 만들어요</b></p>
           <p>한국어 문장을 보내면 ${esc(C.L.name)}로 옮겨 드려요. 마음에 들면 버튼 하나로 ${when} 문장에 넣을 수 있어요.</p>

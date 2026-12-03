@@ -964,8 +964,6 @@ body.ai-resizing iframe { pointer-events: none; }
 .ai-eff:empty { display: none; }
 .ai-model.ultra .ai-eff { background: linear-gradient(90deg, #2f5fe0, #7c5cf0 55%, #c08cfa); -webkit-background-clip: text; background-clip: text; color: transparent; font-weight: 600; }
 .ai-model > svg:last-child { color: var(--faint); flex: none; }
-.ai-sub { margin-left: 2px; white-space: nowrap; }
-.ai-sub { font-size: 12.5px; color: var(--faint); }
 .ai-h .sp, .ai-links .sp { flex: 1; }
 .gpt-mark { width: 15px; height: 15px; flex: none; color: var(--accent); }
 .ai-log { flex: 1; min-height: 0; overflow: auto; padding: 16px 16px 8px; display: flex; flex-direction: column; gap: 14px; scrollbar-gutter: stable; }
@@ -1029,11 +1027,7 @@ body.ai-resizing iframe { pointer-events: none; }
 .aim-new > svg { color: var(--muted); }
 .aim-sent b { flex: none; width: 18px; font-size: 12px; color: var(--faint); font-weight: 600; font-variant-numeric: tabular-nums; }
 .aim-sent span { font-family: var(--hi), var(--ui); }
-.aim-chips { display: flex; flex-wrap: wrap; gap: 4px; padding: 2px 4px 4px; }
-.aim-chip { height: 28px; padding: 0 10px; border: 1px solid var(--chip-bd); border-radius: 14px; background: none; font-size: 12.5px; color: var(--muted); }
-.aim-chip:hover { background: var(--chip-hover); color: var(--text); }
-.aim-chip.on { background: var(--text); border-color: var(--text); color: var(--bg); font-weight: 600; }
-.aim-chip.ultra.on { background: linear-gradient(90deg, #2f5fe0, #7c5cf0 55%, #c08cfa); border-color: transparent; color: #fff; }
+.aim-eff { padding: 2px 4px 4px; }
 .aim-chat { display: flex; align-items: center; gap: 2px; border-radius: 6px; }
 .aim-chat:hover, .aim-chat.on { background: var(--hover); }
 .aim-open { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 6px 8px; border: 0; background: none; text-align: left; color: var(--text); }

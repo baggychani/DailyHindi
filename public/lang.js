@@ -19,7 +19,7 @@ export const LANGS = {
     rom: true,                           // 로마자 발음 줄
     fold: false,                         // 단어장에서 대소문자 같은 단어로 볼지 (라틴 문자)
     tagHint: '사격, 여격, 과거분사 등',
-    tts: { locale: 'hi-IN', voice: 'hi-IN-SwaraNeural', google: 'hi' }, // 소리: Azure 지역 코드·기본 음성, Google 언어 코드
+    tts: { locale: 'hi-IN', voice: 'hi-IN-SwaraNeural', google: 'hi', sample: 'नमस्ते, आज मौसम बहुत अच्छा है।' }, // 소리: Azure 지역 코드·기본 음성, Google 언어 코드, 미리 듣기 문장
     ex: {
       sent: 'मुझे सुबह की चाय बहुत पसंद है', ko: '나는 아침 차를 아주 좋아한다',
       word: 'चाय', g: 'f', gloss: '차', note: 'चाय पीना 차를 마시다',
@@ -43,7 +43,7 @@ export const LANGS = {
     rom: false,                          // 소리 나는 대로 읽어서 로마자 줄이 필요 없음
     fold: true,                          // Me / me 를 같은 단어로
     tagHint: '시제, 인칭, 재귀 등',
-    tts: { locale: 'es-ES', voice: 'es-ES-ElviraNeural', google: 'es' },
+    tts: { locale: 'es-ES', voice: 'es-ES-ElviraNeural', google: 'es', sample: 'Hola, hoy hace muy buen tiempo.' },
     ex: {
       sent: 'Me gusta mucho el té de la mañana', ko: '나는 아침 차를 아주 좋아한다',
       word: 'té', g: 'm', gloss: '차', note: 'tomar té 차를 마시다',

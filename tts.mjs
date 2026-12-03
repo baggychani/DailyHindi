@@ -6,7 +6,8 @@
 // - azure: 사용자 본인의 Azure Speech 키(BYOK). 품질이 가장 좋고 음성을 고를 수 있음. 글자 수만큼 사용자 Azure 요금
 //
 // 보안
-// - 키는 이 컴퓨터 data/tts.json 에만 (ChatGPT 토큰처럼). 화면에는 "있음"과 끝 4자리만 보냄. 기기 연동·백업에 안 들어감
+// - 키는 이 컴퓨터 data/tts.json 에만, 금고(secret.mjs)로 암호화해서 (ChatGPT 토큰처럼). 화면에는 "있음"과 끝 4자리만 보냄. 기기 연동·백업에 안 들어감
+// - 연결(connectAzure)할 때 음성 목록을 받아 보며 키·지역이 맞는지 확인하고, 맞을 때만 저장
 // - 지역(region)은 영문 소문자·숫자만: 주소(https://{지역}.tts…)에 들어가므로 다른 서버로 새지 않게
 // - 음성 이름도 형식 검사, 읽을 글자는 SSML 이스케이프 (글자로 SSML 명령을 끼워 넣지 못하게)
 // - 새로 만드는 요청은 1분에 PER_MIN번, 동시에 2개까지 (화면 버그가 Azure 요금을 쓰지 않게). 보관된 소리는 제한 없음
@@ -57,7 +58,7 @@ export function chunks(text, max = GOOGLE_CHUNK) {
   return out.filter(Boolean);
 }
 
-export function createTTS({ dir, log = () => {} }) {
+export function createTTS({ dir, vault, log = () => {} }) {
   const FILE = path.join(dir, 'tts.json');
   const CACHE = path.join(dir, 'tts-cache');
   const read = () => { try { return JSON.parse(fs.readFileSync(FILE, 'utf8')) || {}; } catch { return {}; } };
@@ -70,21 +71,33 @@ export function createTTS({ dir, log = () => {} }) {
     fs.renameSync(tmp, FILE);
   };
 
+  // 키: 파일에는 금고로 암호화한 모양(S.azure.key), 화면에는 끝 4자리(S.azure.tail)만. 처음 쓸 때 한 번 풂
+  if (typeof S.azure.key === 'string') S.azure.tail = S.azure.key.slice(-4);
+  let keyP = null;
+  const getKey = () => (keyP ||= (async () => {
+    const stored = S.azure.key, k = await vault.open(stored);
+    if (S.azure.key !== stored) return getKey(); // 푸는 사이에 새로 연결·끊음 → 그 값
+    if (S.azure.key && !k) { log('Azure 키를 풀지 못해 지움 (다시 연결 필요)'); delete S.azure.key; delete S.azure.tail; save(); }
+    else if (k && !vault.isSealed(S.azure.key)) { S.azure.key = await vault.seal(k); save(); } // 예전 평문 → 암호화
+    return k || '';
+  })());
+  if (S.azure.key) getKey().catch((e) => log('Azure 키 읽기 실패', e.message));
+
   const provider = () => (PROVIDERS.includes(S.provider) ? S.provider : 'browser');
   const rate = () => (RATES.includes(S.rate) ? S.rate : 0);
   const voiceOf = (L) => S.azure.voices[L.id] || L.tts.voice;
 
   /** 화면에 보낼 상태 (키는 끝 4자리만) */
   function status(L) {
-    const key = S.azure.key || '';
+    const hasKey = !!S.azure.key;
     return {
       provider: provider(), providers: PROVIDERS, rate: rate(), rates: RATES,
       lang: { id: L.id, locale: L.tts.locale },
-      azure: { region: S.azure.region || '', hasKey: !!key, keyTail: key ? key.slice(-4) : '', voice: voiceOf(L) },
+      azure: { connected: hasKey && !!S.azure.region, region: S.azure.region || '', hasKey, keyTail: hasKey ? S.azure.tail || '' : '', voice: voiceOf(L) },
     };
   }
 
-  /** 설정 바꾸기: { provider, rate, azure: { key, region, voice } } — 키는 보낼 때만 바뀜 ('' 이면 지움) */
+  /** 설정 바꾸기: { provider, rate, azure: { voice } } — 키·지역은 connectAzure로만 (확인한 뒤 저장) */
   function setSettings(body, L) {
     if (body.provider !== undefined) {
       if (!PROVIDERS.includes(body.provider)) throw new TtsError('소리 공급자를 확인해 주세요.');
@@ -96,16 +109,6 @@ export function createTTS({ dir, log = () => {} }) {
     }
     const a = body.azure;
     if (a && typeof a === 'object') {
-      if (a.region !== undefined) {
-        const r = String(a.region).trim().toLowerCase();
-        if (r && !REGION_RE.test(r)) throw new TtsError('Azure 지역은 영문 소문자와 숫자만 써요 (예: koreacentral).');
-        S.azure.region = r;
-      }
-      if (a.key !== undefined) {
-        const k = String(a.key).trim();
-        if (k && !/^[A-Za-z0-9]{20,100}$/.test(k)) throw new TtsError('Azure 키 형식이 맞지 않아요.');
-        if (k) S.azure.key = k; else delete S.azure.key;
-      }
       if (a.voice !== undefined) {
         const v = String(a.voice).trim();
         if (v && (!VOICE_RE.test(v) || !v.startsWith(L.tts.locale.split('-')[0] + '-'))) throw new TtsError('음성 이름을 확인해 주세요.');
@@ -133,16 +136,16 @@ export function createTTS({ dir, log = () => {} }) {
   }
 
   // ── 공급자
-  const azureBase = () => {
-    if (!S.azure.key || !S.azure.region) throw new TtsError('Azure 키와 지역을 먼저 넣어 주세요.', 400);
-    return AZURE.replace('{region}', S.azure.region).replace(/\/$/, '');
-  };
-  async function azureFetch(pathname, init = {}) {
+  const current = async () => ({ region: S.azure.region, key: await getKey() });
+  /** Azure 부르기. who: { region, key } (연결 확인할 때는 아직 저장 안 한 값) */
+  async function azureFetch(pathname, init = {}, who) {
+    const { region, key } = who || await current();
+    if (!key || !region) throw new TtsError('Azure를 먼저 연결해 주세요.', 400);
     let r;
     try {
-      r = await fetch(azureBase() + pathname, {
+      r = await fetch(AZURE.replace('{region}', region).replace(/\/$/, '') + pathname, {
         ...init, signal: AbortSignal.timeout(20000),
-        headers: { 'Ocp-Apim-Subscription-Key': S.azure.key, 'User-Agent': 'DailyLanguages', ...init.headers },
+        headers: { 'Ocp-Apim-Subscription-Key': key, 'User-Agent': 'DailyLanguages', ...init.headers },
       });
     } catch (e) {
       if (e instanceof TtsError) throw e;
@@ -165,13 +168,50 @@ export function createTTS({ dir, log = () => {} }) {
     });
     return Buffer.from(await r.arrayBuffer());
   }
-  /** 이 언어로 읽는 Azure 음성 목록 (키 확인도 겸함) */
-  async function voices(L) {
-    const r = await azureFetch('/cognitiveservices/voices/list');
+  /** 이 언어로 읽는 Azure 음성 목록 (키 확인도 겸함). 지역마다 한 번 받아 둠. name: 'Swara', gender: 'Female'|'Male'|'' */
+  const voiceLists = new Map();
+  async function allVoices(who) {
+    const region = who?.region || S.azure.region;
+    if (!who && voiceLists.has(region)) return voiceLists.get(region);
+    const r = await azureFetch('/cognitiveservices/voices/list', {}, who);
     const list = await r.json().catch(() => []);
-    return (Array.isArray(list) ? list : [])
-      .filter((v) => v.Locale === L.tts.locale && VOICE_RE.test(v.ShortName || ''))
-      .map((v) => ({ id: v.ShortName, name: v.LocalName || v.DisplayName || v.ShortName, gender: v.Gender || '' }));
+    const out = (Array.isArray(list) ? list : []).filter((v) => VOICE_RE.test(v.ShortName || ''));
+    voiceLists.set(region, out);
+    return out;
+  }
+  async function voices(L, who) {
+    return (await allVoices(who)).filter((v) => v.Locale === L.tts.locale).map((v) => ({
+      id: v.ShortName,
+      name: v.ShortName.slice(L.tts.locale.length + 1).replace(/Neural$/, '').replace(/(?<=[a-z])(?=Multilingual)/, ' '),
+      gender: v.Gender || '',
+    }));
+  }
+
+  /** 연결: 지역·키로 음성 목록을 받아 보고, 되면 저장하고 Azure로 읽게 함 */
+  async function connectAzure(body, L) {
+    const region = String(body?.region ?? '').trim().toLowerCase();
+    const key = String(body?.key ?? '').trim();
+    if (!REGION_RE.test(region)) throw new TtsError('지역 이름을 확인해 주세요 (예: koreacentral).');
+    if (!/^[A-Za-z0-9]{20,100}$/.test(key)) throw new TtsError('키 형식이 맞지 않아요.');
+    const list = await voices(L, { region, key });
+    S.azure.region = region;
+    S.azure.key = await vault.seal(key);
+    S.azure.tail = key.slice(-4);
+    keyP = Promise.resolve(key);
+    S.provider = 'azure';
+    save();
+    log('Azure 소리 연결', region);
+    return { ...status(L), voices: list };
+  }
+  /** 연결 끊기: 키를 지우고 브라우저 음성으로 (지역·고른 음성은 다시 연결할 때 쓰게 남김) */
+  function disconnectAzure(L) {
+    delete S.azure.key;
+    delete S.azure.tail;
+    keyP = Promise.resolve('');
+    if (S.provider === 'azure') S.provider = 'browser';
+    save();
+    log('Azure 소리 연결 끊음');
+    return status(L);
   }
   async function googleSpeak(text, L) {
     const parts = chunks(text);
@@ -254,5 +294,5 @@ export function createTTS({ dir, log = () => {} }) {
     } catch { return { files: 0, bytes: 0 }; }
   }
 
-  return { status, setSettings, voices, speak, clearCache, cacheInfo };
+  return { status, setSettings, voices, connectAzure, disconnectAzure, speak, clearCache, cacheInfo };
 }

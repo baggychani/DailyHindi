@@ -11,6 +11,7 @@ import { loadSync, syncChipHTML, openSyncModal, showSyncWall, releaseOnClose } f
 import { drawMarks, hasMark, drawBand, applyBreakSpace, drawGaps, fitGloss } from './marks.js';
 import { parseCode, toCode, promptFor, planApply, exampleCode } from './dhcode.js';
 import { themeSettingsHTML, bindThemeSettings } from './themeset.js';
+import { ttsSettingsHTML, bindTTSSettings } from './ttsset.js';
 import { ai, initAI, loadAI, syncAI, toggleAI, aiSelect, askForCode, askAboutSentence, settingsHTML as aiSettingsHTML, bindSettings as bindAISettings, AI_ICON } from './ai.js';
 
 const { BOOT_LANG, BOOT_START, BOOT_PICK, BOOT_FP } = BOOT;
@@ -423,8 +424,10 @@ async function renderSettings(my) {
     </section>
     ${themeSettingsHTML()}
     ${aiSettingsHTML()}
+    ${ttsSettingsHTML()}
   </div>`;
   bindAISettings(main);
+  bindTTSSettings(main, { api, L });
   bindThemeSettings(main);
   $('.scards', main).addEventListener('click', async (e) => {
     const b = e.target.closest('[data-start]');

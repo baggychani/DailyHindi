@@ -59,10 +59,7 @@ const call = async (method, url, b) => {
 const ok = async (...a) => { const r = await call(...a); assert.equal(r.status, 200, `${a[0]} ${a[1]} → ${r.status} ${r.text}`); return r; };
 const speak = (text, extra = {}) => call('POST', '/api/tts/speak', { text, lang: 'hi', ...extra });
 
-before(async () => {
-  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dailyhindi-tts-'));
-  fake = fakeServer();
-  await new Promise((r) => fake.listen(FPORT, '127.0.0.1', r));
+async function startServer() {
   proc = spawn(process.execPath, ['--no-warnings', 'server.mjs'], {
     cwd: ROOT, stdio: 'ignore',
     env: { ...process.env, PORT: String(PORT), DAILYHINDI_DATA: dir, DAILYHINDI_TTS_AZURE: `${FAKE}/{region}`, DAILYHINDI_TTS_GOOGLE: FAKE, DAILYHINDI_TTS_PER_MIN: '12' },
@@ -72,6 +69,12 @@ before(async () => {
     await new Promise((r) => setTimeout(r, 100));
   }
   throw new Error('test server did not start');
+}
+before(async () => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dailyhindi-tts-'));
+  fake = fakeServer();
+  await new Promise((r) => fake.listen(FPORT, '127.0.0.1', r));
+  await startServer();
 });
 after(() => {
   proc?.kill();
@@ -98,27 +101,40 @@ test('기본은 브라우저 음성 · 서버는 브라우저 음성을 만들�
   assert.equal((await speak('नमस्ते')).status, 400);
 });
 
-test('Azure 키: 화면에는 끝 4자리만 · 지역·키·음성 형식 검사 (주소에 끼워 다른 서버로 새지 않게)', async () => {
-  assert.equal((await call('PUT', '/api/tts', { azure: { region: 'evil.com/x' } })).status, 400);
-  assert.equal((await call('PUT', '/api/tts', { azure: { region: 'a@b' } })).status, 400);
-  assert.equal((await call('PUT', '/api/tts', { azure: { key: 'short' } })).status, 400);
+test('Azure 연결: 지역·키 형식 검사 (주소에 끼워 다른 서버로 새지 않게) → 음성 목록으로 확인된 것만 저장 · 화면에는 끝 4자리만', async () => {
+  const conn = (b) => call('POST', '/api/tts/azure', { lang: 'hi', ...b });
+  assert.equal((await conn({ region: 'evil.com/x', key: KEY })).status, 400);
+  assert.equal((await conn({ region: 'a@b', key: KEY })).status, 400);
+  assert.equal((await conn({ region: 'koreacentral', key: 'short' })).status, 400);
+  const bad = await conn({ region: 'koreacentral', key: 'b'.repeat(32) });
+  assert.equal(bad.status, 401);
+  assert.match(bad.text, /키나 지역/);
+  assert.equal((await ok('GET', '/api/tts')).json.azure.connected, false); // 틀린 키는 저장 안 함
+  assert.ok(!fs.existsSync(path.join(dir, 'tts.json')) || !fs.readFileSync(path.join(dir, 'tts.json'), 'utf8').includes('b'.repeat(32)));
   assert.equal((await call('PUT', '/api/tts', { provider: 'nope' })).status, 400);
   assert.equal((await call('PUT', '/api/tts', { rate: 7 })).status, 400);
-  const st = (await ok('PUT', '/api/tts', { lang: 'hi', provider: 'azure', rate: -20, azure: { region: 'KoreaCentral', key: KEY } })).json;
-  assert.deepEqual([st.provider, st.rate, st.azure.region, st.azure.hasKey, st.azure.keyTail], ['azure', -20, 'koreacentral', true, 'WXYZ']);
+  const st = (await ok('POST', '/api/tts/azure', { lang: 'hi', region: 'KoreaCentral', key: KEY })).json;
+  assert.deepEqual([st.provider, st.azure.connected, st.azure.region, st.azure.hasKey, st.azure.keyTail], ['azure', true, 'koreacentral', true, 'WXYZ']);
+  assert.deepEqual(st.voices.map((v) => [v.id, v.name, v.gender]), [['hi-IN-SwaraNeural', 'Swara', 'Female'], ['hi-IN-MadhurNeural', 'Madhur', 'Male']]);
   assert.ok(!JSON.stringify(st).includes(KEY));
   assert.ok(!(await call('GET', '/api/tts')).text.includes(KEY));
+  assert.equal((await ok('PUT', '/api/tts', { lang: 'hi', rate: -20 })).json.rate, -20);
   // 다른 언어 음성은 이 언어에 못 넣음 · 이상한 이름 거절
   assert.equal((await call('PUT', '/api/tts', { lang: 'hi', azure: { voice: 'es-ES-ElviraNeural' } })).status, 400);
   assert.equal((await call('PUT', '/api/tts', { lang: 'hi', azure: { voice: 'hi-IN-x"/><evil' } })).status, 400);
   assert.equal((await ok('PUT', '/api/tts', { lang: 'hi', azure: { voice: 'hi-IN-MadhurNeural' } })).json.azure.voice, 'hi-IN-MadhurNeural');
-  // 키는 data/tts.json 에만
-  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'tts.json'), 'utf8')).azure.key, KEY);
+  // 키는 data/tts.json 에만. Windows에서는 금고로 암호화 (파일에 키 글자가 없음)
+  const raw = fs.readFileSync(path.join(dir, 'tts.json'), 'utf8');
+  if (process.platform === 'win32') {
+    assert.ok(!raw.includes(KEY));
+    assert.match(JSON.parse(raw).azure.key.$enc, /^v1\./);
+  } else assert.equal(JSON.parse(raw).azure.key, KEY);
 });
 
 test('Azure 음성 목록: 이 언어 것만', async () => {
   const { voices } = (await ok('GET', '/api/tts/voices?lang=hi')).json;
   assert.deepEqual(voices.map((v) => v.id), ['hi-IN-SwaraNeural', 'hi-IN-MadhurNeural']);
+  assert.deepEqual((await ok('GET', '/api/tts/voices?lang=es')).json.voices.map((v) => v.name), ['Elvira']);
 });
 
 test('Azure 읽기: SSML(음성·빠르기, 글자는 이스케이프) → MP3, 같은 글은 보관한 것을 씀', async () => {
@@ -147,14 +163,16 @@ test('Google 읽기: 긴 글은 나눠 받아 이어 붙임 · 키 없음', asyn
   assert.equal(r.buf.length, got.reduce((s, g) => s + MP3.length + String(g.idx).length, 0));
 });
 
-test('읽을 글: 비었거나 너무 길면 거절 · 키가 틀리면 안내', async () => {
+test('읽을 글: 비었거나 너무 길면 거절 · 연결 끊으면 브라우저 음성으로', async () => {
   assert.equal((await speak('   ')).status, 400);
   assert.equal((await speak('x'.repeat(1001))).status, 400);
-  await ok('PUT', '/api/tts', { azure: { key: 'b'.repeat(32) } });
-  const bad = await speak('नया वाक्य');
-  assert.equal(bad.status, 401);
-  assert.match(bad.text, /키나 지역/);
-  await ok('PUT', '/api/tts', { azure: { key: KEY } });
+  const off = (await ok('DELETE', '/api/tts/azure')).json;
+  assert.deepEqual([off.provider, off.azure.connected, off.azure.region], ['browser', false, 'koreacentral']);
+  assert.ok(!('key' in JSON.parse(fs.readFileSync(path.join(dir, 'tts.json'), 'utf8')).azure));
+  const no = await speak('नया वाक्य', { provider: 'azure' });
+  assert.equal(no.status, 400);
+  assert.match(no.text, /먼저 연결/);
+  await ok('POST', '/api/tts/azure', { lang: 'hi', region: 'koreacentral', key: KEY });
 });
 
 test('남용 막기: 새로 만드는 요청은 1분에 정해진 수까지 (보관된 소리는 제한 없음)', async () => {
@@ -164,6 +182,17 @@ test('남용 막기: 새로 만드는 요청은 1분에 정해진 수까지 (보
   assert.equal((await speak('मुझे <चाय> & "पसंद"')).status, 200); // 보관된 것
   assert.equal((await ok('DELETE', '/api/tts/cache')).json.ok, true);
   assert.equal((await ok('GET', '/api/tts')).json.cache.files, 0);
+});
+
+test('서버를 다시 켜도 저장된 키를 풀어 씀 (금고 열쇠는 이 Windows 계정으로 잠김)', async () => {
+  proc.kill();
+  await new Promise((r) => setTimeout(r, 300));
+  await startServer();
+  const st = (await ok('GET', '/api/tts?lang=hi')).json;
+  assert.deepEqual([st.provider, st.azure.connected, st.azure.keyTail], ['azure', true, 'WXYZ']);
+  const n = F.azure.length;
+  await ok('POST', '/api/tts/speak', { text: 'फिर से', lang: 'hi' });
+  assert.equal(F.azure.length, n + 1);
 });
 
 test('소리: 다른 사이트에서 시키는 요청은 거절 (키로 요금이 나가지 않게)', async () => {

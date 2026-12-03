@@ -142,9 +142,13 @@ test('처음 로그인: 요청 주소의 값들 · 돌아오면 연결 · 토큰
   const s = await ok('GET', '/api/ai');
   assert.deepEqual([s.connected, s.email, s.name], [true, 'me@example.com', '배기찬']);
   assert.ok(!JSON.stringify(s).includes(F.access) && !JSON.stringify(s).includes(F.refresh), '토큰이 화면으로 나가면 안 됨');
-  // 토큰은 data/chatgpt.json 에만, 설정 파일(config.json)에는 없음
-  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'chatgpt.json'), 'utf8'));
-  assert.equal(saved.tokens.access, F.access);
+  // 토큰은 data/chatgpt.json 에만, 설정 파일(config.json)에는 없음. Windows에서는 암호화(DPAPI 금고)라 글자로 안 보임
+  const raw = fs.readFileSync(path.join(dir, 'chatgpt.json'), 'utf8'), saved = JSON.parse(raw);
+  if (process.platform === 'win32') {
+    assert.match(saved.tokens.$enc, /^v1./);
+    assert.ok(!raw.includes(F.access) && !raw.includes(F.refresh));
+    assert.ok(fs.existsSync(path.join(dir, 'secret.key')));
+  } else assert.equal(saved.tokens.access, F.access);
   assert.equal(saved.clientId, 'issued-abc');
   assert.ok(!fs.readFileSync(path.join(dir, 'config.json'), 'utf8').includes(F.access));
 });
@@ -210,7 +214,6 @@ test('질문: 다른 사이트의 요청 · 잘못된 대화는 거절', async (
 test('토큰이 거절되면 한 번 새로 받아서 다시', async () => {
   const n = F.refreshCount;
   F.access = 'rotated-away'; // OpenAI 쪽에서 지금 토큰을 더 이상 안 받음
-  F.refresh = JSON.parse(fs.readFileSync(path.join(dir, 'chatgpt.json'), 'utf8')).tokens.refresh;
   const ls = lines((await ask([{ role: 'user', text: '다시' }])).text);
   assert.equal(ls.at(-1).done, true);
   assert.equal(F.refreshCount, n + 1);

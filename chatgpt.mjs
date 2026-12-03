@@ -1,7 +1,7 @@
 // ChatGPT 연결 (OpenAI 'Sign in with ChatGPT') — 사용자의 ChatGPT 요금제 사용량으로 답을 받음. API 키 없음
 // - 로그인: OAuth + PKCE. 돌아오는 주소는 http://127.0.0.1:포트/auth/callback (OpenAI 규칙: localhost 말고 127.0.0.1, 경로 고정)
 // - 처음 로그인하면 OpenAI가 이 설치본의 client_id를 발급 → 저장해 두고 다음부터 씀
-// - 토큰은 이 컴퓨터 data/chatgpt.json 에만. 기기 연동 폴더·백업·화면으로 보내지 않음
+// - 토큰은 이 컴퓨터 data/chatgpt.json 에만, 금고(secret.mjs)로 암호화해서. 기기 연동 폴더·백업·화면으로 보내지 않음
 // - 질문은 서버가 대신 보냄 (화면 코드에는 토큰이 없음). 답은 조각조각(스트리밍) 화면으로 넘김
 // 테스트는 DAILYHINDI_AI_ISSUER / DAILYHINDI_AI_API 로 가짜 OpenAI 서버를 씀
 import fs from 'node:fs';
@@ -73,7 +73,7 @@ function idClaims(idToken) {
   try { return JSON.parse(Buffer.from(String(idToken).split('.')[1], 'base64url').toString('utf8')) || {}; } catch { return {}; }
 }
 
-export function createChatGPT({ dir, appName, log = () => {} }) {
+export function createChatGPT({ dir, appName, vault, log = () => {} }) {
   const FILE = path.join(dir, 'chatgpt.json');
   const read = () => { try { return JSON.parse(fs.readFileSync(FILE, 'utf8')) || {}; } catch { return {}; } };
   const S = read();
@@ -85,6 +85,25 @@ export function createChatGPT({ dir, appName, log = () => {} }) {
     fs.renameSync(tmp, FILE); // 한 번에 바꿔치기 (쓰다 꺼져도 반쯤 쓴 파일이 남지 않게)
   };
   save();
+
+  // 토큰: 파일에는 S.tokens(암호화된 모양), 쓰는 값은 T. 처음 쓸 때 한 번 풂 (예전 평문이면 암호화해서 다시 저장)
+  let T = null, tokP = null;
+  const sealSave = async () => {
+    const cur = T, sealed = await vault.seal(cur);
+    if (T !== cur) return; // 그 사이에 바뀜(로그아웃 등) → 그쪽이 저장함
+    if (cur) S.tokens = sealed; else delete S.tokens;
+    save();
+  };
+  const tokens = async () => {
+    await (tokP ||= (async () => {
+      const t = await vault.open(S.tokens);
+      if (S.tokens && !t) { log('ChatGPT 토큰을 풀지 못해 연결을 끊음'); forget(); return; }
+      T = t;
+      if (T && !vault.isSealed(S.tokens)) await sealSave();
+    })());
+    return T;
+  };
+  if (S.tokens) tokens().catch((e) => log('ChatGPT 토큰 읽기 실패', e.message)); // 서버가 켜질 때 미리 (첫 질문이 기다리지 않게)
 
   let disco = null;
   async function discovery() {
@@ -120,15 +139,15 @@ export function createChatGPT({ dir, appName, log = () => {} }) {
   }
 
   const keep = (j) => {
-    S.tokens = {
+    T = {
       access: j.access_token,
-      refresh: j.refresh_token || S.tokens?.refresh || null,
-      id: j.id_token || S.tokens?.id || null,
-      scope: j.scope || S.tokens?.scope || SCOPE,
+      refresh: j.refresh_token || T?.refresh || null,
+      id: j.id_token || T?.id || null,
+      scope: j.scope || T?.scope || SCOPE,
       expiresAt: Date.now() + (Number(j.expires_in) || 3600) * 1000,
     };
   };
-  const forget = () => { delete S.tokens; delete S.name; delete S.email; delete S.sub; save(); };
+  const forget = () => { T = null; delete S.tokens; delete S.name; delete S.email; delete S.sub; save(); };
 
   // ── 로그인 시작 / 돌아옴
   const pending = new Map(); // state → { verifier, nonce, redirect, clientId, at }
@@ -177,12 +196,13 @@ export function createChatGPT({ dir, appName, log = () => {} }) {
     }
     const c = idClaims(j.id_token);
     if (j.id_token && c.nonce && c.nonce !== p.nonce) return { ok: false, message: '로그인 확인값이 맞지 않아요. 다시 해 주세요.' };
+    await tokens(); // 예전 토큰 읽기가 끝난 뒤에 새 토큰으로 (나중에 덮이지 않게)
     S.clientId = clientId;
     keep(j);
     S.sub = c.sub || null;
     S.name = c.name || null;
     S.email = c.email || null;
-    save();
+    await sealSave();
     log('ChatGPT 연결');
     return { ok: true, message: 'ChatGPT와 연결됐어요.' };
   }
@@ -190,10 +210,11 @@ export function createChatGPT({ dir, appName, log = () => {} }) {
   // ── 토큰 (만료 2분 전이면 새로 받음, 동시에 여러 번 받지 않게 하나로 묶음)
   let refreshing = null;
   async function refresh() {
-    if (!S.tokens?.refresh || !S.clientId) { forget(); throw notConnected(); }
+    const t = await tokens();
+    if (!t?.refresh || !S.clientId) { forget(); throw notConnected(); }
     try {
-      keep(await tokenRequest({ grant_type: 'refresh_token', client_id: S.clientId, refresh_token: S.tokens.refresh, resource: RESOURCE }));
-      save();
+      keep(await tokenRequest({ grant_type: 'refresh_token', client_id: S.clientId, refresh_token: t.refresh, resource: RESOURCE }));
+      await sealSave();
     } catch (e) {
       if (REFRESH_DEAD.has(e.oauth) || e.httpStatus === 401) {
         log('ChatGPT 토큰 만료 — 다시 로그인 필요', e.oauth || e.httpStatus);
@@ -204,12 +225,13 @@ export function createChatGPT({ dir, appName, log = () => {} }) {
     }
   }
   async function accessToken(force = false) {
-    if (!S.tokens?.access) throw notConnected();
-    if (force || S.tokens.expiresAt - Date.now() < 2 * 60 * 1000) {
+    const t = await tokens();
+    if (!t?.access) throw notConnected();
+    if (force || t.expiresAt - Date.now() < 2 * 60 * 1000) {
       refreshing ||= refresh().finally(() => { refreshing = null; });
       await refreshing;
     }
-    return S.tokens.access;
+    return T.access;
   }
 
   /** OpenAI API 호출. 401이면 토큰을 한 번 새로 받아 다시 */
@@ -300,7 +322,7 @@ export function createChatGPT({ dir, appName, log = () => {} }) {
   }
 
   async function logout() {
-    const refreshToken = S.tokens?.refresh;
+    const refreshToken = (await tokens().catch(() => null))?.refresh;
     if (refreshToken && S.clientId) {
       try {
         const d = await discovery();
@@ -320,7 +342,7 @@ export function createChatGPT({ dir, appName, log = () => {} }) {
   }
 
   function status() {
-    return { connected: !!S.tokens?.access, name: S.name || null, email: S.email || null, model: S.model || null, effort: S.effort || '', welcomed: !!S.welcomed, usageUrl: USAGE_URL };
+    return { connected: !!S.tokens, name: S.name || null, email: S.email || null, model: S.model || null, effort: S.effort || '', welcomed: !!S.welcomed, usageUrl: USAGE_URL };
   }
   function setModel(id) {
     if (typeof id !== 'string' || !/^[\w.:-]{1,100}$/.test(id)) throw new AiError('other', '모델 이름을 확인해 주세요.', 400);

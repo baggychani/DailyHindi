@@ -12,6 +12,7 @@ import { parseCode } from './public/dhcode.js';
 import { LANGS, LANG_IDS, langOf, foldKey, APP_NAME } from './public/lang.js';
 import { createChatGPT, AiError, CALLBACK_PATH, browserCandidates } from './chatgpt.mjs';
 import { createTTS, TtsError } from './tts.mjs';
+import { createVault } from './secret.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUB = path.join(ROOT, 'public');
@@ -1602,7 +1603,9 @@ route('POST', '/api/lang/start', (_, body) => {
 
 // ───────────────────────── ChatGPT 연결 (chatgpt.mjs)
 // 언어·기록 파일과 상관없음 (free, anyLang). 토큰은 화면으로 안 보냄
-const GPT = createChatGPT({ dir: DATA, appName: APP_NAME, log });
+// 금고: ChatGPT 토큰·Azure 키를 파일에 암호화해서 씀 (secret.mjs)
+const VAULT = createVault({ dir: DATA, log });
+const GPT = createChatGPT({ dir: DATA, appName: APP_NAME, vault: VAULT, log });
 const aiRoute = (method, pattern, handler) => route(method, pattern, async (...a) => {
   try { return await handler(...a); } catch (e) { if (e instanceof AiError) throw httpErr(e.status, e.message); throw e; }
 }, { free: true, anyLang: true });
@@ -1642,7 +1645,7 @@ aiRoute('POST', '/api/ai/chat', (_, body) => {
 });
 // ───────────────────────── 소리 (tts.mjs)
 // 기록 파일과 상관없음 (free). 언어는 지금 언어 또는 보낸 lang. 키는 화면으로 안 보냄
-const TTS = createTTS({ dir: DATA, log });
+const TTS = createTTS({ dir: DATA, vault: VAULT, log });
 const ttsLang = (v) => LANGS[v] || L;
 const ttsRoute = (method, pattern, handler) => route(method, pattern, async (...a) => {
   try { return await handler(...a); } catch (e) { if (e instanceof TtsError) throw httpErr(e.status, e.message); throw e; }
@@ -1651,6 +1654,9 @@ ttsRoute('GET', '/api/tts', (_, __, url) => ({ ...TTS.status(ttsLang(url.searchP
 ttsRoute('PUT', '/api/tts', (_, body) => TTS.setSettings(body, ttsLang(body.lang)));
 ttsRoute('GET', '/api/tts/voices', async (_, __, url) => ({ voices: await TTS.voices(ttsLang(url.searchParams.get('lang'))) }));
 ttsRoute('DELETE', '/api/tts/cache', () => TTS.clearCache());
+// Azure 연결: { region, key, lang } → 확인되면 저장 + 그 언어 음성 목록 / 끊기
+ttsRoute('POST', '/api/tts/azure', (_, body) => TTS.connectAzure(body, ttsLang(body.lang)));
+ttsRoute('DELETE', '/api/tts/azure', (_, __, url) => TTS.disconnectAzure(ttsLang(url.searchParams.get('lang'))));
 // 읽기: { text, lang?, provider? } → MP3 (화면이 받아서 재생하고 이 창에서 다시 씀)
 ttsRoute('POST', '/api/tts/speak', async (_, body) => {
   const { buf, cached } = await TTS.speak(body.text, ttsLang(body.lang), { provider: body.provider });
@@ -1867,7 +1873,7 @@ server.on('error', (e) => {
 //   기록 파일·연동 표시를 내려놓은 뒤 새 서버를 띄우고 이 서버는 끝냄. 문법 오류면 예전 서버를 계속 씀
 // - 화면 파일만 바뀜: 버전(APP_FP)만 바꿈 → 화면이 알아채고 새로 고침
 // 서버가 import 하는 파일을 늘리면 SERVER_FILES에도 넣어야 함 (테스트가 확인)
-const SERVER_FILES = ['server.mjs', 'chatgpt.mjs', 'tts.mjs', 'public/shared.js', 'public/dhcode.js', 'public/lang.js'];
+const SERVER_FILES = ['server.mjs', 'chatgpt.mjs', 'tts.mjs', 'secret.mjs', 'public/shared.js', 'public/dhcode.js', 'public/lang.js'];
 const WATCH_MS = Number(process.env.DAILYHINDI_WATCH_MS) || 5000;
 const clientFiles = () => { try { return fs.readdirSync(PUB).filter((f) => /\.(js|css|html)$/.test(f)).sort().map((f) => `public/${f}`); } catch { return []; } };
 function hashFiles(files) {

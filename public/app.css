@@ -1107,8 +1107,15 @@ body.ai-resizing iframe { pointer-events: none; }
 .ai-who span { display: block; font-size: 12.5px; color: var(--muted); }
 /* 모델·생각 깊이: 이름 칸 너비를 맞춘 두 칸 */
 .ai-opts { display: grid; grid-template-columns: auto minmax(0, 260px); align-items: center; gap: 12px 14px; width: 100%; font-size: 13.5px; color: var(--muted); }
-.ai-opts select { height: 32px; width: 100%; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--text); font: 13.5px var(--ui); padding: 0 8px; }
+.ai-opts select, .ai-opts input { height: 32px; width: 100%; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--text); font: 13.5px var(--ui); padding: 0 8px; }
 .ai-lab.eff-lab { align-self: start; padding-top: 9px; }
+/* Azure TTS 카드 (ChatGPT 카드 부품 그대로) */
+.tts-mark { width: 20px; height: 20px; flex: none; color: var(--accent); }
+.tts-voice { display: flex; gap: 6px; min-width: 0; }
+.tts-voice select { flex: 1; min-width: 0; }
+.tts-play { width: 32px; padding: 0; justify-content: center; flex: none; color: var(--accent); }
+.tts-play.busy { opacity: 0.55; }
+.ai-links .btn[data-tts="cache"] { margin-left: -12px; }
 /* 생각 깊이 슬라이더 */
 .eff { --p: 0; --c: var(--accent); display: flex; flex-direction: column; gap: 7px; padding: 8px 10px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
 .eff-top { display: flex; align-items: center; gap: 6px; height: 22px; }

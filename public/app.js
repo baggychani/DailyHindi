@@ -11,7 +11,7 @@ import { loadSync, syncChipHTML, openSyncModal, showSyncWall, releaseOnClose } f
 import { drawMarks, hasMark, drawBand, applyBreakSpace, drawGaps, fitGloss } from './marks.js';
 import { parseCode, toCode, promptFor, planApply, exampleCode } from './dhcode.js';
 import { themeSettingsHTML, bindThemeSettings } from './themeset.js';
-import { ttsSettingsHTML, bindTTSSettings } from './ttsset.js';
+import { ttsSettingsHTML, bindTTSSettings, makeLabel } from './ttsset.js';
 import { loadTTS, ttsState, speak, playFile } from './tts.js';
 import { renderAudioPage } from './audiopage.js';
 import { ai, initAI, loadAI, syncAI, toggleAI, aiSelect, askForCode, askAboutSentence, settingsHTML as aiSettingsHTML, bindSettings as bindAISettings, AI_ICON } from './ai.js';
@@ -99,7 +99,7 @@ function parseRoute() {
   if (h === '/saved') return { name: 'saved' };
   if (h === '/audio') return { name: 'audio' };
   if (h.startsWith('/help')) return { name: 'help' };
-  if (h === '/settings') return { name: 'settings' };
+  if (h === '/settings' || h.startsWith('/settings/')) return { name: 'settings', sec: h.split('/')[2] || '' }; // #/settings/tts → TTS 칸으로
   // focus=문장-단어 (단어 팝업) 또는 문장-시작-끝 (구 뜻 팝업)
   const m = h.match(/^\/day\/(\d{4}-\d{2}-\d{2})(?:\?(?:focus=(\d+)-(\d+)(?:-(\d+))?|sent=(\d+)))?/);
   return { name: 'day', date: m ? m[1] : todayStr(), focus: m?.[2] ? { sid: Number(m[2]), idx: Number(m[3]), b: m[4] != null ? Number(m[4]) : null } : null, sent: m?.[5] };
@@ -190,9 +190,8 @@ function renderSide() {
   $('#goToday').classList.toggle('on', cur === today);
   $('#goVocab').classList.toggle('on', state.route.name === 'vocab');
   $('#goSaved').classList.toggle('on', state.route.name === 'saved');
-  $('#goAudio').classList.toggle('on', state.route.name === 'audio');
   $('#goHelp').classList.toggle('on', state.route.name === 'help');
-  $('#goSettings').classList.toggle('on', state.route.name === 'settings');
+  $('#goSettings').classList.toggle('on', state.route.name === 'settings' || state.route.name === 'audio'); // TTS 파일 관리는 설정 안
   $('#vocabLabel').textContent = state.stats?.words || '';
 
   let html = '', month = '';
@@ -256,7 +255,6 @@ $('#days').addEventListener('click', (e) => {
 $('#goToday').addEventListener('click', () => (location.hash = `/day/${todayStr()}`));
 $('#goVocab').addEventListener('click', () => (location.hash = '/vocab'));
 $('#goSaved').addEventListener('click', () => (location.hash = '/saved'));
-$('#goAudio').addEventListener('click', () => (location.hash = '/audio'));
 $('#goHelp').addEventListener('click', () => (location.hash = '/help'));
 $('#goSettings').addEventListener('click', () => (location.hash = '/settings'));
 // 날짜 고르기: 오늘까지만 (앱을 켜 둔 채 날이 바뀔 수 있으니 열 때마다 다시 정함)
@@ -427,17 +425,20 @@ function speakerHTML(s) {
 }
 function mkAudioHTML() {
   const need = makeV() ? needAudio(state.day.sentences).length : 0;
-  return `<button class="metabtn mkaudio" data-act="mkaudio" ${need ? '' : 'hidden'}>TTS 만들기 ${need}</button>`;
+  // 옆의 작은 이름표 = 지금 만들 음성 (말풍선에 엔진·성별·속도, 누르면 설정 TTS로)
+  const lab = makeLabel(ttsState());
+  return `<span class="mkwrap" ${need ? '' : 'hidden'}><button class="metabtn mkaudio" data-act="mkaudio">TTS 만들기 ${need}</button>`
+    + `${lab ? `<a class="via hastip" href="#/settings/tts" data-tip="${esc(lab.full)}">${esc(lab.name)}</a>` : ''}</span>`;
 }
 /** 스피커·머리 막대만 다시 그림 (문장 본문은 그대로) */
 function refreshAudioUI() {
   if (state.route.name !== 'day' || !state.day) return;
   for (const s of state.day.sentences) { const b = $(`.sent[data-id="${s.id}"] .spk`, main); if (b) b.outerHTML = speakerHTML(s); }
-  const mk = $('.meta .mkaudio', main);
-  if (mk && !audioJob) {
+  const wrap = $('.meta .mkwrap', main);
+  if (wrap && !audioJob) {
     const need = makeV() ? needAudio(state.day.sentences).length : 0;
-    mk.hidden = !need;
-    mk.textContent = `TTS 만들기 ${need}`;
+    wrap.hidden = !need;
+    $('.mkaudio', wrap).textContent = `TTS 만들기 ${need}`;
   }
 }
 const spkState = (sid) => (st) => {
@@ -521,6 +522,7 @@ async function renderSettings(my) {
   </div>`;
   bindAISettings(main);
   bindTTSSettings(main, { api, L });
+  if (state.route.sec) $(`#set-${state.route.sec}`, main)?.scrollIntoView({ block: 'start' });
   bindThemeSettings(main);
   $('.scards', main).addEventListener('click', async (e) => {
     const b = e.target.closest('[data-start]');

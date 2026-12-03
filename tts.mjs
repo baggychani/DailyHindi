@@ -28,7 +28,7 @@ const CACHE_MAX = 300 * 1024 * 1024;
 export const TEXT_MAX = 1000;     // 한 번에 읽을 글자 수 (문장 하나는 넉넉히)
 const GOOGLE_CHUNK = 200;         // Google 한 번에 받는 글자 수
 export const PROVIDERS = ['browser', 'google', 'azure'];
-export const RATES = [-50, -40, -30, -20, -10, 0, 10, 20, 30]; // 말 빠르기 (%)
+export const RATES = [-50, -40, -30, -20, -10, 0, 10, 20, 30, 40, 50]; // 말 빠르기 (%) → 0.5× ~ 1.5× (Google은 느리게만 됨)
 
 export class TtsError extends Error {
   constructor(message, status = 400) { super(message); this.status = status; }

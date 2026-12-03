@@ -1,4 +1,4 @@
-// TTS 관리 화면 (사이드바 > TTS): 모든 문장의 TTS 파일을 날짜별로 보고, 골라서 한 번에 만들기, 폴더 열기
+// TTS 파일 관리 화면 (설정 > TTS > 파일 관리, #/audio): 모든 문장의 TTS 파일을 날짜별로 보고, 골라서 한 번에 만들기, 폴더 열기
 // 만들기는 설정의 "기본 음성"으로, 문장마다 하나씩 서버에 부탁 (진행 표시·멈춤). 요금이 나가므로 먼저 글자 수를 보여 주고 확인
 // 지우기는 아래 막대의 ⋯ 메뉴 안에만 + 한 번 더 묻고 + 서버 휴지통으로 (알림의 되돌리기로 살림)
 import { $, $$ } from './dom.js';
@@ -70,11 +70,12 @@ export async function renderAudioPage(main, ctx) {
   main.innerHTML = '<div class="page au-page"></div>';
   const page = main.firstElementChild;
   function draw() {
-    const who = !data.make ? '<a href="#/settings">TTS 엔진 고르기</a>'
+    const who = !data.make ? '<a href="#/settings/tts">TTS 엔진 고르기</a>'
       : data.make === 'g' ? '<span>Google 번역</span>'
       : `<span>Azure · 이번 달 ${(data.usage?.chars || 0).toLocaleString()}자</span>`;
     page.innerHTML = `
-      <h1 class="title">TTS</h1>
+      <div class="crumb"><a href="#/settings/tts">설정</a> › TTS</div>
+      <h1 class="title">TTS 파일</h1>
       <div class="meta"><span>파일 ${data.files}개 · ${size(data.bytes)}</span><span class="dot"></span>${who}
         <span class="sp"></span><button class="btn" data-a="open">폴더 열기</button></div>
       <div class="au-tools">

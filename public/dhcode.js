@@ -526,7 +526,7 @@ export function specFor(L) {
   const E = L.ex;
   return `## 문법 (한 줄에 명령 하나, # 으로 시작하면 주석)
 sentence 2                                  이 아래는 2번 문장
-word 단어 g=m gloss="뜻" lemma="원형" tag="태그" note="설명"  단어 성별(m/f)·뜻·원형·태그·메모. 필요한 것만 써도 됨
+${L.gender ? 'word 단어 g=m gloss="뜻" lemma="원형" tag="태그" note="설명"  단어 성별(m/f)·뜻·원형·태그·메모. 필요한 것만 써도 됨' : 'word 단어 gloss="뜻" lemma="원형" tag="태그" note="설명"      단어 뜻·원형·태그·메모. 필요한 것만 써도 됨'}
                                             원형: 활용된 단어의 사전형 (${E.lemmaWord} → ${E.lemma}). 단어장은 원형으로 묶임. 그대로면 안 씀
                                             태그: 형태·문법 같은 아주 짧은 꼬리표 (${L.tagHint}). 하나에 한 단어, 쉼표로 여러 개
 phrase "단어 단어" gloss="뜻" tag="태그" note="설명"  이어진 여러 단어(구·숙어)의 뜻·태그
@@ -564,7 +564,7 @@ export function exampleCode(L) {
   return `(문장: ${E.sent})
 sentence 1
 # 단어
-word ${E.word} g=${E.g} gloss="${E.gloss}"
+word ${E.word}${L.gender ? ` g=${E.g}` : ''} gloss="${E.gloss}"
 word ${E.tagWord} gloss="${E.tagGloss}" tag="${E.tag}"
 # 구와 펜
 phrase "${E.phrase}" gloss="${E.phraseGloss}"
@@ -610,8 +610,7 @@ export function promptFor(sentences, only, pron, L, known) {
 - 답은 코드 블록 하나로만. 설명은 코드 안에 # 주석으로.
 - 뜻·메모는 한국어로. 메모에는 공부한 핵심(문법·용법)을 적어 줘.
 ${WRITE_RULES}
-- 명사는 성별(g=m/f)을 꼭 적어 줘.
-- 활용된 단어는 사전형을 lemma로 (메모가 아니라 lemma 칸에).
+${L.gender ? '- 명사는 성별(g=m/f)을 꼭 적어 줘.\n' : ''}- 활용된 단어는 사전형을 lemma로 (메모가 아니라 lemma 칸에).
 - 뜻이 아닌 형태·문법 정보(${L.tagHint})는 gloss가 아니라 tag로.
 - 단어는 문장에 쓰인 글자 그대로 쓰고, 헷갈리면 @번호를 써.
 - 적용하면 이 코드가 그 문장의 표시 전체가 돼(코드에 없는 표시는 지워져). 지금 표시 중 남길 것도 빠짐없이 다시 써 줘.

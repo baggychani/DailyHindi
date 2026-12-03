@@ -121,6 +121,7 @@ button { font: inherit; color: inherit; cursor: pointer; user-select: none; -web
 .scard.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); background: var(--card); }
 .scard .flag, .scard-ic { display: block; height: 24px; margin-bottom: 8px; }
 .scard .flag img { display: block; width: 36px; height: 24px; object-fit: cover; border-radius: 4px; box-shadow: 0 0 0 1px rgba(0, 0, 0, .1); }
+.scard .flag img.fit { object-fit: contain; } /* 3:2가 아닌 국기: 자르지 않고 남는 곳은 flagBg 색 */
 .scard-ic svg { display: block; width: 24px; height: 24px; fill: none; stroke: var(--muted); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .scard b { font-size: 14px; font-weight: 600; line-height: 1.3; }
 .scard .scard-n { font-family: "Instrument Serif", Georgia, serif; font-size: 20px; font-weight: 400; line-height: 1.1; }
@@ -963,6 +964,9 @@ textarea.pop-note { min-height: 120px; resize: none; overflow-y: auto; }
 
 /* 언어별 글자: 스페인어는 라틴 문자라 본문 글꼴(Pretendard)로 */
 html[data-lang="es"] { --hi: "Pretendard Variable", Pretendard, -apple-system, "Segoe UI", sans-serif; }
+/* 싱할라어·타밀어: Windows에 든 글꼴 (Nirmala UI가 둘 다 있음) */
+html[data-lang="si"] { --hi: "Nirmala UI", "Iskoola Pota", "Noto Sans Sinhala", sans-serif; }
+html[data-lang="ta"] { --hi: "Nirmala UI", "Latha", "Noto Sans Tamil", sans-serif; }
 
 /* 저절로 새로고침이 반복돼 멈췄을 때 */
 #stuck { position: fixed; top: 0; left: 0; right: 0; z-index: 90; background: var(--danger); color: #fff; text-align: center; padding: 8px; font-size: 13.5px; }
@@ -1116,6 +1120,28 @@ body.ai-resizing iframe { pointer-events: none; }
 .tts-play { width: 32px; padding: 0; justify-content: center; flex: none; color: var(--accent); }
 .tts-play.busy { opacity: 0.55; }
 .ai-links .btn[data-tts="cache"] { margin-left: -12px; }
+/* 키 칸: 금고처럼 — 보안 용지 같은 잔 빗금 바탕 · 자물쇠 · 점 글자. 형식이 맞으면 고리가 내려와 잠김 */
+.vk {
+  display: flex; align-items: center; gap: 8px; height: 32px; min-width: 0; padding: 0 10px 0 9px;
+  border: 1px solid var(--line); border-radius: 6px; color: var(--muted);
+  background: repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in srgb, var(--accent) 8%, transparent) 5px 6px), var(--card);
+  transition: border-color .15s, box-shadow .15s, color .2s;
+}
+.vk:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+.vk[data-ok] { color: var(--ok); }
+.vk-lock { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; overflow: visible; }
+.vk-lock rect { fill: color-mix(in srgb, currentColor 16%, transparent); }
+.vk-sh { transform: translateY(-2px); transition: transform .3s cubic-bezier(.3, 1.7, .5, 1); }
+.vk[data-ok] .vk-sh { transform: none; }
+.ai-opts .vk input {
+  flex: 1; min-width: 0; height: 100%; border: 0; border-radius: 0; background: none; padding: 0; outline: none;
+  font: 15px/1 ui-monospace, Consolas, monospace; letter-spacing: 3px; color: var(--text); caret-color: var(--accent);
+  user-select: none; -webkit-user-select: none;
+}
+.ai-opts .vk input::placeholder { font: 13px var(--ui); letter-spacing: 0; color: var(--faint); }
+.vk.sealed { width: fit-content; max-width: 100%; color: var(--ok); }
+.vk.sealed code { font: 13px ui-monospace, Consolas, monospace; letter-spacing: 1px; color: var(--text); white-space: nowrap; }
+.vk-tag { font-size: 11px; font-weight: 600; padding: 2px 6px; border-radius: 4px; color: var(--ok); background: color-mix(in srgb, var(--ok) 13%, transparent); white-space: nowrap; }
 /* 생각 깊이 슬라이더 */
 .eff { --p: 0; --c: var(--accent); display: flex; flex-direction: column; gap: 7px; padding: 8px 10px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
 .eff-top { display: flex; align-items: center; gap: 6px; height: 22px; }

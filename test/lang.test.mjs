@@ -6,9 +6,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { todayStr, tokenize, parsePaste, DEV } from '../public/shared.js';
-import { LANGS } from '../public/lang.js';
-import { specFor, promptFor, parseCode } from '../public/dhcode.js';
+import { todayStr, tokenize, wordsOf, parsePaste, DEV } from '../public/shared.js';
+import { LANGS, foldKey } from '../public/lang.js';
+import { specFor, promptFor, parseCode, exampleCode } from '../public/dhcode.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const PORT = 6900 + Math.floor(Math.random() * 90);
@@ -51,6 +51,28 @@ test('표시 코드 설명·AI 요청문은 그 언어 예문으로', () => {
   assert.deepEqual(errors, []);
 });
 
+test('모든 언어: 예시 표시 코드가 그 언어 예문에 그대로 들어맞음 · 성별 없는 언어는 g= 안 씀', () => {
+  for (const L of Object.values(LANGS)) {
+    const E = L.ex;
+    const sents = [{ id: 1, hi: E.sent, words: [] }, { id: 2, hi: E.sent, words: [] }];
+    const code = exampleCode(L).split('\n').filter((l) => !l.startsWith('(문장:')).join('\n');
+    assert.deepEqual(parseCode(code, sents).errors, [], `${L.id} 예시`);
+    for (const w of [E.word, E.tagWord, E.one, E.from, E.to, E.rangeA, E.rangeB]) assert.ok(tokenize(E.sent).some((t) => t.text === w), `${L.id}: ${w}`);
+    for (const p of [E.phrase, E.span]) assert.ok(foldKey(L, E.sent).includes(foldKey(L, p)), `${L.id}: ${p}`);
+    assert.equal(E.cut.replaceAll(' / ', ' '), E.sent, `${L.id} cut`);
+    assert.ok(L.tts.sample && L.tts.voice.startsWith(L.tts.locale + '-'), `${L.id} tts`);
+    if (!L.gender) {
+      assert.ok(!/ g=/.test(exampleCode(L)) && !specFor(L).includes('성별(g=m/f)') && !promptFor([{ id: 1, hi: E.sent, ko: '' }], null, {}, L).includes('성별(g=m/f)'), `${L.id} 성별`);
+    }
+  }
+});
+
+test('싱할라어·타밀어 글자 나누기: 모음 기호(결합 문자)가 단어에서 떨어지지 않음', () => {
+  assert.deepEqual(wordsOf(LANGS.si.ex.sent).map((w) => w.text), ['මම', 'උදේට', 'තේ', 'බොන්න', 'හරිම', 'කැමතියි']);
+  assert.deepEqual(wordsOf('வணக்கம், நண்பா.').map((w) => w.text), ['வணக்கம்', 'நண்பா']);
+  assert.deepEqual(parsePaste('안녕\nආයුබෝවන්'),[{ ko: '안녕', hi: 'ආයුබෝවන්' }]);
+});
+
 test('언어 바꾸기: 기록 파일이 따로, 서로 안 섞임', async () => {
   // 처음 켬: 어느 언어도 기본이 아님 → 언어부터 고르게 함 (기록 파일도 안 만듦)
   assert.match((await fetch(B + '/boot.js').then((r) => r.text())), /BOOT_PICK = true/);
@@ -78,7 +100,7 @@ test('언어 바꾸기: 기록 파일이 따로, 서로 안 섞임', async () =>
   await call('POST', '/api/lang', { lang: 'hi' });
   assert.equal((await call('GET', `/api/day/${DATE}`)).json.sentences[0].hi, 'मुझे चाय पसंद है।');
   const langs = (await call('GET', '/api/lang')).json.langs;
-  assert.deepEqual(langs.map((x) => [x.id, x.has]), [['hi', true], ['es', true]]);
+  assert.deepEqual(langs.map((x) => [x.id, x.has]), [['hi', true], ['es', true], ['si', false], ['ta', false]]);
   assert.equal((await call('POST', '/api/lang', { lang: 'xx' })).status, 400);
 });
 

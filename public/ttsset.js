@@ -4,7 +4,22 @@ import { esc } from './shared.js';
 import { loadTTS, speak, stopSpeak } from './tts.js';
 
 const PORTAL = 'https://portal.azure.com/#create/Microsoft.CognitiveServicesSpeechServices';
-const REGIONS = ['koreacentral', 'japaneast', 'japanwest', 'eastasia', 'southeastasia', 'centralindia', 'eastus', 'westus2', 'westeurope', 'northeurope', 'uksouth'];
+// Azure Speech 지역 (포털 '키 및 엔드포인트'의 위치/지역 값)
+const REGIONS = [
+  ['아시아·태평양', ['koreacentral', 'japaneast', 'japanwest', 'eastasia', 'southeastasia', 'centralindia', 'jioindiawest', 'australiaeast']],
+  ['미국', ['eastus', 'eastus2', 'centralus', 'northcentralus', 'southcentralus', 'westcentralus', 'westus', 'westus2', 'westus3']],
+  ['유럽', ['westeurope', 'northeurope', 'uksouth', 'francecentral', 'germanywestcentral', 'italynorth', 'norwayeast', 'swedencentral', 'switzerlandnorth', 'switzerlandwest']],
+  ['기타', ['canadacentral', 'brazilsouth', 'southafricanorth', 'uaenorth', 'qatarcentral']],
+];
+const regionOptions = (cur) => {
+  const known = REGIONS.some(([, list]) => list.includes(cur));
+  return (cur && !known ? `<option value="${esc(cur)}" selected>${esc(cur)}</option>` : '')
+    + REGIONS.map(([g, list]) => `<optgroup label="${g}">${list.map((r) => `<option value="${r}" ${r === cur ? 'selected' : ''}>${r}</option>`).join('')}</optgroup>`).join('');
+};
+// 키 칸 자물쇠: 고리(.vk-sh)가 올라가 있으면 열림, 키 형식이 맞으면 내려와 잠김
+const LOCK = '<svg class="vk-lock" viewBox="0 0 16 16" aria-hidden="true"><path class="vk-sh" d="M5.2 7V5.2a2.8 2.8 0 0 1 5.6 0V7"/><rect x="3.4" y="7" width="9.2" height="7" rx="1.6"/><path class="vk-hole" d="M8 9.6v1.8"/></svg>';
+const KEY_OK = /^[A-Za-z0-9]{20,100}$/;
+const sealedKey = (tail) => `<span class="vk sealed" data-ok>${LOCK}<code>•••• •••• •••• ${esc(tail)}</code><span class="vk-tag">암호화됨</span></span>`;
 const MARK = '<svg class="tts-mark" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 6v4h2.6L8.5 13V3L5.1 6z" fill="currentColor"/><path d="M10.6 5.6a3.4 3.4 0 0 1 0 4.8M12.4 3.8a6 6 0 0 1 0 8.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
 const PLAY = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M5 3.2v9.6L12.6 8z" fill="currentColor"/></svg>';
 const STOP = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1" fill="currentColor"/></svg>';
@@ -15,6 +30,7 @@ const mb = (b) => (b < 1024 * 1024 ? `${Math.max(1, Math.round(b / 1024))}KB` : 
 export function ttsSettingsHTML() {
   return `<section class="set" id="set-tts">
     <h2>Azure TTS</h2>
+    <p class="set-sub">내 Azure 키로 단어·문장을 원어민 음성 파일로 만들어 읽어 주고, 이 컴퓨터에 저장해 다시 써요.</p>
     <div class="ai-card"></div>
   </section>`;
 }
@@ -30,16 +46,18 @@ export function bindTTSSettings(root, { api, L }) {
     card.innerHTML = `
       <div class="ai-opts">
         <label class="ai-lab" for="tts-region">지역</label>
-        <input id="tts-region" list="tts-regions" value="${esc(st.azure.region || '')}" placeholder="koreacentral" autocomplete="off" spellcheck="false" />
-        <datalist id="tts-regions">${REGIONS.map((r) => `<option value="${r}"></option>`).join('')}</datalist>
+        <select id="tts-region">${regionOptions(st.azure.region || 'koreacentral')}</select>
         <label class="ai-lab" for="tts-key">키</label>
-        <input id="tts-key" type="password" autocomplete="off" spellcheck="false" />
+        <span class="vk">${LOCK}<input id="tts-key" type="password" placeholder="붙여넣기" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" /></span>
       </div>
       <p class="ai-msg" hidden></p>
       <div class="ai-links"><a href="${PORTAL}" target="_blank" rel="noopener">키 받기</a><button class="btn primary" data-tts="connect">연결</button></div>`;
-    const go = q('[data-tts="connect"]');
+    const go = q('[data-tts="connect"]'), keyIn = q('#tts-key'), vk = keyIn.parentElement;
+    // 키는 넣기(붙여넣기)만: 복사·잘라내기·끌어내기·오른쪽 메뉴 막음 (password 칸이라 화면에도 안 보임)
+    for (const ev of ['copy', 'cut', 'dragstart', 'contextmenu']) keyIn.addEventListener(ev, (e) => e.preventDefault());
+    keyIn.addEventListener('input', () => vk.toggleAttribute('data-ok', KEY_OK.test(keyIn.value.trim())));
     const submit = async () => {
-      const region = q('#tts-region').value.trim().toLowerCase(), key = q('#tts-key').value.trim();
+      const region = q('#tts-region').value, key = keyIn.value.trim();
       if (!region || !key) { msg('지역과 키를 넣어 주세요.'); return; }
       go.disabled = true;
       go.textContent = '확인 중…';
@@ -48,6 +66,7 @@ export function bindTTSSettings(root, { api, L }) {
         const r = await fetch('/api/tts/azure', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ region, key, lang: L.id }) });
         if (!r.ok) throw new Error((await r.text()) || '연결하지 못했어요.');
         const st2 = await r.json();
+        keyIn.value = ''; // 화면에 남기지 않음
         await loadTTS(L.id);
         drawOn(st2, st2.voices);
       } catch (e) {
@@ -63,8 +82,9 @@ export function bindTTSSettings(root, { api, L }) {
   function drawOn(st, voices) {
     const a = st.azure;
     card.innerHTML = `
-      <div class="ai-who">${MARK}<div><b>Azure</b><span>${esc(a.region)} · ••••${esc(a.keyTail)}</span></div></div>
+      <div class="ai-who">${MARK}<div><b>Azure</b><span>${esc(a.region)}</span></div></div>
       <div class="ai-opts">
+        <span class="ai-lab">키</span>${sealedKey(a.keyTail)}
         <label class="ai-lab" for="tts-voice">음성</label>
         <div class="tts-voice"><select id="tts-voice" data-tts="voice" disabled><option>불러오는 중…</option></select><button class="btn tts-play" data-tts="play" title="미리 듣기" aria-label="미리 듣기">${PLAY}</button></div>
         <label class="ai-lab" for="tts-rate">속도</label>

@@ -419,7 +419,7 @@ async function renderSettings(my) {
       <p class="set-sub">바로가기로 켤 때 열 언어</p>
       <div class="scards">
         ${card('last', `<span class="scard-ic">${HISTORY_IC}</span><b>이어서 열기</b><small>마지막에 쓰던 언어</small>`)}
-        ${Object.values(LANGS).map((x) => card(x.id, `<span class="flag"><img src="${x.flag}" alt="" /></span><b class="scard-n">Daily<i>${esc(x.appIt)}</i></b><small>${esc(x.name)}</small>`, langVars(x))).join('')}
+        ${Object.values(LANGS).map((x) => card(x.id, `<span class="flag"><img src="${x.flag}" alt=""${x.flagBg ? ` class="fit" style="background:${x.flagBg}"` : ''} /></span><b class="scard-n">Daily<i>${esc(x.appIt)}</i></b><small>${esc(x.name)}</small>`, langVars(x))).join('')}
       </div>
     </section>
     ${themeSettingsHTML()}
@@ -1263,12 +1263,12 @@ async function openPop(sid, idx, el) {
 
   pop.innerHTML = `
     <div class="pop-h"><span class="pop-w" lang="${L.html}">${esc(tok.text)}</span><button class="pop-x" id="popClear" title="표시 지우기" aria-label="표시 지우기"><svg viewBox="0 0 20 20" width="16" height="16"><path d="M8.2 15.5 3.9 11.2a1.4 1.4 0 0 1 0-2l5.5-5.5a1.4 1.4 0 0 1 2 0l4.3 4.3a1.4 1.4 0 0 1 0 2l-6 6M7 7l6.2 6.2M8.2 15.5H16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
-    <div class="lbl"><span>성별</span></div>
+    ${L.gender ? `<div class="lbl"><span>성별</span></div>
     <div class="seg">
       <button data-g="" title="단축키 0">없음</button>
       <button data-g="m" title="단축키 M"><span class="g g-m">m</span>남성</button>
       <button data-g="f" title="단축키 F"><span class="g g-f">f</span>여성</button>
-    </div>
+    </div>` : ''}
     <div class="lbl"><span>뜻</span></div>
     <input class="in" id="popGloss" maxlength="120" value="${esc(popState.gloss)}" />
     <div class="pop-2">
@@ -1421,8 +1421,8 @@ document.addEventListener('keydown', (e) => {
   const typing = /INPUT|TEXTAREA/.test(document.activeElement?.tagName) || document.activeElement?.isContentEditable;
   if (typing) return;
   const k = e.key.toLowerCase();
-  if (k === 'm' || k === 'f') { e.preventDefault(); setGender(k); }
-  if (k === '0' || k === 'backspace') { e.preventDefault(); setGender(null); }
+  if (L.gender && (k === 'm' || k === 'f')) { e.preventDefault(); setGender(k); }
+  if (L.gender && (k === '0' || k === 'backspace')) { e.preventDefault(); setGender(null); }
   if (k === 'enter') { e.preventDefault(); closePop(); }
 });
 window.addEventListener('resize', closePop);
@@ -1608,7 +1608,9 @@ function codeRefHTML() {
       ['적용하면', '코드에 나온 문장의 표시가 코드 그대로. 지운 줄은 표시도 지워짐 (발음은 적은 것만)'],
     ])}
     ${helpSec('명령', [
-      [hc('word'), `단어 성별·뜻·태그·메모. ${hc(`word ${E.word} g=${E.g} gloss="${E.gloss}" note="${E.note}"`)} · 성별 지우기는 <code>g=-</code>`],
+      L.gender
+        ? [hc('word'), `단어 성별·뜻·태그·메모. ${hc(`word ${E.word} g=${E.g} gloss="${E.gloss}" note="${E.note}"`)} · 성별 지우기는 <code>g=-</code>`]
+        : [hc('word'), `단어 뜻·태그·메모. ${hc(`word ${E.word} gloss="${E.gloss}" note="${E.note}"`)}`],
       [hc('lemma='), `원형 (사전형). 단어장은 원형으로 묶임. ${hc(`word ${E.lemmaWord} gloss="${E.lemmaGloss}" lemma="${E.lemma}"`)}`],
       [hc('tag='), `태그 (쉼표로 여러 개, 빈 값이면 지우기). ${hc(`word ${E.tagWord} gloss="${E.tagGloss}" tag="${E.tag}"`)}`],
       [hc('vocab=no'), `word 줄 끝에 붙이면 단어장에 안 넣음. 뜻 없는 단어는 원래 안 들어감. ${hc(`word ${E.word} gloss="${E.gloss}" vocab=no`)}`],
@@ -1663,9 +1665,9 @@ function renderHelp() {
         ['빈 곳에서 끌기', '사각형에 걸친 단어 한꺼번에 선택 (한 문장 안). ' + k('Ctrl') + ' · ' + k('Shift') + '를 누르고 시작하면 추가'],
         [k('Esc') + ' · 빈 곳 클릭', '선택 해제'],
       ])}
-      ${sec('성별 · 뜻 · 메모', [
+      ${sec(L.gender ? '성별 · 뜻 · 메모' : '뜻 · 메모', [
         ['더블클릭', '단어 팝업 열기'],
-        [`${k('M')} ${k('F')} ${k('0')}`, '팝업에서 남성 / 여성 / 없음'],
+        ...(L.gender ? [[`${k('M')} ${k('F')} ${k('0')}`, '팝업에서 남성 / 여성 / 없음']] : []),
         [k('Enter') + ' · ' + k('Esc'), '팝업 닫기 (입력 내용은 자동 저장)'],
         ['원형', '활용된 단어의 사전형. 적으면 단어장에서 원형으로 묶임'],
         ['태그', `${L.tagHint} 같은 짧은 꼬리표. 쉼표로 여러 개 적을 수 있고, 단어 뜻 아래에 작게 표시`],
@@ -1786,7 +1788,7 @@ async function renderVocab(my) {
           <svg viewBox="0 0 16 16" width="14" height="14"><circle cx="7" cy="7" r="4.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.4 10.4 14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
           <input id="vq" type="search" placeholder="검색" value="${esc(vocabUI.q)}" autocomplete="off" />
         </label>
-        <div class="chips">${chip('m', `${badge('m')} 남성`)}${chip('f', `${badge('f')} 여성`)}${chip('none', '성별 없음')}${nph ? chip('ph', '구') : ''}</div>
+        <div class="chips">${L.gender ? `${chip('m', `${badge('m')} 남성`)}${chip('f', `${badge('f')} 여성`)}${chip('none', '성별 없음')}` : ''}${nph ? chip('ph', '구') : ''}</div>
         <span class="sp"></span>
         ${allTags.length ? `<select id="vtag" class="sel"><option value="">모든 태그</option>${allTags.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join('')}</select>` : ''}
         <select id="vsort" class="sel">
@@ -1799,7 +1801,7 @@ async function renderVocab(my) {
       <div class="vtable">
         <div class="vhead"><span>단어</span><span>뜻</span><span title="이 단어가 나온 문장 수">등장</span><span>마지막</span></div>
         <div id="vlist"></div>
-      </div>` : `<div class="empty">아직 표시한 단어가 없어요.<br>문장에서 ${L.name} 단어를 더블클릭해 성별·뜻·메모를 적으면 여기에 모여요.</div>`}
+      </div>` : `<div class="empty">아직 표시한 단어가 없어요.<br>문장에서 ${L.name} 단어를 더블클릭해 ${L.gender ? '성별·' : ''}뜻·메모를 적으면 여기에 모여요.</div>`}
     </div>`;
   if (!items.length) return;
 

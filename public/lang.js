@@ -3,6 +3,7 @@
 // 기록은 언어마다 다른 파일(db)이라 서로 섞이지 않음
 //
 // 새 언어를 넣으려면: 아래에 항목 하나 추가 (예문 ex는 표시 코드 설명·사용법·AI 요청문에 쓰임, tts는 읽어 주기 소리)
+// 글꼴은 app.css·print.css의 html[data-lang="…"] { --hi } 에서, 국기는 public/flags (3:2, 비율이 다르면 flagBg로 위아래를 채움)
 
 export const LANGS = {
   hi: {
@@ -18,6 +19,7 @@ export const LANGS = {
     db: 'hindi.db',                      // 기록 파일 이름 (예전부터 이 이름)
     rom: true,                           // 로마자 발음 줄
     fold: false,                         // 단어장에서 대소문자 같은 단어로 볼지 (라틴 문자)
+    gender: true,                        // 명사 성별(m/f) 표시를 쓰는지
     tagHint: '사격, 여격, 과거분사 등',
     tts: { locale: 'hi-IN', voice: 'hi-IN-SwaraNeural', google: 'hi', sample: 'नमस्ते, आज मौसम बहुत अच्छा है।' }, // 소리: Azure 지역 코드·기본 음성, Google 언어 코드, 미리 듣기 문장
     ex: {
@@ -42,6 +44,7 @@ export const LANGS = {
     db: 'spanish.db',
     rom: false,                          // 소리 나는 대로 읽어서 로마자 줄이 필요 없음
     fold: true,                          // Me / me 를 같은 단어로
+    gender: true,
     tagHint: '시제, 인칭, 재귀 등',
     tts: { locale: 'es-ES', voice: 'es-ES-ElviraNeural', google: 'es', sample: 'Hola, hoy hace muy buen tiempo.' },
     ex: {
@@ -51,6 +54,56 @@ export const LANGS = {
       from: 'té', to: 'gusta', rangeA: 'el', rangeB: 'mañana', cut: 'Me gusta mucho / el té de la mañana',
       lemmaWord: 'fui', lemmaGloss: '갔다', lemma: 'ir', tagWord: 'gusta', tagGloss: '마음에 들다', tag: '3인칭',
       rom: '', far: 'si … entonces', chips: '{Me + gusta}', chipNote: "'나에게 마음에 들다' 구조 (gustar)",
+    },
+  },
+  si: {
+    id: 'si',
+    app: 'DailySinhala', appIt: 'Sinhala',
+    name: '싱할라어',
+    glyph: 'අ',
+    color: { text: '#8d153a', dark: '#e8698a', glyph: '#ffbe29' }, // 스리랑카 국기 적갈색·금색
+    flag: '/flags/srilanka.webp', flagBg: '#ffbe29', // 2:1 국기 → 위아래를 국기 테두리 금색으로
+    html: 'si',
+    locale: 'si',
+    alpha: 'අ→ෆ',
+    db: 'sinhala.db',
+    rom: false,                          // 로마자 줄은 아직 (싱할라 문자 로마자 변환기가 없음)
+    fold: false,
+    gender: false,                       // 남성·여성 명사 구분이 없음 (생물·무생물만)
+    tagHint: '여격, 시제, 존대 등',
+    tts: { locale: 'si-LK', voice: 'si-LK-ThiliniNeural', google: 'si', sample: 'ආයුබෝවන්, අද කාලගුණය ඉතා හොඳයි.' },
+    ex: {
+      sent: 'මම උදේට තේ බොන්න හරිම කැමතියි', ko: '나는 아침에 차 마시는 걸 아주 좋아한다',
+      word: 'තේ', g: '', gloss: '차', note: 'තේ කොළ 찻잎',
+      phrase: 'තේ බොන්න', phraseGloss: '차 마시기', span: 'හරිම කැමතියි', one: 'උදේට',
+      from: 'මම', to: 'කැමතියි', rangeA: 'තේ', rangeB: 'බොන්න', cut: 'මම උදේට / තේ බොන්න / හරිම කැමතියි',
+      lemmaWord: 'ගියා', lemmaGloss: '갔다', lemma: 'යනවා', tagWord: 'උදේට', tagGloss: '아침에', tag: '여격',
+      rom: '', far: 'එක්කෝ … නැත්නම්', chips: '{බොන්න + කැමතියි}', chipNote: "'~하는 걸 좋아하다' 구조 (부정사 + කැමති)",
+    },
+  },
+  ta: {
+    id: 'ta',
+    app: 'DailyTamil', appIt: 'Tamil',
+    name: '타밀어',
+    glyph: 'த',
+    color: { text: '#1d7a3a', dark: '#5fc982', glyph: '#f2b705' }, // 타밀나두 문장 초록·금색
+    flag: '/flags/tamilnadu.png',
+    html: 'ta',
+    locale: 'ta',
+    alpha: 'அ→ன',
+    db: 'tamil.db',
+    rom: false,                          // 로마자 줄은 아직
+    fold: false,
+    gender: false,                       // 명사에 남성·여성 문법 성이 없음 (사람·사물 구분은 동사 어미로)
+    tagHint: '여격, 시제, 인칭 등',
+    tts: { locale: 'ta-IN', voice: 'ta-IN-PallaviNeural', google: 'ta', sample: 'வணக்கம், இன்று வானிலை மிகவும் நன்றாக இருக்கிறது.' },
+    ex: {
+      sent: 'எனக்கு காலையில் தேநீர் குடிப்பது மிகவும் பிடிக்கும்', ko: '나는 아침에 차 마시는 걸 아주 좋아한다',
+      word: 'தேநீர்', g: '', gloss: '차', note: 'தேநீர் கடை 찻집',
+      phrase: 'தேநீர் குடிப்பது', phraseGloss: '차 마시기', span: 'மிகவும் பிடிக்கும்', one: 'காலையில்',
+      from: 'எனக்கு', to: 'பிடிக்கும்', rangeA: 'தேநீர்', rangeB: 'குடிப்பது', cut: 'எனக்கு காலையில் / தேநீர் குடிப்பது / மிகவும் பிடிக்கும்',
+      lemmaWord: 'போனேன்', lemmaGloss: '갔다', lemma: 'போ', tagWord: 'எனக்கு', tagGloss: '나에게', tag: '여격',
+      rom: '', far: 'ஒன்று … அல்லது', chips: '{எனக்கு + பிடிக்கும்}', chipNote: "'나에게 마음에 들다' 구조",
     },
   },
 };

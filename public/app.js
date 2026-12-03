@@ -413,6 +413,9 @@ function bookmarkHTML(id, saved) {
 const HISTORY_IC = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.6 12a7.4 7.4 0 1 0 2.2-5.25"/><path d="M4.4 4.3v3.8h3.8"/><path d="M12 8.2v4.1l2.7 1.6"/></svg>';
 const CARD_CK = '<svg class="scard-ck" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.4 3 3 6-6.4"/></svg>';
 
+const THEMES = [['time', '시간 따라'], ['light', '라이트'], ['dark', '다크'], ['system', '시스템']];
+const themeMode = () => window.appTheme?.mode() || 'time';
+
 async function renderSettings(my) {
   let start = BOOT_START;
   try { start = (await api('GET', '/api/lang')).start; } catch {}
@@ -429,9 +432,22 @@ async function renderSettings(my) {
         ${Object.values(LANGS).map((x) => card(x.id, `<span class="flag"><img src="${x.flag}" alt="" /></span><b class="scard-n">Daily<i>${esc(x.appIt)}</i></b><small>${esc(x.name)}</small>`, langVars(x))).join('')}
       </div>
     </section>
+    <section class="set">
+      <h2>화면</h2>
+      <p class="set-sub">시간 따라: 7시~19시 라이트, 그 밖엔 다크</p>
+      <div class="seg seg-theme">
+        ${THEMES.map(([v, label]) => `<button data-theme-pick="${v}" class="${v === themeMode() ? 'on' : ''}" aria-pressed="${v === themeMode()}">${label}</button>`).join('')}
+      </div>
+    </section>
     ${aiSettingsHTML()}
   </div>`;
   bindAISettings(main);
+  $('.seg-theme', main).addEventListener('click', (e) => {
+    const b = e.target.closest('[data-theme-pick]');
+    if (!b) return;
+    window.appTheme?.set(b.dataset.themePick);
+    $$('[data-theme-pick]', main).forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); });
+  });
   $('.scards', main).addEventListener('click', async (e) => {
     const b = e.target.closest('[data-start]');
     if (!b || b.classList.contains('on')) return;

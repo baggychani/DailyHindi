@@ -36,8 +36,8 @@
   --hi: "Noto Sans Devanagari", "Nirmala UI", "Mangal", sans-serif;
   color-scheme: light;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
+/* 다크: theme.js가 <html data-theme="dark">로 정함 (시간·직접 선택·시스템) */
+:root[data-theme="dark"] {
     --bg: #191919; --side: #202020; --card: #262626;
     --text: #e8e7e4; --muted: #9b9a97; --faint: #6b6a67;
     --line: rgba(255, 255, 255, 0.08); --hover: rgba(255, 255, 255, 0.055); --press: rgba(255, 255, 255, 0.09);
@@ -57,7 +57,6 @@
     --f: #f08fb0; --f-bg: rgba(230, 100, 145, 0.16);
     --shadow: 0 0 0 1px rgba(255, 255, 255, 0.07), 0 6px 24px rgba(0, 0, 0, 0.5);
     color-scheme: dark;
-  }
 }
 
 * { box-sizing: border-box; }
@@ -107,7 +106,7 @@ button { font: inherit; color: inherit; cursor: pointer; user-select: none; -web
 .lm-check { width: 15px; height: 15px; margin-left: auto; flex: none; fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 /* 언어 색: 이름의 Hindi·Spanish와 아이콘 글자 */
 .brand .bn i, .lm-n i, .credit .cn i { color: var(--lc, inherit); }
-@media (prefers-color-scheme: dark) { .brand .bn i, .lm-n i, .credit .cn i, .scard-n i { color: var(--lcd, inherit); } }
+:root[data-theme="dark"] .brand .bn i, :root[data-theme="dark"] .lm-n i, :root[data-theme="dark"] .credit .cn i, :root[data-theme="dark"] .scard-n i { color: var(--lcd, inherit); }
 /* 설정: 시작 언어 카드 (국기) */
 .set { margin-top: 18px; }
 .set h2 { font-size: 15px; font-weight: 600; margin: 0 0 2px; }
@@ -128,6 +127,7 @@ button { font: inherit; color: inherit; cursor: pointer; user-select: none; -web
 .scard small { font-size: 12px; color: var(--faint); }
 .scard-ck { position: absolute; top: 10px; right: 10px; width: 16px; height: 16px; fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; opacity: 0; }
 .scard.on .scard-ck { opacity: 1; }
+.seg.seg-theme { grid-template-columns: repeat(4, 1fr); max-width: 420px; }
 .logo {
   width: 24px; height: 24px; border-radius: 6px; background: #2b2a27; color: var(--lg, #f5efe6); /* 아이콘 글자는 언어 색 */
   display: grid; place-items: center; font-family: var(--hi); font-size: 15px; line-height: 1; padding-top: 1px;
@@ -663,7 +663,7 @@ mark { background: rgba(255, 212, 0, 0.35); color: inherit; border-radius: 2px; 
 .vocc .w:hover { background: none; }
 .vocc .ko { font-size: 13.5px; }
 .w.hl { background: rgba(255, 212, 0, 0.38); }
-@media (prefers-color-scheme: dark) { .w.hl { background: rgba(255, 200, 0, 0.25); } }
+:root[data-theme="dark"] .w.hl { background: rgba(255, 200, 0, 0.25); }
 .in.hi-in { font-family: var(--hi), var(--ui); font-size: 15px; }
 
 /* ───────── popover */
@@ -747,7 +747,7 @@ textarea.pop-note { min-height: 120px; resize: none; overflow-y: auto; }
 .mfoot .btn { justify-content: center; height: 38px; }
 .mfoot .row .btn { flex: 1; }
 .mprev { background: #e9e9e7; position: relative; overflow: hidden; }
-@media (prefers-color-scheme: dark) { .mprev { background: #111; } }
+:root[data-theme="dark"] .mprev { background: #111; }
 .mprev iframe { width: 100%; height: 100%; border: 0; display: block; }
 .mclose { position: absolute; top: 10px; right: 12px; background: var(--card); box-shadow: var(--shadow); }
 
@@ -948,7 +948,7 @@ html[data-lang="es"] { --hi: "Pretendard Variable", Pretendard, -apple-system, "
 .btn.gpt { height: 36px; padding: 0 16px; background: #0d0d0d; color: #fff; border-color: transparent; }
 .btn.gpt:hover { background: #2b2b2b; }
 .btn.gpt .gpt-mark { color: #fff; }
-@media (prefers-color-scheme: dark) { .btn.gpt { background: #fff; color: #0d0d0d; } .btn.gpt:hover { background: #e6e6e6; } .btn.gpt .gpt-mark { color: #0d0d0d; } }
+:root[data-theme="dark"] .btn.gpt { background: #fff; color: #0d0d0d; } :root[data-theme="dark"] .btn.gpt:hover { background: #e6e6e6; } :root[data-theme="dark"] .btn.gpt .gpt-mark { color: #0d0d0d; }
 .ai-note { margin: 0; font-size: 12.5px; color: var(--faint); line-height: 1.55; }
 .ai-who { display: flex; align-items: center; gap: 10px; }
 .ai-who .gpt-mark { width: 20px; height: 20px; }
@@ -983,7 +983,7 @@ html[data-lang="es"] { --hi: "Pretendard Variable", Pretendard, -apple-system, "
   animation: effStars 7s linear infinite;
 }
 @keyframes effStars { to { background-position: 120px 0; } }
-@media (prefers-color-scheme: dark) { .eff.ultra { --c: #a78bfa; } }
+:root[data-theme="dark"] .eff.ultra { --c: #a78bfa; }
 @media (prefers-reduced-motion: reduce) { .eff.ultra .eff-fill::after { animation: none; } .eff-fill, .eff-knob { transition: none; } }
 .ai-msg { margin: 0; font-size: 13px; color: var(--warn); }
 .ai-links { display: flex; align-items: center; gap: 12px; width: 100%; font-size: 13px; color: var(--muted); }

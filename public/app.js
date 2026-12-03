@@ -364,7 +364,7 @@ function renderDay() {
       <div class="crumb">Day ${d.dayNo}${range}</div>
       <h1 class="title">${fmtDate(d.date, 'short')} <span class="title-wd">${weekday(d.date)}요일</span></h1>
       <div class="meta">
-        <span>${d.date.replaceAll('-', '. ')}</span><span class="dot"></span><span>${n}문장</span>
+        <span>${n}문장</span>
         <span class="dayarrows">
           <button class="ibtn" data-act="prev" title="이전 날">‹</button>
           <button class="ibtn" data-act="next" title="다음 날" ${d.date >= lastOpenStr() ? 'disabled' : ''}>›</button>

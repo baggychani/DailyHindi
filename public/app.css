@@ -1168,12 +1168,38 @@ body.ai-resizing iframe { pointer-events: none; }
 .ai-opts { display: grid; grid-template-columns: auto minmax(0, 260px); align-items: center; gap: 12px 14px; width: 100%; font-size: 13.5px; color: var(--muted); }
 .ai-opts select, .ai-opts input { height: 32px; width: 100%; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--text); font: 13.5px var(--ui); padding: 0 8px; }
 .ai-lab.eff-lab { align-self: start; padding-top: 9px; }
-/* Azure TTS 카드 (ChatGPT 카드 부품 그대로) */
+/* TTS 카드 (ChatGPT 카드 부품 그대로). 오른쪽 칸은 260px로 맞추고, 미리 듣기 입력창만 넓게 */
 .tts-mark { width: 20px; height: 20px; flex: none; color: var(--accent); }
-.tts-voice { display: flex; gap: 6px; min-width: 0; }
-.tts-voice select { flex: 1; min-width: 0; }
-.tts-play { width: 32px; padding: 0; justify-content: center; flex: none; color: var(--accent); }
+.ai-opts.tts-opts { grid-template-columns: auto minmax(0, 1fr); }
+.tts-opts > select, .tts-opts > .seg { justify-self: end; width: 260px; max-width: 100%; }
+.tts-opts > .vk.sealed { justify-self: end; }
+.seg.tts-g { grid-template-columns: 1fr 1fr; }
+.seg button:disabled { opacity: 0.45; cursor: default; }
+.seg button:disabled:hover { color: var(--muted); }
+.tts-try { display: flex; align-items: center; min-width: 0; height: 36px; padding: 0 3px 0 0; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
+.tts-try:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.ai-opts .tts-try input { flex: 1; min-width: 0; height: 100%; border: 0; background: none; padding: 0 10px; font: 15px var(--hi); outline: none; }
+.tts-try input::placeholder { color: var(--faint); }
+.tts-play { display: inline-grid; place-items: center; width: 30px; height: 30px; padding: 0; flex: none; border: 0; border-radius: 6px; background: var(--accent); color: #fff; }
+.tts-play:hover { filter: brightness(1.08); }
 .tts-play.busy { opacity: 0.55; }
+/* ? 도움말: 마우스를 올리면 위에 말풍선 */
+.qtip {
+  position: relative; display: inline-grid; place-items: center; width: 15px; height: 15px; margin-left: 5px;
+  border: 1px solid currentColor; border-radius: 50%; font: 600 10px/1 var(--ui); color: var(--faint); cursor: help; vertical-align: 1px;
+}
+.qtip:hover { color: var(--text); }
+.qtip::before, .qtip::after { position: absolute; left: 50%; opacity: 0; pointer-events: none; transition: opacity 0.12s, transform 0.12s; z-index: 40; }
+.qtip::after {
+  content: attr(data-tip); bottom: calc(100% + 9px); transform: translate(-50%, 3px);
+  width: max-content; max-width: 240px; padding: 7px 11px; border-radius: 8px; background: #2f2f2f; color: #fff;
+  font: 400 12.5px/1.45 var(--ui); text-align: left; white-space: normal; box-shadow: var(--shadow);
+}
+.qtip::before { content: ''; bottom: calc(100% + 4px); transform: translate(-50%, 3px); border: 5px solid transparent; border-top-color: #2f2f2f; border-bottom: 0; }
+.qtip:hover::before, .qtip:hover::after { opacity: 1; transform: translate(-50%, 0); }
+.qtip.l::after { left: -9px; transform: translateY(3px); } /* 왼쪽 끝 글자 옆: 말풍선을 오른쪽으로 펼침 */
+.qtip.l:hover::after { transform: none; }
+.seg .qtip { margin-left: 0; }
 .ai-links .btn[data-tts="cache"] { margin-left: -12px; }
 /* 키 칸: 금고처럼 — 보안 용지 같은 잔 빗금 바탕 · 자물쇠 · 점 글자. 형식이 맞으면 고리가 내려와 잠김 */
 .vk {

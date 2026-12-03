@@ -2,7 +2,7 @@
 // 로그인 토큰은 서버(chatgpt.mjs)에만 있음. 화면은 문맥(그날 문장·지금 표시)과 대화만 만들어 보냄
 // 대화는 날짜마다 이 브라우저(localStorage)에 보관
 import { esc, wordsOf, fmtDate, parsePaste, todayStr } from './shared.js';
-import { toCode, promptFor, specFor, WRITE_RULES } from './dhcode.js';
+import { toCode, promptFor, specFor, WRITE_RULES, knownList } from './dhcode.js';
 
 let C; // { L, api, toast, getDay, openCode }
 export const ai = { connected: false, name: null, email: null, model: null, welcomed: false, usageUrl: 'https://chatgpt.com/settings/usage' };
@@ -169,7 +169,7 @@ ${specFor(L)}
 ` : ''}
 ## ${day.date} 공부하는 문장
 ${list || '(아직 문장이 없어요)'}
-${marks ? `\n## 지금 앱에 표시해 둔 내용 (표시 코드)\n${marks}\n` : ''}`;
+${marks ? `\n## 지금 앱에 표시해 둔 내용 (표시 코드)\n${marks}\n` : ''}${knownList(day.known) ? `\n${knownList(day.known)}\n` : ''}`;
 }
 
 // ── 대화는 기록 파일(서버)에 날짜마다 여러 개. 보낼 때는 최근 MAX_SEND개만
@@ -185,7 +185,7 @@ function historyOf(msgs) {
 /** 표시 코드 창의 "ChatGPT로 채우기": 지금 보고 있는 대화 + AI용 요청문 → 코드 */
 export async function askForCode(day, sid, onText, signal) {
   const history = historyOf(P.date === day.date && P.cur ? P.cur.msgs : []);
-  const input = [...history, { role: 'user', text: promptFor(day.sentences, sid, day.pron, C.L) }];
+  const input = [...history, { role: 'user', text: promptFor(day.sentences, sid, day.pron, C.L, day.known) }];
   const text = await streamChat({ instructions: dayInstructions(day, C.L), input }, onText, signal);
   return extractCode(text);
 }

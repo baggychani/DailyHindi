@@ -726,6 +726,24 @@ mark { background: rgba(255, 212, 0, 0.35); color: inherit; border-radius: 2px; 
 .vocc .w { cursor: inherit; }
 .vocc .w:hover { background: none; }
 .vocc .ko { font-size: 13.5px; }
+/* 뜻이 여러 개인 단어: 줄에는 많이 쓴 뜻 몇 개 + 나머지 수, 펼치면 뜻마다 묶음 */
+.vmore { margin-left: 6px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.vsense + .vsense { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.vsense:first-child { padding-top: 8px; }
+.vs-h { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.vs-h b { font-weight: 600; }
+.vs-n {
+  display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; flex: none;
+  font: 600 11px/1 var(--ui); color: var(--muted); background: var(--hover); font-variant-numeric: tabular-nums;
+}
+.vs-c { margin-left: auto; font-size: 12px; color: var(--faint); }
+.vsense .vnotes { padding: 6px 0 0 26px; }
+.vsense .vocc { margin-left: 26px; }
+.vex-more {
+  display: block; margin: 8px 0 0 auto; height: 26px; padding: 0 10px; border: 0; border-radius: 5px;
+  background: none; color: var(--muted); font: 500 12.5px var(--ui);
+}
+.vex-more:hover { background: var(--hover); color: var(--text); }
 .w.hl { background: rgba(255, 212, 0, 0.38); }
 :root[data-theme="dark"] .w.hl { background: rgba(255, 200, 0, 0.25); }
 .in.hi-in { font-family: var(--hi), var(--ui); font-size: 15px; }

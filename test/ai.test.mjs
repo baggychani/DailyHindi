@@ -429,4 +429,10 @@ test('뜻·태그·메모 쓰는 법: 대화 문맥과 표시 코드 요청문�
   assert.match(WRITE_RULES, /메모\(note\)에/);
   for (const day of [{ date: '2026-12-03', sentences: [] }, { date: '2026-12-03', sentences }]) assert.ok(dayInstructions(day, L).includes(WRITE_RULES));
   assert.ok(promptFor(sentences, null, {}, L).includes(WRITE_RULES));
+  // 같은 단어는 같은 뜻으로: 단어장에 이미 있는 뜻을 대화 문맥·요청문에 함께
+  assert.match(WRITE_RULES, /같은 단어는 같은 뜻으로/);
+  const known = { a: ['~도', '~조차'] };
+  assert.match(promptFor(sentences, null, {}, L, known), /단어장에 이미 있는 뜻[^\n]*\na: ~도 \/ ~조차/);
+  assert.match(dayInstructions({ date: '2026-12-03', sentences, known }, L), /a: ~도 \/ ~조차/);
+  assert.doesNotMatch(promptFor(sentences, null, {}, L, {}), /단어장에 이미 있는 뜻/);
 });

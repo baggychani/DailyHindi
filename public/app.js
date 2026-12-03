@@ -1833,6 +1833,12 @@ async function renderVocab(my) {
     save(); draw();
   });
   $('#vlist').addEventListener('click', (e) => {
+    const exMore = e.target.closest('.vex-more');
+    if (exMore) {
+      for (let el = exMore.previousElementSibling; el?.classList.contains('vocc'); el = el.previousElementSibling) el.hidden = false;
+      exMore.remove();
+      return;
+    }
     const occ = e.target.closest('.vocc');
     if (occ) { location.hash = `/day/${occ.dataset.date}?focus=${occ.dataset.sid}-${occ.dataset.idx}${occ.dataset.b ? `-${occ.dataset.b}` : ''}`; return; }
     const row = e.target.closest('.vrow');
@@ -1845,19 +1851,37 @@ async function renderVocab(my) {
   draw();
 }
 
+// 단어장 정리: 같은 단어라도 문장마다 뜻이 다를 수 있음 → 뜻(sense)별로 묶음
+// 줄에는 많이 쓴 뜻 VSENSE개만 (+n), 펼치면 뜻마다 메모·예문, 예문은 최근 VEX개만 (나머지는 '더 보기')
+const VSENSE = 3, VEX = 3;
 function vrowHTML(it, sentences) {
   const open = vocabUI.open.has(it.key);
   const others = it.forms.filter((f) => f !== it.key);
-  const occHTML = it.occ.map(({ sid, idx, b }) => {
+  const senses = it.senses || [];
+  const occOne = ({ sid, idx, b }, hidden) => {
     const s = sentences[sid];
     const tmp = document.createElement('p');
     tmp.innerHTML = renderHindi(s.hi, s.words, { showTags: false, showNoteDots: false });
     for (let i = idx; i <= (b ?? idx); i++) $(`.w[data-i="${i}"]`, tmp)?.classList.add('hl');
-    return `<div class="vocc" data-date="${s.date}" data-sid="${sid}" data-idx="${idx}"${b != null ? ` data-b="${b}"` : ''} title="이 문장으로 이동">
+    return `<div class="vocc" data-date="${s.date}" data-sid="${sid}" data-idx="${idx}"${b != null ? ` data-b="${b}"` : ''}${hidden ? ' hidden' : ''} title="이 문장으로 이동">
       <div class="d">${fmtDate(s.date, 'short')} · ${s.pos}번 <span class="go">문장으로 →</span></div>
       <p class="hi" lang="${L.html}">${tmp.innerHTML}</p>
       <p class="ko">${esc(s.ko)}</p></div>`;
-  }).join('');
+  };
+  // 예문 묶음: 최근 것부터 VEX개, 나머지는 숨겨 두고 '더 보기'
+  const exHTML = (occ) => {
+    const list = [...occ].reverse();
+    const rest = list.length - VEX;
+    return list.map((o, i) => occOne(o, i >= VEX)).join('') + (rest > 0 ? `<button class="vex-more" type="button">${rest}개 더 보기</button>` : '');
+  };
+  const notesHTML = (ns) => (ns.length ? `<div class="vnotes">${ns.map((n) => `<div>📝 ${noteToHTML(n)}</div>`).join('')}</div>` : '');
+  const detail = senses.length > 1
+    ? senses.map((s, i) => `<div class="vsense">
+        <div class="vs-h"><span class="vs-n">${i + 1}</span><b>${esc(s.gloss)}</b><span class="vs-c">${new Set(s.occ.map((k) => it.occ[k].sid)).size}문장</span></div>
+        ${notesHTML(s.notes)}${exHTML(s.occ.map((k) => it.occ[k]))}</div>`).join('')
+    : notesHTML(senses[0]?.notes || it.notes) + exHTML(it.occ);
+  const shown = senses.slice(0, VSENSE).map((s) => esc(s.gloss)).join(', ');
+  const more = senses.length - VSENSE;
   return `
     <div class="vrow ${open ? 'open' : ''}" data-key="${esc(it.key)}">
       <div class="vword">
@@ -1866,14 +1890,11 @@ function vrowHTML(it, sentences) {
         <b lang="${L.html}">${esc(it.key)}</b>
         ${others.length ? `<span class="vforms" lang="${L.html}">${others.map(esc).join(' · ')}</span>` : ''}
       </div>
-      <div class="vgl">${it.glosses.length ? esc(it.glosses.join(', ')) : (it.tags || []).length ? '' : '<span class="faint">—</span>'}${(it.tags || []).map((t) => `<i class="tg">${esc(t)}</i>`).join('')}</div>
+      <div class="vgl">${shown || ((it.tags || []).length ? '' : '<span class="faint">—</span>')}${more > 0 ? `<span class="vmore" title="뜻 ${senses.length}개">+${more}</span>` : ''}${(it.tags || []).map((t) => `<i class="tg">${esc(t)}</i>`).join('')}</div>
       <div class="vcnt">${it.seen}문장</div>
       <div class="vdate">${fmtDate(it.last, 'short')}</div>
     </div>
-    <div class="vdetail" ${open ? '' : 'hidden'}>
-      ${it.notes.length ? `<div class="vnotes">${it.notes.map((n) => `<div>📝 ${noteToHTML(n)}</div>`).join('')}</div>` : ''}
-      ${occHTML}
-    </div>`;
+    <div class="vdetail" ${open ? '' : 'hidden'}>${detail}</div>`;
 }
 
 // ───────────────────────── PDF modal
@@ -2073,7 +2094,7 @@ async function openCodeModal(sid, opts = {}) {
       return;
     }
     if (act === 'prompt') {
-      try { await navigator.clipboard.writeText(promptFor(sents, sid, d.pron, L)); toast('요청문을 복사했어요'); }
+      try { await navigator.clipboard.writeText(promptFor(sents, sid, d.pron, L, d.known)); toast('요청문을 복사했어요'); }
       catch { toast('복사하지 못했어요'); }
       return;
     }

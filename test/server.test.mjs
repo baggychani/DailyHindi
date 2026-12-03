@@ -135,3 +135,20 @@ test('보안: 다른 사이트 요청 · 잘못된 Host · 이상한 요청', as
   assert.equal((await call('GET', '/../server.mjs')).status, 404);
 });
 
+
+test('단어장: 같은 단어 뜻은 뜻별로 묶음 (~·띄어쓰기 차이는 같은 뜻) · 그 날 단어의 기존 뜻', async () => {
+  const D2 = '2024-03-01';
+  const d = await ok('POST', `/api/day/${D2}/import`, { text: '나도\tमैं भी\n너도\tतुम भी\n그조차\tवह भी\n우리조차\tहम भी' });
+  const ids = d.sentences.map((s) => s.id);
+  await ok('PUT', `/api/sentences/${ids[0]}/words/1`, { gloss: '~도', note: '첨가' });
+  await ok('PUT', `/api/sentences/${ids[1]}/words/1`, { gloss: '도' });
+  await ok('PUT', `/api/sentences/${ids[2]}/words/1`, { gloss: '~조차', note: '강조' });
+  await ok('PUT', `/api/sentences/${ids[3]}/words/1`, { gloss: '~도 ' });
+  const it = (await ok('GET', '/api/vocab')).items.find((i) => i.key === 'भी');
+  assert.deepEqual(it.senses.map((s) => [s.gloss, s.n, s.notes]), [['~도', 3, ['첨가']], ['~조차', 1, ['강조']]]);
+  assert.deepEqual(it.glosses, ['~도', '~조차']);
+  assert.deepEqual(it.senses[1].occ.map((k) => it.occ[k].sid), [ids[2]]);
+  assert.equal(it.occ[0].gloss, undefined); // 예문에는 뜻을 다시 안 실음
+  const known = (await ok('GET', `/api/day/${D2}`)).known;
+  assert.deepEqual(known['भी'], ['~도', '~조차']);
+});

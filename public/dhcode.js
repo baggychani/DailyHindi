@@ -585,10 +585,17 @@ export const WRITE_RULES = `- 대화 답은 친절하게 "~어요" 말투로 써
 - 뜻(gloss)은 한두 단어로 짧게. 설명·예문·괄호 덧붙임은 뜻에 넣지 마.
 - 태그는 남발하지 마. 꼭 필요한 형태·문법 정보만, 단어 하나에 많아야 한두 개. 뜻이나 원형으로 이미 알 수 있는 건 태그로 쓰지 마.
 - 긴 설명이 필요하면 뜻이나 태그를 늘리지 말고 그 단어·구의 메모(note)에 써.
-- 메모(단어·구 메모, 문장 메모)도 짧게: 한 줄에 핵심 하나, 필요하면 "- " 글머리로. 문장으로 길게 풀어 쓰지 마.`;
+- 메모(단어·구 메모, 문장 메모)도 짧게: 한 줄에 핵심 하나, 필요하면 "- " 글머리로. 문장으로 길게 풀어 쓰지 마.
+- 같은 단어는 같은 뜻으로: 단어장에 이미 있는 뜻과 의미가 같으면 그 표현을 글자 그대로 다시 써(비슷한 말로 바꾸거나 ~를 붙였다 뗐다 하지 마). 문맥상 정말 다른 의미일 때만 새 뜻을 써. 미묘한 뉘앙스 차이는 새 뜻 대신 메모로.`;
+
+/** 단어장에 이미 있는 뜻 (서버가 그 날 단어만 골라 줌: {단어: [뜻, …]}) → 요청문에 넣을 목록 */
+export function knownList(known) {
+  const lines = Object.entries(known || {}).filter(([, gs]) => gs.length).map(([w, gs]) => `${w}: ${gs.join(' / ')}`);
+  return lines.length ? `## 단어장에 이미 있는 뜻 (같은 의미면 이 표현 그대로)\n${lines.join('\n')}` : '';
+}
 
 /** AI에게 붙여넣을 요청문. sentences: 그 날 문장 전부, only: 이 문장만, L: 언어 설정 */
-export function promptFor(sentences, only, pron, L) {
+export function promptFor(sentences, only, pron, L, known) {
   const list = sentences.map((s, k) => ({ s, no: k + 1 })).filter(({ s }) => only == null || s.id === only);
   const body = list.map(({ s, no }) => {
     const ws = wordsOf(s.hi).map((t, k) => `${t.text}@${k + 1}`).join(' ');
@@ -612,5 +619,5 @@ ${specFor(L)}
 
 ## 문장
 ${body}
-${now ? `\n## 지금 들어 있는 표시 (이걸 바탕으로 고치거나 더해서 전부 다시 써 줘)\n${now}\n` : ''}`;
+${now ? `\n## 지금 들어 있는 표시 (이걸 바탕으로 고치거나 더해서 전부 다시 써 줘)\n${now}\n` : ''}${known && knownList(known) ? `\n${knownList(known)}\n` : ''}`;
 }

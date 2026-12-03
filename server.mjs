@@ -284,6 +284,11 @@ function openDb() {
       ON CONFLICT (sentence_id, idx) DO UPDATE SET
         surface = excluded.surface, lemma = excluded.lemma, gender = excluded.gender, gloss = excluded.gloss,
         note = excluded.note, tags = excluded.tags, updated_at = datetime('now','localtime')`),
+    knownRows: db.prepare(`
+      SELECT w.surface, w.lemma, w.gloss FROM words w JOIN sentences s ON s.id = w.sentence_id
+      WHERE w.gloss <> '' AND w.novocab = 0
+        AND (lower(w.surface) IN (SELECT value FROM json_each(?1)) OR lower(w.lemma) IN (SELECT value FROM json_each(?1)))
+      ORDER BY s.date, s.pos, w.idx`),
     lookupFold: db.prepare(`
       SELECT w.gender, w.gloss, w.lemma, s.date FROM words w JOIN sentences s ON s.id = w.sentence_id
       WHERE lower(w.surface) = lower(?) AND NOT (w.sentence_id = ? AND w.idx = ?) AND (w.gender IS NOT NULL OR w.gloss <> '')
@@ -388,7 +393,50 @@ function getDay(date) {
     dayNo: Q.daysBefore.get(date).c + 1,
     offset: Q.before.get(date).c,
     sentences,
+    known: knownGlosses(sentences),
   };
+}
+
+// ── 단어장 뜻 정리: 같은 단어의 뜻이 문장마다 조금씩 달라 끝없이 늘어나지 않게
+/** 뜻 비교용: 앞의 ~, 끝 마침표, 띄어쓰기·대소문자 차이는 같은 뜻 */
+const senseKey = (g) => String(g || '').trim().replace(/\s+/g, ' ').replace(/^[~～∼]\s*/, '').replace(/[.。]+$/, '').toLowerCase();
+
+/** 뜻(sense)별로 묶기. rows: [{gloss, note, ...}] 순서대로 → [{gloss, n, notes, at:[rows 번호]}] 많이 쓴 순 */
+function sensesOf(rows) {
+  const m = new Map();
+  rows.forEach((r, i) => {
+    const k = senseKey(r.gloss);
+    if (!k) return;
+    let s = m.get(k);
+    if (!s) m.set(k, (s = { forms: new Map(), notes: [], at: [], first: i }));
+    s.forms.set(r.gloss.trim(), (s.forms.get(r.gloss.trim()) || 0) + 1);
+    const note = String(r.note || '').trim();
+    if (note && !s.notes.includes(note)) s.notes.push(note);
+    s.at.push(i);
+  });
+  return [...m.values()]
+    .map((s) => ({ gloss: [...s.forms].sort((a, b) => b[1] - a[1])[0][0], n: s.at.length, notes: s.notes, at: s.at, first: s.first }))
+    .sort((a, b) => b.n - a.n || a.first - b.first);
+}
+
+/** 이 날 문장의 단어(표기형·원형)가 단어장에 이미 어떤 뜻으로 있는지 — ChatGPT가 같은 뜻을 같은 말로 쓰게 */
+function knownGlosses(sentences) {
+  const keys = new Set();
+  for (const s of sentences) {
+    for (const t of wordsOf(s.hi)) keys.add(foldKey(L, t.text));
+    for (const w of s.words || []) if (w.lemma) keys.add(foldKey(L, w.lemma));
+  }
+  if (!keys.size) return {};
+  const rows = Q.knownRows.all(JSON.stringify([...keys]));
+  const by = new Map();
+  for (const r of rows) {
+    const k = r.lemma || r.surface;
+    if (!by.has(k)) by.set(k, []);
+    by.get(k).push(r);
+  }
+  const out = {};
+  for (const [k, rs] of by) out[k] = sensesOf(rs).slice(0, 4).map((s) => s.gloss);
+  return out;
 }
 
 // ── 문장 수정 시 표시 옮기기
@@ -1088,7 +1136,7 @@ route('GET', '/api/vocab', () => {
     for (const t of r.tags ? r.tags.split(',') : []) add(g.tags, t);
     g.last = r.date;
     if (r.updated_at > g.updated) g.updated = r.updated_at;
-    g.occ.push({ sid: r.sid, idx: r.idx });
+    g.occ.push({ sid: r.sid, idx: r.idx, gloss: r.gloss, note: r.note });
     sids.add(r.sid);
   }
   // 구: 같은 글자끼리 묶음. 등장 = 그 단어들이 그대로 이어 나온 문장 수
@@ -1105,7 +1153,7 @@ route('GET', '/api/vocab', () => {
     for (const t of tagList(r.tags)) if (!g.tags.includes(t)) g.tags.push(t);
     g.last = r.date;
     if (r.updated_at > g.updated) g.updated = r.updated_at;
-    g.occ.push({ sid: r.sid, idx: r.a, b: r.b });
+    g.occ.push({ sid: r.sid, idx: r.a, b: r.b, gloss: r.gloss, note: r.note });
     sids.add(r.sid);
   }
   const byForm = new Map();
@@ -1142,6 +1190,13 @@ route('GET', '/api/vocab', () => {
       }
       for (const g of seen) g.seen++;
     }
+  }
+
+  // 뜻별로 묶어서 보냄: 줄에는 많이 쓴 뜻 몇 개만, 펼치면 뜻마다 그 메모와 예문
+  for (const g of [...groups.values(), ...pgroups.values()]) {
+    g.senses = sensesOf(g.occ).map(({ gloss, n, notes, at }) => ({ gloss, n, notes, occ: at }));
+    g.glosses = g.senses.map((s) => s.gloss);
+    for (const o of g.occ) { delete o.gloss; delete o.note; }
   }
 
   const sentences = {};

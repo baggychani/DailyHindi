@@ -93,9 +93,10 @@ export function bindTTSSettings(root, { api, L }) {
     const cache = st.provider !== 'browser' && st.cache?.files
       ? `<button class="btn ghost" data-tts="cache">캐시 지우기 · ${mb(st.cache.bytes)}</button>` : '';
     card.innerHTML = `
-      ${az ? `<div class="tts-account"><div class="ai-who">${MARK}<div><b>Azure</b><span>${esc(a.region)} · 이번 달 ${(st.usage?.chars || 0).toLocaleString()}자</span></div></div>${sealedKey(a.keyTail)}</div>` : ''}
+      ${az ? `<div class="ai-who">${MARK}<div><b>Azure</b><span>${esc(a.region)} · 이번 달 ${(st.usage?.chars || 0).toLocaleString()}자</span></div></div>` : ''}
       <div class="ai-opts tts-opts">
-        ${az ? `<span class="ai-lab">음성</span><div class="tts-vc" role="radiogroup" aria-label="음성">${voiceCards(st)}</div>` : ''}
+        ${az ? `<span class="ai-lab">키</span>${sealedKey(a.keyTail)}
+        <span class="ai-lab">음성</span><div class="tts-vc" role="radiogroup" aria-label="음성">${voiceCards(st)}</div>` : ''}
         ${rateRow()}
         ${tryRow()}
       </div>

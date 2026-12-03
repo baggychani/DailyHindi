@@ -360,17 +360,15 @@ function renderDay() {
   main.innerHTML = `
     <div class="page">
       <div class="crumb">Day ${d.dayNo}${range}</div>
-      <h1 class="title">${fmtDate(d.date, 'short')} <span class="title-wd">${weekday(d.date)}요일</span></h1>
-      <div class="meta">
-        <span>${n}문장</span>
-        <span class="dayarrows">
+      <h1 class="title">${fmtDate(d.date, 'short')} <span class="title-wd">${weekday(d.date)}요일</span><span class="dayarrows">
           <button class="ibtn" data-act="prev" title="이전 날">‹</button>
           <button class="ibtn" data-act="next" title="다음 날" ${d.date >= lastOpenStr() ? 'disabled' : ''}>›</button>
-        </span>
-        <span class="saving" id="saving"></span>
+        </span></h1>
+      <div class="meta">
         ${n && L.rom ? `<button class="metabtn ${romOn() ? 'on' : ''}" data-act="rom" title="로마자 발음 보이기 / 숨기기">로마자</button>` : ''}
-        ${n ? mkAudioHTML() : ''}
+        <span class="saving" id="saving"></span>
         <span class="sp"></span>
+        ${n ? ttsBtnHTML() : ''}
         <button class="btn ai-tog" data-act="ai" title="ChatGPT (Ctrl+J)">${AI_ICON}ChatGPT</button>
         <button class="btn primary" data-act="pdf" ${n ? '' : 'disabled'}>
           <svg viewBox="0 0 16 16" width="14" height="14"><path d="M4 1.8h5.2L12.4 5v9.2H4z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M9 1.8V5.3h3.4" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
@@ -423,23 +421,52 @@ function speakerHTML(s) {
   const title = a ? (a.changed ? '재생 · 문장이 바뀜' : '재생') : makeV() ? 'TTS 만들기' : '듣기';
   return `<button type="button" class="spk${a ? ' has' : ''}${a?.changed ? ' changed' : ''}" data-act="speak" data-sid="${s.id}" title="${title}" aria-label="${title}">${SPK_ICON}</button>`;
 }
-function mkAudioHTML() {
-  const need = needAudio(state.day.sentences).length;
-  // 옆의 작은 이름표 = 지금 만들 음성 (말풍선에 엔진·성별·속도, 누르면 설정 TTS로)
-  const lab = makeLabel(ttsState());
-  return `<span class="mkwrap" ${need ? '' : 'hidden'}><button class="metabtn mkaudio" data-act="mkaudio">TTS 만들기 ${need}</button>`
-    + `${lab ? `<a class="via hastip" href="#/settings/tts" data-tip="${esc(lab.full)}">${esc(lab.name)}</a>` : ''}</span>`;
+// 날짜 머리 오른쪽 TTS 버튼 (둘로 나뉨): 왼쪽 = 그날 TTS 만들기 N (다 있으면 ✓), 오른쪽 = 지금 음성 이름 ▾ → 작은 창에서 엔진·남성/여성 바꾸기
+const TTS_IC = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2.6 6.1v3.8h2.5l3.3 2.8V3.3L5.1 6.1z" fill="currentColor"/><path d="M10.7 6a2.9 2.9 0 0 1 0 4M12.5 4.3a5.4 5.4 0 0 1 0 7.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
+const CARET = '<svg viewBox="0 0 16 16" width="10" height="10" aria-hidden="true"><path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const CHECK = '<svg class="ck" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const TP_ENG = [['azure', 'Azure'], ['google', 'Google 번역'], ['browser', '브라우저']];
+const ttsLabel = (st) => makeLabel(st) || (st?.provider === 'azure' ? { name: 'Azure', full: 'Azure 연결 필요' } : { name: '브라우저', full: '브라우저 · 파일 없이 읽기만' });
+const shortVoice = (id) => String(id || '').replace(/^[a-z]{2,3}-[A-Z]{2}-/, '').replace(/Neural$/, '');
+function ttsA() {
+  const v = makeV(), need = v ? needAudio(state.day.sentences).length : 0;
+  const title = need ? `${need}문장 TTS 만들기` : v ? '모두 만들었어요' : '이 엔진은 파일을 만들지 않아요';
+  return `<button class="btn split-a${need ? '' : ' idle'}" data-act="mkaudio" ${need ? '' : 'aria-disabled="true"'} title="${title}">${TTS_IC}${need ? `TTS 만들기 ${need}` : 'TTS'}${!need && v ? CHECK : ''}</button>`;
 }
-/** 스피커·머리 막대만 다시 그림 (문장 본문은 그대로) */
+function ttsB(open) {
+  const st = ttsState(), lab = ttsLabel(st);
+  return `<button class="btn split-b" data-act="ttsmenu" aria-haspopup="dialog" aria-expanded="${open}" title="${esc(lab.full)}">${esc(lab.name)}${CARET}</button>`
+    + (open ? ttsPopHTML(st) : '');
+}
+function ttsPopHTML(st) {
+  const az = st?.provider === 'azure', on = az && st.azure.connected;
+  const cards = on ? `<div class="tp-vc" role="radiogroup" aria-label="음성">${[['m', '남성'], ['f', '여성']].map(([vs, t]) => {
+    const sel = st.azure.use === vs;
+    return `<button class="vcard${sel ? ' on' : ''}" data-act="tpuse" data-use="${vs}" role="radio" aria-checked="${sel}"><span class="vcard-h"><span class="vdot"></span>${t}<span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span></span><small>${esc(shortVoice(st.azure.voices?.[vs]))}</small></button>`;
+  }).join('')}</div>` : az ? '<p class="tp-note"><a href="#/settings/tts">설정에서 Azure 연결</a></p>' : '';
+  return `<div class="ttspop" role="dialog" aria-label="TTS 음성">
+    <div class="seg tp-eng" role="group" aria-label="TTS 엔진">${TP_ENG.map(([k, t]) => `<button data-act="tpeng" data-eng="${k}" class="${st?.provider === k ? 'on' : ''}">${t}</button>`).join('')}</div>
+    ${cards}
+    <div class="tp-foot"><span>속도 ${(1 + (st?.rate || 0) / 100).toFixed(1)}×</span><a href="#/settings/tts">TTS 설정</a></div>
+  </div>`;
+}
+const ttsBtnHTML = () => `<span class="split ttsbtn">${ttsA()}${ttsB(false)}</span>`;
+/** TTS 버튼 다시 그림. open: 작은 창 열기/닫기 (안 주면 지금 그대로). 만드는 중에는 왼쪽(진행)은 그대로 */
+function drawTtsBtn(open) {
+  const tb = $('.meta .ttsbtn', main);
+  if (!tb) return;
+  if (open === undefined) open = !!$('.ttspop', tb);
+  if (!audioJob) $('.split-a', tb).outerHTML = ttsA();
+  $$('.split-b, .ttspop', tb).forEach((x) => x.remove());
+  tb.insertAdjacentHTML('beforeend', ttsB(open));
+}
+document.addEventListener('mousedown', (e) => { if ($('.ttspop', main) && !e.target.closest('.ttspop, .split-b')) drawTtsBtn(false); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('.ttspop', main)) { drawTtsBtn(false); $('.split-b', main)?.focus(); } });
+/** 스피커·머리 TTS 버튼만 다시 그림 (문장 본문은 그대로) */
 function refreshAudioUI() {
   if (state.route.name !== 'day' || !state.day) return;
   for (const s of state.day.sentences) { const b = $(`.sent[data-id="${s.id}"] .spk`, main); if (b) b.outerHTML = speakerHTML(s); }
-  const wrap = $('.meta .mkwrap', main);
-  if (wrap && !audioJob) {
-    const need = needAudio(state.day.sentences).length;
-    wrap.hidden = !need;
-    $('.mkaudio', wrap).textContent = `TTS 만들기 ${need}`;
-  }
+  drawTtsBtn();
 }
 const spkState = (sid) => (st) => {
   const b = $(`.sent[data-id="${sid}"] .spk`, main);
@@ -472,7 +499,8 @@ let audioJob = null;
 async function makeDayAudio(btn) {
   if (audioJob) { audioJob.stop = true; return; }
   const voice = makeV();
-  const list = needAudio(state.day.sentences, voice);
+  const list = voice ? needAudio(state.day.sentences, voice) : [];
+  if (!list.length) return;
   const job = (audioJob = { stop: false });
   let done = 0;
   try {
@@ -1271,6 +1299,14 @@ main.addEventListener('click', async (e) => {
   if (act === 'bookmark') { await toggleBookmark(b).catch(() => {}); return; }
   if (act === 'speak') return onSpeak(Number(b.dataset.sid));
   if (act === 'mkaudio') return makeDayAudio(b);
+  if (act === 'ttsmenu') return drawTtsBtn(!$('.ttspop', main));
+  if (act === 'tpeng' || act === 'tpuse') {
+    if (b.classList.contains('on')) return;
+    const body = act === 'tpeng' ? { provider: b.dataset.eng } : { azure: { use: b.dataset.use } };
+    try { await api('PUT', '/api/tts', { lang: L.id, ...body }); await loadTTS(L.id); } catch { return; }
+    refreshAudioUI();
+    return;
+  }
   if (act === 'aremake' || act === 'adl') {
     closeSentMenu();
     const p = pickAudio(findSent(sid));

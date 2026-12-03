@@ -2,7 +2,7 @@
 // 로그인 토큰은 서버(chatgpt.mjs)에만 있음. 화면은 문맥(그날 문장·지금 표시)과 대화만 만들어 보냄
 // 대화는 날짜마다 이 브라우저(localStorage)에 보관
 import { esc, wordsOf, fmtDate, parsePaste, todayStr } from './shared.js';
-import { toCode, promptFor, specFor } from './dhcode.js';
+import { toCode, promptFor, specFor, WRITE_RULES } from './dhcode.js';
 
 let C; // { L, api, toast, getDay, openCode }
 export const ai = { connected: false, name: null, email: null, model: null, welcomed: false, usageUrl: 'https://chatgpt.com/settings/usage' };
@@ -123,6 +123,9 @@ export function dayInstructions(day, L) {
 - 확실하지 않은 건 지어내지 말고 그렇다고 말해.
 - 질문 끝에 "(선택한 단어: …)"가 붙어 있으면 그 단어에 대한 질문이고, "(선택한 문장: N번 문장)"이면 그 문장에 대한 질문이야.
 
+## 뜻·태그·메모 쓰는 법
+${WRITE_RULES}
+
 ## 공부할 문장 만들기
 사용자가 한국어 문장을 ${L.name}로 옮겨 달라고 하거나 공부할 문장을 만들어 달라고 하면, 그 문장들을 아래 형식의 코드 블록 하나에 넣어. 앱이 이 블록을 카드로 보여 주고 "문장에 넣기" 버튼을 붙여.
 \`\`\`sentences
@@ -158,7 +161,7 @@ sentence 1
 - 적용하면 블록에 쓴 문장의 표시 전체가 이 코드가 돼 (그 문장에서 코드에 없는 표시는 지워져). 그 문장에 지금 들어 있는 표시(아래 "지금 앱에 표시해 둔 내용") 중 남길 것도 빠짐없이 다시 써. 손대지 않을 문장은 블록에 쓰지 마.
 - 이 대화에서 설명한 핵심을 표시로 옮겨: 단어 뜻, 구 뜻, 문법 관계는 화살표, 핵심 문법·용법은 메모.
 - 사용자가 고른 단어가 있으면 그 부분을 중심으로 하되, 그 문장의 기존 표시는 그대로 남겨.
-- 뜻·메모는 한국어로 짧게. 명사는 성별(g=m/f)을 꼭. 활용된 단어는 사전형을 lemma로. 뜻이 아닌 형태·문법 정보(${L.tagHint})는 tag로.
+- 뜻·메모는 한국어로, 위의 "뜻·태그·메모 쓰는 법"대로 간결하게. 명사는 성별(g=m/f)을 꼭. 활용된 단어는 사전형을 lemma로. 뜻이 아닌 형태·문법 정보(${L.tagHint})는 tag로.
 - 단어는 문장에 쓰인 글자 그대로 쓰고, 헷갈리면 위 목록의 @번호를 써.
 - 블록 다음에 무엇을 표시했는지 한두 줄로 말해.
 

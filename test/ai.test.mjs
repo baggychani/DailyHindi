@@ -418,3 +418,15 @@ test('메모로 옮기기·복사: 메모 서식으로, 문장·고치기·표�
   assert.match(mdPlain(src), /^핵심\n/);
   assert.match(mdPlain(src), /한국어\n외국어\nsentence 1\n보통 코드/);
 });
+
+test('뜻·태그·메모 쓰는 법: 대화 문맥과 표시 코드 요청문에 모두 들어감 (모든 사용자 공통)', async () => {
+  const { dayInstructions } = await import('../public/ai.js');
+  const { promptFor, WRITE_RULES } = await import('../public/dhcode.js');
+  const { LANGS } = await import('../public/lang.js');
+  const L = Object.values(LANGS)[0];
+  const sentences = [{ id: 1, hi: 'a b', ko: '가', words: [], phrases: [], links: [], marks: [], breaks: [], note: '' }];
+  assert.match(WRITE_RULES, /태그는 남발하지 마/);
+  assert.match(WRITE_RULES, /메모\(note\)에/);
+  for (const day of [{ date: '2026-12-03', sentences: [] }, { date: '2026-12-03', sentences }]) assert.ok(dayInstructions(day, L).includes(WRITE_RULES));
+  assert.ok(promptFor(sentences, null, {}, L).includes(WRITE_RULES));
+});

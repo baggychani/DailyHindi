@@ -1766,6 +1766,7 @@ async function renderVocab(my) {
   if (stale(my)) return;
   const items = data.items;
   const nph = items.filter((i) => i.phrase).length;
+  const byKey = new Map(items.map((i) => [i.key, i]));
   if (!nph) vocabUI.gs = vocabUI.gs.filter((g) => g !== 'ph');
   const allTags = [...new Set(items.flatMap((i) => i.tags || []))].sort((a, b) => a.localeCompare(b, 'ko'));
   if (vocabUI.tag && !allTags.includes(vocabUI.tag)) vocabUI.tag = '';
@@ -1850,7 +1851,9 @@ async function renderVocab(my) {
     const k = row.dataset.key;
     vocabUI.open.has(k) ? vocabUI.open.delete(k) : vocabUI.open.add(k);
     row.classList.toggle('open');
-    row.nextElementSibling.hidden = !vocabUI.open.has(k);
+    const det = row.nextElementSibling;
+    if (vocabUI.open.has(k) && !det.childElementCount) det.innerHTML = vdetailHTML(byKey.get(k), data.sentences);
+    det.hidden = !vocabUI.open.has(k);
   });
   draw();
 }
@@ -1858,9 +1861,8 @@ async function renderVocab(my) {
 // 단어장 정리: 같은 단어라도 문장마다 뜻이 다를 수 있음 → 뜻(sense)별로 묶음
 // 줄에는 많이 쓴 뜻 VSENSE개만 (+n), 펼치면 뜻마다 메모·예문, 예문은 최근 VEX개만 (나머지는 '더 보기')
 const VSENSE = 3, VEX = 3;
-function vrowHTML(it, sentences) {
-  const open = vocabUI.open.has(it.key);
-  const others = it.forms.filter((f) => f !== it.key);
+/** 펼친 내용(뜻별 메모·예문). 예문 그리기가 무거워서 펼칠 때만 만듦 (검색 글자마다 전체를 다시 그리지 않게) */
+function vdetailHTML(it, sentences) {
   const senses = it.senses || [];
   const occOne = ({ sid, idx, b }, hidden) => {
     const s = sentences[sid];
@@ -1879,11 +1881,17 @@ function vrowHTML(it, sentences) {
     return list.map((o, i) => occOne(o, i >= VEX)).join('') + (rest > 0 ? `<button class="vex-more" type="button">${rest}개 더 보기</button>` : '');
   };
   const notesHTML = (ns) => (ns.length ? `<div class="vnotes">${ns.map((n) => `<div>📝 ${noteToHTML(n)}</div>`).join('')}</div>` : '');
-  const detail = senses.length > 1
+  return senses.length > 1
     ? senses.map((s, i) => `<div class="vsense">
         <div class="vs-h"><span class="vs-n">${i + 1}</span><b>${esc(s.gloss)}</b><span class="vs-c">${new Set(s.occ.map((k) => it.occ[k].sid)).size}문장</span></div>
         ${notesHTML(s.notes)}${exHTML(s.occ.map((k) => it.occ[k]))}</div>`).join('')
     : notesHTML(senses[0]?.notes || it.notes) + exHTML(it.occ);
+}
+
+function vrowHTML(it, sentences) {
+  const open = vocabUI.open.has(it.key);
+  const others = it.forms.filter((f) => f !== it.key);
+  const senses = it.senses || [];
   const shown = senses.slice(0, VSENSE).map((s) => esc(s.gloss)).join(', ');
   const more = senses.length - VSENSE;
   return `
@@ -1898,7 +1906,7 @@ function vrowHTML(it, sentences) {
       <div class="vcnt">${it.seen}문장</div>
       <div class="vdate">${fmtDate(it.last, 'short')}</div>
     </div>
-    <div class="vdetail" ${open ? '' : 'hidden'}>${detail}</div>`;
+    <div class="vdetail" ${open ? '' : 'hidden'}>${open ? vdetailHTML(it, sentences) : ''}</div>`;
 }
 
 // ───────────────────────── PDF modal

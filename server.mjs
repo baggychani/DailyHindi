@@ -681,6 +681,13 @@ const route = (method, pattern, handler, opts = {}) =>
 
 // 앱 창을 닫음 (화면이 pagehide 때 보냄). 새로 고침이면 곧 다른 요청이 와서 다시 '열림'
 route('POST', '/api/bye', () => ({ ok: true }), { free: true, anyLang: true });
+// 화면 보안 규칙(CSP)에 걸린 것: 로그에만 남김 (켜질 때마다 처음 20개)
+let cspReports = 0;
+route('POST', '/api/csp-report', (_, body) => {
+  const r = body['csp-report'] || body;
+  if (++cspReports <= 20) log('CSP 막음', cut(r['violated-directive'] || r.effectiveDirective || '', 80), cut(r['blocked-uri'] || r.blockedURL || '', 200), cut(r['source-file'] || '', 120), r['line-number'] || '');
+  return { ok: true };
+}, { free: true, anyLang: true });
 // fp: 앱 파일 버전 (화면이 자기 버전과 다르면 새로 고침) · pid: 테스트가 새로 켜진 서버를 확인·정리할 때
 route('GET', '/api/ping', () => ({ ok: true, app: APP_NAME, lang: L.id, fp: APP_FP, pid: process.pid }), { free: true, anyLang: true });
 route('GET', '/api/days', () => ({ days: Q.days.all().map((r) => ({ ...r })), stats: stats() }));
@@ -1605,6 +1612,17 @@ aiRoute('POST', '/api/ai/welcomed', () => GPT.welcomed());
 aiRoute('GET', '/api/ai/models', async () => ({ models: await GPT.models(), model: await GPT.pickModel(), effort: GPT.status().effort }));
 aiRoute('PUT', '/api/ai/model', (_, body) => GPT.setModel(body.model));
 aiRoute('PUT', '/api/ai/effort', (_, body) => GPT.setEffort(body.effort));
+// 질문 남용 막기: 화면 버그로 요청이 끝없이 반복되거나 화면에 남의 코드가 끼어들어도 요금제 사용량을 다 쓰지 못하게
+// 동시에 답 받는 건 AI_LIMIT.streams개, 1분에 AI_LIMIT.perMin번까지 (사람이 쓰는 속도로는 닿지 않음)
+const AI_LIMIT = { streams: 3, perMin: 20 };
+const aiUse = { active: 0, recent: [] };
+function aiAdmit() {
+  const now = Date.now();
+  aiUse.recent = aiUse.recent.filter((t) => now - t < 60000);
+  if (aiUse.active >= AI_LIMIT.streams) throw httpErr(429, '이미 답을 받는 중이에요. 끝난 뒤 다시 보내 주세요.');
+  if (aiUse.recent.length >= AI_LIMIT.perMin) { log('ChatGPT 요청이 너무 잦아 막음'); throw httpErr(429, '요청이 너무 잦아요. 1분 뒤 다시 해 주세요.'); }
+  aiUse.recent.push(now);
+}
 // 질문: 화면이 만든 문맥(instructions)과 대화(input). 답은 한 줄에 하나씩 JSON 조각으로 ({ d } … { done } 또는 { error, code })
 aiRoute('POST', '/api/ai/chat', (_, body) => {
   const { instructions, input } = body;
@@ -1612,13 +1630,20 @@ aiRoute('POST', '/api/ai/chat', (_, body) => {
   if (typeof instructions !== 'string' || instructions.length > 200000) throw httpErr(400, '문맥이 너무 길어요.');
   if (!Array.isArray(input) || !input.length || input.length > 120 || !input.every(okMsg) || input.at(-1).role !== 'user' || !input.at(-1).text.trim())
     throw httpErr(400, '질문을 확인해 주세요.');
-  return { $stream: async (send, signal) => { const r = await GPT.chat({ instructions, input }, (d) => send({ d }), signal); send({ done: true, model: r.model }); } };
+  aiAdmit();
+  aiUse.active++;
+  return {
+    $stream: async (send, signal) => {
+      try { const r = await GPT.chat({ instructions, input }, (d) => send({ d }), signal); send({ done: true, model: r.model }); }
+      finally { aiUse.active--; }
+    },
+  };
 });
-const callbackPage = ({ ok, message }) => `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${APP_NAME} · ChatGPT</title>
+const callbackPage = ({ ok, message }, nonce) => `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${APP_NAME} · ChatGPT</title>
 <style>:root{color-scheme:light dark}body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:"Pretendard Variable",-apple-system,"Segoe UI","Malgun Gothic",sans-serif;background:Canvas;color:CanvasText}
 main{text-align:center;padding:24px}h1{font-size:20px;margin:0 0 8px}p{margin:0;color:GrayText;font-size:14px}</style></head>
 <body><main><h1>${esc(message)}</h1><p id="p">${ok ? '이 창은 닫아도 돼요.' : '이 창을 닫고 앱에서 다시 시작해 주세요.'}</p><p><a href="/" id="back" hidden>앱으로 돌아가기</a></p></main>
-<script>
+<script nonce="${nonce}">
 // 로그인 창이 따로 열렸으면 닫고, 팝업이 막혀 앱 창에서 바로 넘어왔으면(ai.js가 표시해 둠) 앱으로 돌아감
 let inplace=false;try{inplace=sessionStorage.getItem('dh-ai-inplace')==='1';sessionStorage.removeItem('dh-ai-inplace')}catch{}
 try{new BroadcastChannel('dh-ai').postMessage('changed')}catch{}
@@ -1691,6 +1716,15 @@ function allowed(req) {
   return true;
 }
 
+// 화면에 남의 코드가 끼어들 틈을 막음(CSP): 스크립트는 이 앱 파일만(인라인·eval 금지), 연결은 이 서버로만
+// → 혹시 ChatGPT 답이나 메모에 이상한 글이 섞여도 실행되지 않고, 기록을 밖으로 보낼 수도 없음
+// 인라인 style 속성은 화면이 많이 써서 허용. 어긋난 것은 /api/csp-report 로 로그에 남김
+const CSP = [
+  "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob:",
+  "font-src 'self'", "connect-src 'self'", "media-src 'self' blob:", "frame-src 'self'", "frame-ancestors 'self'",
+  "object-src 'none'", "base-uri 'none'", "form-action 'self'", 'report-uri /api/csp-report',
+].join('; ');
+
 let inflight = 0; // 처리 중인 요청 수 (코드가 바뀌어 새로 켤 때 하던 일이 없을 때만)
 const server = http.createServer(async (req, res) => {
   inflight++;
@@ -1698,6 +1732,8 @@ const server = http.createServer(async (req, res) => {
   res.setHeader('x-content-type-options', 'nosniff');
   res.setHeader('referrer-policy', 'no-referrer');
   res.setHeader('x-frame-options', 'SAMEORIGIN'); // PDF 미리보기 iframe은 같은 출처라 허용
+  res.setHeader('content-security-policy', CSP);
+  res.setHeader('cross-origin-resource-policy', 'same-origin'); // 다른 사이트가 이 서버 파일을 끌어다 쓰지 못하게
   if (!allowed(req)) { res.writeHead(403, { 'content-type': 'text/plain' }); res.end('forbidden'); return; }
   const url = new URL(req.url, `http://${req.headers.host}`);
   // 화면이 처음부터 지금 언어를 알도록 (언어를 바꾸면 화면을 새로 불러옴)
@@ -1711,8 +1747,12 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === CALLBACK_PATH && req.method === 'GET') {
     lastSeen = Date.now();
     const r = await GPT.callback(url.searchParams).catch((e) => ({ ok: false, message: e.message || '로그인하지 못했어요.' }));
-    res.writeHead(r.ok ? 200 : 400, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-    res.end(callbackPage(r));
+    const nonce = randomUUID().replace(/-/g, '');
+    res.writeHead(r.ok ? 200 : 400, {
+      'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
+      'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+    });
+    res.end(callbackPage(r, nonce));
     return;
   }
   if (!url.pathname.startsWith('/api/')) return serveStatic(url.pathname, res);

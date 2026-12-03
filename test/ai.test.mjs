@@ -436,3 +436,10 @@ test('뜻·태그·메모 쓰는 법: 대화 문맥과 표시 코드 요청문�
   assert.match(dayInstructions({ date: '2026-12-03', sentences, known }, L), /a: ~도 \/ ~조차/);
   assert.doesNotMatch(promptFor(sentences, null, {}, L, {}), /## 단어장에 이미 있는 뜻/);
 });
+
+test('질문 남용 막기: 1분에 너무 많이 보내면 429 (요금제 사용량 보호)', async () => {
+  const st = [];
+  for (let i = 0; i < 25 && !st.includes(429); i++) st.push((await ask([{ role: 'user', text: `q${i}` }])).status);
+  assert.ok(st.includes(429), JSON.stringify(st));
+  assert.match((await ask([{ role: 'user', text: 'x' }])).text, /너무 잦아요/);
+});

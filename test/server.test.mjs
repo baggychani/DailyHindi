@@ -158,3 +158,19 @@ test('단어장: 같은 단어 뜻은 뜻별로 묶음 (~·띄어쓰기 차이�
   const known = (await ok('GET', `/api/day/${D2}`)).known;
   assert.deepEqual(known['भी'], ['~도', '~조차']);
 });
+
+test('화면 보안 규칙(CSP): 스크립트는 앱 파일만, 연결은 이 서버만 · 로그인 돌아옴 화면은 그 화면 스크립트만', async () => {
+  const r = await fetch(B + '/');
+  const csp = r.headers.get('content-security-policy');
+  assert.match(csp, /script-src 'self'(;|$)/);
+  assert.match(csp, /connect-src 'self'/);
+  assert.match(csp, /object-src 'none'/);
+  assert.equal(r.headers.get('cross-origin-resource-policy'), 'same-origin');
+  const cb = await fetch(B + '/auth/callback?state=nope&code=x');
+  const nonce = /script-src 'nonce-([0-9a-f]+)'/.exec(cb.headers.get('content-security-policy'))?.[1];
+  assert.ok(nonce);
+  assert.match(await cb.text(), new RegExp(`<script nonce="${nonce}">`));
+  // 앱 HTML에 인라인 스크립트가 없어야 CSP 아래에서 돔
+  for (const f of ['index.html', 'print.html']) assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'public', f), 'utf8'), /<script(?![^>]*\bsrc=)[^>]*>/);
+  assert.equal((await call('POST', '/api/csp-report', { 'csp-report': { 'violated-directive': 'script-src', 'blocked-uri': 'inline' } })).status, 200);
+});

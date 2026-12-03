@@ -148,6 +148,20 @@ button { font: inherit; color: inherit; cursor: pointer; user-select: none; -web
   box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08), inset 0 1px 2px rgba(0, 0, 0, 0.14);
 }
 :root[data-theme="dark"] .sched-track::after { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08), inset 0 1px 2px rgba(0, 0, 0, 0.3); }
+.ssky { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; pointer-events: none; }
+.sglow { position: absolute; top: -40%; bottom: -40%; transform: translateX(-50%); background: radial-gradient(closest-side, rgba(255, 252, 238, 0.75), rgba(255, 246, 220, 0.3) 55%, rgba(255, 246, 220, 0)); }
+.star {
+  position: absolute; width: 1.5px; height: 1.5px; margin: -0.75px 0 0 -0.75px; border-radius: 50%;
+  background: #fff; box-shadow: 0 0 2px rgba(255, 255, 255, 0.8); transition: opacity 0.2s;
+}
+/* 큰 별: 네 갈래로 반짝이는 모양 */
+.star.big { width: 2px; height: 2px; margin: -1px 0 0 -1px; box-shadow: 0 0 3px 0.5px rgba(255, 255, 255, 0.9); }
+.star.big::before, .star.big::after { content: ""; position: absolute; left: 50%; top: 50%; background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.85), transparent); }
+.star.big::before { width: 8px; height: 1px; margin: -0.5px 0 0 -4px; }
+.star.big::after { width: 1px; height: 8px; margin: -4px 0 0 -0.5px; background: linear-gradient(180deg, transparent, rgba(255, 255, 255, 0.85), transparent); }
+.star.tw { animation: starTwinkle 3.6s ease-in-out infinite; }
+@keyframes starTwinkle { 0%, 100% { scale: 1; } 50% { scale: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .star.tw { animation: none; } }
 .snow { position: absolute; z-index: 1; top: 4px; bottom: 4px; width: 2px; margin-left: -1px; border-radius: 1px; background: rgba(255, 255, 255, 0.92); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.18); pointer-events: none; }
 .sghost { position: absolute; z-index: 1; top: 3px; bottom: 3px; width: 2px; margin-left: -1px; border-radius: 1px; background: rgba(255, 255, 255, 0.7); opacity: 0; pointer-events: none; transition: opacity 0.12s; }
 .sched-track.hov .sghost { opacity: 1; }

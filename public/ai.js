@@ -121,7 +121,7 @@ export function dayInstructions(day, L) {
 - 한국어로 답해. 핵심부터, 짧고 정확하게. 필요하면 목록으로.
 - ${L.name} 단어나 예문은 원문 글자 그대로 쓰고 한국어 뜻을 붙여.${L.rom ? ' 발음이 필요하면 로마자로.' : ''}
 - 확실하지 않은 건 지어내지 말고 그렇다고 말해.
-- 질문 끝에 "(선택한 단어: …)"가 붙어 있으면 그 단어에 대한 질문이야.
+- 질문 끝에 "(선택한 단어: …)"가 붙어 있으면 그 단어에 대한 질문이고, "(선택한 문장: N번 문장)"이면 그 문장에 대한 질문이야.
 
 ## 공부할 문장 만들기
 사용자가 한국어 문장을 ${L.name}로 옮겨 달라고 하거나 공부할 문장을 만들어 달라고 하면, 그 문장들을 아래 형식의 코드 블록 하나에 넣어. 앱이 이 블록을 카드로 보여 주고 "문장에 넣기" 버튼을 붙여.
@@ -169,24 +169,19 @@ ${list || '(아직 문장이 없어요)'}
 ${marks ? `\n## 지금 앱에 표시해 둔 내용 (표시 코드)\n${marks}\n` : ''}`;
 }
 
-// ── 날짜별 대화 (이 브라우저에 보관)
-const MAX_KEEP = 60, MAX_SEND = 40;
-const chatKey = (date) => `ai-chat:${C.L.id}:${date}`;
-function loadChat(date) {
-  try { const v = JSON.parse(localStorage.getItem(chatKey(date)) || '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
-}
-function saveChat(date, msgs) {
-  try {
-    if (msgs.length) localStorage.setItem(chatKey(date), JSON.stringify(msgs.slice(-MAX_KEEP)));
-    else localStorage.removeItem(chatKey(date));
-  } catch {}
-}
+// ── 대화는 기록 파일(서버)에 날짜마다 여러 개. 보낼 때는 최근 MAX_SEND개만
+const MAX_SEND = 40;
 const toInput = (m) => ({ role: m.role, text: m.sel ? `${m.text}\n\n(${m.sel})` : m.text });
+/** 보낼 대화: 글이 있는 질문·답만, 맨 앞은 질문부터 */
+function historyOf(msgs) {
+  const h = msgs.filter((m) => (m.role === 'user' || m.role === 'assistant') && m.text).slice(-MAX_SEND);
+  while (h[0]?.role === 'assistant') h.shift();
+  return h.map(toInput);
+}
 
-/** 표시 코드 창의 "ChatGPT로 채우기": 그날 대화 + AI용 요청문 → 코드 */
+/** 표시 코드 창의 "ChatGPT로 채우기": 지금 보고 있는 대화 + AI용 요청문 → 코드 */
 export async function askForCode(day, sid, onText, signal) {
-  const history = loadChat(day.date).filter((m) => m.role === 'user' || m.role === 'assistant').slice(-MAX_SEND).map(toInput);
-  if (history[0]?.role === 'assistant') history.shift();
+  const history = historyOf(P.date === day.date && P.cur ? P.cur.msgs : []);
   const input = [...history, { role: 'user', text: promptFor(day.sentences, sid, day.pron, C.L) }];
   const text = await streamChat({ instructions: dayInstructions(day, C.L), input }, onText, signal);
   return extractCode(text);
@@ -219,23 +214,80 @@ export function sentencePairs(lines) {
   return parsePaste(lines.map((l) => l.replace(/^\s*(\d+[.)]|[-*•])\s+/, '')).join('\n')).filter((p) => p.hi);
 }
 
-// ── 답 글자 → 화면 (마크다운 일부: 코드 블록·제목·목록·표·굵게·기울임·코드). 먼저 전부 이스케이프
+// ── 답 글자 → 화면 (마크다운 일부: 코드 블록·제목·목록(들여쓴 목록 포함)·인용·표·굵게·기울임·코드·링크). 먼저 전부 이스케이프
+const LINK_RE = /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>()]*[^\s<>().,!?;:'"])/g;
+const aTag = (href, label) => `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+function styled(s) {
+  return esc(s)
+    .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
+    .replace(/(^|[^*\w])\*([^*\s][^*\n]*?)\*(?!\w)/g, '$1<i>$2</i>');
+}
 function inline(s) {
   return String(s).split(/(`[^`\n]+`)/).map((part, k) => {
     if (k % 2) return `<code>${esc(part.slice(1, -1))}</code>`;
-    return esc(part)
-      .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
-      .replace(/(^|[^*\w])\*([^*\s][^*\n]*?)\*(?!\w)/g, '$1<i>$2</i>');
+    let out = '', at = 0;
+    for (const m of part.matchAll(LINK_RE)) {
+      out += styled(part.slice(at, m.index)) + (m[2] ? aTag(m[2], styled(m[1])) : aTag(m[3], esc(m[3])));
+      at = m.index + m[0].length;
+    }
+    return out + styled(part.slice(at));
   }).join('');
 }
+/** 목록 항목들 [{ d: 깊이, tag, text }] → 겹친 ul/ol */
+function listHTML(items) {
+  let html = '';
+  const stack = [];
+  for (const it of items) {
+    while (stack.length && stack.at(-1).d > it.d) html += `</li></${stack.pop().tag}>`;
+    const top = stack.at(-1);
+    if (!top || it.d > top.d) { html += `<${it.tag}>`; stack.push({ d: it.d, tag: it.tag }); }
+    else {
+      html += '</li>';
+      if (top.tag !== it.tag) { html += `</${top.tag}><${it.tag}>`; top.tag = it.tag; }
+    }
+    html += `<li>${inline(it.text)}`;
+  }
+  while (stack.length) html += `</li></${stack.pop().tag}>`;
+  return html;
+}
+const depthOf = (indent) => (indent < 2 ? 0 : indent < 5 ? 1 : 2);
+
+/** 답 → 메모에 넣을 글 (메모 서식: **굵게** *기울임* 줄 앞 "- " 글머리). 문장·고치기·표시 코드 블록은 뺌
+ * keepCode: 복사용 — 코드 블록도 내용만 남김 */
+export function mdToMemo(src, { keepCode = false } = {}) {
+  const out = [];
+  const lines = String(src).replace(/\r/g, '').split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i], m;
+    const f = line.match(/^\s*```\s*([\w-]*)/);
+    if (f) {
+      const body = [];
+      for (i++; i < lines.length && !/^\s*```/.test(lines[i]); i++) body.push(lines[i]);
+      const lang = f[1].toLowerCase();
+      if (keepCode || !(isSentBlock(lang) || isMarkCode(lang, body))) out.push(...body);
+      continue;
+    }
+    if (/^\s*\|[\s:|-]+\|\s*$/.test(line)) continue;
+    if (/^\s*\|.*\|\s*$/.test(line)) { out.push(line.trim().slice(1, -1).split('|').map((c) => c.trim()).filter(Boolean).join(' · ')); continue; }
+    if ((m = line.match(/^\s*#{1,6}\s+(.*)$/))) { out.push(`**${m[1].replace(/\*\*/g, '').trim()}**`); continue; }
+    if ((m = line.match(/^\s*>\s?(.*)$/))) line = m[1];
+    if ((m = line.match(/^\s*[-*•]\s+(.*)$/))) line = `- ${m[1]}`;
+    else if ((m = line.match(/^\s*(\d+[.)])\s+(.*)$/))) line = `${m[1]} ${m[2]}`;
+    out.push(line.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '$1 ($2)').replace(/`([^`\n]+)`/g, '$1').trimEnd());
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+/** 복사용 글: 코드 블록 기호·굵게 기호 없이 */
+export const mdPlain = (src) => mdToMemo(src, { keepCode: true }).replace(/\*\*([^*\n]+)\*\*/g, '$1');
 /** opts.block(lang, lines, n): 코드 블록을 다르게 그리기 (n: 답 속 몇 번째 블록, fences()와 같음). null이면 보통 코드 */
 export function md(src, opts = {}) {
   const lines = String(src).replace(/\r/g, '').split('\n');
   const out = [];
-  let para = [], list = null, fenceNo = 0;
+  let para = [], list = null, quote = null, fenceNo = 0;
   const flushPara = () => { if (para.length) out.push(`<p>${para.map(inline).join('<br>')}</p>`); para = []; };
-  const flushList = () => { if (list) out.push(`<${list.tag}>${list.items.map((i) => `<li>${inline(i)}</li>`).join('')}</${list.tag}>`); list = null; };
-  const flush = () => { flushPara(); flushList(); };
+  const flushList = () => { if (list) out.push(listHTML(list)); list = null; };
+  const flushQuote = () => { if (quote) out.push(`<blockquote>${quote.map(inline).join('<br>')}</blockquote>`); quote = null; };
+  const flush = () => { flushPara(); flushList(); flushQuote(); };
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const fence = line.match(/^\s*```\s*([\w-]*)/);
@@ -260,17 +312,18 @@ export function md(src, opts = {}) {
     }
     const h = line.match(/^\s*#{1,6}\s+(.*)$/);
     if (h) { flush(); out.push(`<h4>${inline(h[1])}</h4>`); continue; }
-    const ul = line.match(/^\s*[-*•]\s+(.*)$/), ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
+    const q = line.match(/^\s*>\s?(.*)$/);
+    if (q) { flushPara(); flushList(); (quote ||= []).push(q[1]); continue; }
+    flushQuote();
+    const ul = line.match(/^(\s*)[-*•]\s+(.*)$/), ol = line.match(/^(\s*)\d+[.)]\s+(.*)$/);
     if (ul || ol) {
       flushPara();
-      const tag = ul ? 'ul' : 'ol';
-      if (list && list.tag !== tag) flushList();
-      list ||= { tag, items: [] };
-      list.items.push((ul || ol)[1]);
+      const [, indent, text] = ul || ol;
+      (list ||= []).push({ d: list.length ? depthOf(indent.replace(/\t/g, '    ').length) : 0, tag: ul ? 'ul' : 'ol', text });
       continue;
     }
     if (!line.trim()) { flush(); continue; }
-    if (list && /^\s{2,}\S/.test(line)) { list.items[list.items.length - 1] += ' ' + line.trim(); continue; }
+    if (list && /^\s{2,}\S/.test(line)) { list[list.length - 1].text += ' ' + line.trim(); continue; }
     flushList();
     para.push(line);
   }
@@ -407,17 +460,38 @@ const effortName = (v) => EFFORT_NAMES[v] || v;
 const GPT_MARK = `<svg class="gpt-mark" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 1.8l1.1 3.1 3.1 1.1-3.1 1.1-1.1 3.1-1.1-3.1-3.1-1.1 3.1-1.1zM12 9.2l.6 1.7 1.7.6-1.7.6-.6 1.7-.6-1.7-1.7-.6 1.7-.6z" fill="currentColor"/></svg>`;
 
 // ───────────────────────── 날짜 화면 옆 질문 패널
+// 대화는 날짜마다 여러 개(서버 기록 파일). P.cur = 보고 있는 대화 { id(저장 전 null), title, msgs }
 let panel; // #ai (index.html)
-const P = { date: null, msgs: [], busy: null, sel: null, selAt: 0, pointerAt: 0, count: -1 };
+const P = { date: null, chats: [], cur: null, busy: null, sel: null, pointerAt: 0, count: -1, loadSeq: 0, loading: false, edit: -1, picked: null };
+const newChat = () => ({ id: null, title: '', msgs: [] });
 const isOpen = () => { try { return localStorage.getItem('ai-open') === '1'; } catch { return false; } };
 const setOpen = (v) => { try { localStorage.setItem('ai-open', v ? '1' : '0'); } catch {} };
+const curKey = (date) => `ai-cur:${C.L.id}:${date}`;
 // 문장이 없는 날은 문장 만들기부터 (하루 공부의 첫 단계), 있으면 공부한 문장 이야기
 const SUGGEST_MAKE = ['일상에서 자주 쓰는 문장 5개 추천해 줘', '오늘 있었던 일을 말할 때 쓸 만한 문장 5개 만들어 줘', '초급자가 꼭 알아야 할 표현으로 문장 5개 만들어 줘'];
 const SUGGEST_STUDY = ['오늘 문장 문법을 하나씩 설명해 줘', '헷갈리기 쉬운 단어를 정리해 줘', '오늘 표현으로 비슷한 예문 3개 만들어 줘', '오늘 문장으로 작문 퀴즈 내 줘 (한국어를 보여 주고 내가 옮기면 고쳐 줘)'];
+// 고른 문장·단어만 붙이고 질문을 비워 보내면 이 질문으로
+const DEFAULT_Q = { sent: '이 문장을 자세히 설명해 줘 (문장 구조, 핵심 단어, 문법)', word: '이 단어를 자세히 설명해 줘 (뜻, 형태, 쓰임)' };
+const VOCAB_Q = '위 답에서 설명한 단어를 단어장에 넣을 수 있게 표시 코드로 정리해 줘 (단어 뜻·성별·원형)';
 const PH_MAKE = '한국어 문장이나 주제를 적어 보세요';
-const PH_STUDY = '질문하기 · Enter 보내기, Shift+Enter 줄바꿈';
+const PH_STUDY = '질문하기';
 const normHi = (s) => String(s).replace(/\s+/g, ' ').trim().toLowerCase();
 const dayLabel = (date) => (date === todayStr() ? '오늘' : fmtDate(date, 'short'));
+const titleOf = (msgs) => (msgs.find((m) => m.role === 'user')?.text || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+const svg = (d, w = 1.4) => `<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="${d}" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const IC = {
+  chev: svg('m4.5 6.2 3.5 3.5 3.5-3.5', 1.5),
+  list: svg('M3 8a5 5 0 1 0 1.5-3.55M3 2.8v2.6h2.6M8 5.2V8l2 1.3').replace(/13/g, '15'),
+  plus: svg('M8 3.2v9.6M3.2 8h9.6').replace(/13/g, '15'),
+  trash: svg('M2.8 4.5h10.4M6.3 4.5V3h3.4v1.5M4.2 4.5l.6 8.5h6.4l.6-8.5', 1.3),
+  check: svg('m3.5 8.4 3 3 6-6.4', 1.7),
+  down: svg('M8 3v10M3.8 8.8 8 13l4.2-4.2', 1.6).replace(/13"/g, '15"'),
+  copy: svg('M5.2 6.6a1.4 1.4 0 0 1 1.4-1.4h5.2a1.4 1.4 0 0 1 1.4 1.4v5.2a1.4 1.4 0 0 1-1.4 1.4H6.6a1.4 1.4 0 0 1-1.4-1.4zM10.8 5.2V4a1.4 1.4 0 0 0-1.4-1.4H4A1.4 1.4 0 0 0 2.6 4v5.4A1.4 1.4 0 0 0 4 10.8h1.2', 1.3),
+  redo: svg('M12.8 8a4.8 4.8 0 1 1-1.5-3.5M12.8 2.6v2.6h-2.6'),
+  edit: svg('M10.6 2.9l2.5 2.5-7.6 7.6-3.2.7.7-3.2zM9.2 4.3l2.5 2.5', 1.3),
+  memo: svg('M3.5 2.5h9v11h-9zM5.8 5.6h4.4M5.8 8h4.4M5.8 10.4h2.6', 1.3),
+  book: svg('M3 2.4h7.6a1.6 1.6 0 0 1 1.6 1.6v9.6H4.6A1.6 1.6 0 0 1 3 12zM3 12a1.6 1.6 0 0 1 1.6-1.6h7.6', 1.3),
+};
 
 export function initAI(ctx) {
   C = ctx;
@@ -426,67 +500,334 @@ export function initAI(ctx) {
   window.addEventListener('focus', () => { if (loggingIn) { loggingIn = false; loadAI(); } });
   panel = document.getElementById('ai');
   panel.innerHTML = `
+    <div class="ai-grip" title="너비 조절"></div>
     <div class="ai-h">
-      <span class="ai-t">${GPT_MARK}<b>ChatGPT</b></span><span class="ai-sub"></span>
+      <button class="ai-model" data-ai="models" title="모델·생각 깊이">${GPT_MARK}<b>ChatGPT</b><span class="ai-eff"></span>${IC.chev}</button>
+      <span class="ai-sub"></span>
       <span class="sp"></span>
-      <button class="ibtn" data-ai="new" title="새 대화"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></button>
-      <button class="ibtn" data-ai="close" title="닫기">✕</button>
+      <button class="ibtn" data-ai="history" title="대화 목록">${IC.list}</button>
+      <button class="ibtn" data-ai="new" title="새 대화">${IC.plus}</button>
+      <button class="ibtn" data-ai="close" title="닫기 (Ctrl+J)">✕</button>
     </div>
     <div class="ai-log" aria-live="polite"></div>
+    <div class="ai-dock"><button class="ai-down" data-ai="down" title="맨 아래로" hidden>${IC.down}</button></div>
     <div class="ai-foot">
       <div class="ai-tools"><button class="btn" data-ai="code">${AI_ICON}표시 코드로 정리</button></div>
-      <div class="ai-sel" hidden><span></span><button class="ibtn" data-ai="unsel" title="선택 빼기">✕</button></div>
-      <div class="ai-box"><textarea rows="1" placeholder="질문하기 · Enter 보내기, Shift+Enter 줄바꿈" spellcheck="false"></textarea>
-        <button class="ai-send" data-ai="send" title="보내기"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 13V3M3.8 7.2 8 3l4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
+      <div class="ai-sel" hidden><span></span><button class="ai-a" data-ai="explain">설명</button><button class="ibtn" data-ai="unsel" title="선택 빼기">✕</button></div>
+      <div class="ai-box"><textarea rows="1" placeholder="${PH_STUDY}" spellcheck="false"></textarea>
+        <button class="ai-send" data-ai="send" title="보내기 (Enter) · 멈추기 (Esc)"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 13V3M3.8 7.2 8 3l4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
       <div class="ai-plan">ChatGPT 요금제 사용 중 · <a href="${esc(ai.usageUrl)}" target="_blank" rel="noopener">사용량 관리</a></div>
-    </div>`;
+    </div>
+    <div class="ai-menu" hidden></div>`;
   const ta = panel.querySelector('textarea');
-  const grow = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 180) + 'px'; };
-  ta.addEventListener('input', grow);
+  ta.addEventListener('input', () => grow(ta));
   ta.addEventListener('keydown', (e) => {
-    e.stopPropagation(); // 앱 단축키가 끼어들지 않게
+    e.stopPropagation(); // 앱 단축키가 끼어들지 않게 (패널 단축키만 따로)
+    if (hotkey(e)) return;
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(ta.value); }
   });
-  panel.addEventListener('pointerdown', () => { P.pointerAt = Date.now(); }, true);
-  panel.addEventListener('click', async (e) => {
-    const b = e.target.closest('[data-ai]');
-    if (!b) return;
-    const act = b.dataset.ai;
-    if (act === 'close') return toggleAI(false);
-    if (act === 'login') return startLogin();
-    if (act === 'send') return P.busy ? P.busy.abort() : send(ta.value);
-    if (act === 'ask') return send(b.textContent);
-    if (act === 'unsel') { P.sel = null; drawSel(); return; }
-    if (act === 'new') {
-      if (P.busy || !P.msgs.length || !confirm('이 날짜의 대화를 지울까요?')) return;
-      P.msgs = [];
-      saveChat(P.date, P.msgs);
-      return drawLog();
-    }
-    if (act === 'copy') {
-      const m = P.msgs[Number(b.closest('[data-k]').dataset.k)];
-      try { await navigator.clipboard.writeText(m.text); C.toast('복사했어요'); } catch { C.toast('복사하지 못했어요'); }
-      return;
-    }
-    if (act === 'code') {
-      if (!C.getDay()?.sentences.length) return C.toast('문장을 먼저 넣어 주세요');
-      return C.openCode(null, { gpt: true });
-    }
-    if (act === 'add') return addSentences(Number(b.closest('[data-k]').dataset.k), Number(b.dataset.b), b);
-    if (act === 'fix') return fixSentence(Number(b.closest('[data-k]').dataset.k), Number(b.dataset.b), b);
-    if (act === 'mark') {
-      const f = fences(P.msgs[Number(b.closest('[data-k]').dataset.k)]?.text || '')[Number(b.dataset.b)];
-      if (!f) return;
-      if (!C.getDay()?.sentences.length) return C.toast('문장을 먼저 넣어 주세요');
-      return C.openCode(null, { code: f.lines.join('\n').trim() });
-    }
+  document.addEventListener('keydown', hotkey);
+  // 답 속에서 끌어 고른 글: "메모에 넣기"가 그 부분만 넣음 (버튼을 누르기 직전의 선택)
+  panel.addEventListener('pointerdown', (e) => {
+    P.pointerAt = Date.now();
+    const s = getSelection(), node = s?.rangeCount && !s.isCollapsed ? s.getRangeAt(0).commonAncestorContainer : null;
+    const host = node && (node.nodeType === 1 ? node : node.parentElement)?.closest('.ai-m.bot');
+    if (!e.target.closest('.ai-menu')) P.picked = host && panel.contains(host) ? { k: Number(host.dataset.k), text: s.toString().trim() } : null;
+    if (!e.target.closest('.ai-menu, [data-ai="models"], [data-ai="history"], [data-ai="tomemo-menu"]')) closeMenu();
+  }, true);
+  document.addEventListener('pointerdown', (e) => { if (!panel.contains(e.target)) closeMenu(); });
+  panel.addEventListener('click', onClick);
+  panel.addEventListener('keydown', (e) => { // 질문 고치기 칸: Enter 보내기
+    if (!e.target.matches('.ai-edit textarea')) return;
+    e.stopPropagation();
+    if (hotkey(e)) return;
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); editSend(P.edit, e.target.value); }
   });
-  listeners.add(() => { if (!panel.hidden) drawLog(); });
+  panel.addEventListener('input', (e) => { if (e.target.matches('.ai-edit textarea')) grow(e.target); });
+  panel.querySelector('.ai-log').addEventListener('scroll', drawDown, { passive: true });
+  initGrip();
+  listeners.add(() => { if (!panel.hidden) { drawHead(); drawLog(); } });
+}
+const grow = (ta) => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 180) + 'px'; };
+
+// 단축키: Ctrl+J 패널 열고 닫기 · Esc 메뉴 닫기 / 질문 고치기 취소 / 답 멈추기(패널 안이나 아무것도 안 고른 상태에서)
+function hotkey(e) {
+  if (e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === 'j' && C.getDay()) {
+    e.preventDefault();
+    toggleAI();
+    return true;
+  }
+  if (e.key !== 'Escape' || e.isComposing) return false;
+  if (!panel.querySelector('.ai-menu').hidden) { closeMenu(); return true; }
+  if (P.edit >= 0 && panel.contains(e.target)) { P.edit = -1; drawLog(); return true; }
+  const free = panel.contains(e.target) || e.target === document.body;
+  if (P.busy && free && !document.querySelector('.overlay') && document.getElementById('pop')?.hidden !== false) { P.busy.abort(); return true; }
+  return false;
+}
+
+// 패널 너비: 왼쪽 가장자리를 끌어서 (이 브라우저에 기억), 두 번 누르면 원래대로
+function initGrip() {
+  const grip = panel.querySelector('.ai-grip');
+  const clamp = (w) => Math.round(Math.min(Math.max(320, w), Math.max(320, Math.min(760, innerWidth - 360))));
+  try { const w = Number(localStorage.getItem('ai-w')); if (w) panel.style.setProperty('--ai-w', clamp(w) + 'px'); } catch {}
+  grip.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    grip.setPointerCapture(e.pointerId);
+    document.body.classList.add('ai-resizing');
+    const right = panel.getBoundingClientRect().right;
+    const move = (ev) => panel.style.setProperty('--ai-w', clamp(right - ev.clientX) + 'px');
+    const up = () => {
+      grip.removeEventListener('pointermove', move);
+      document.body.classList.remove('ai-resizing');
+      const w = parseInt(panel.style.getPropertyValue('--ai-w'), 10);
+      try { if (w) localStorage.setItem('ai-w', w); } catch {}
+    };
+    grip.addEventListener('pointermove', move);
+    grip.addEventListener('pointerup', up, { once: true });
+    grip.addEventListener('pointercancel', up, { once: true });
+  });
+  grip.addEventListener('dblclick', () => { panel.style.removeProperty('--ai-w'); try { localStorage.removeItem('ai-w'); } catch {} });
+}
+
+// ── 대화 불러오기·저장
+// 예전(이 브라우저에만 보관하던) 대화는 처음 한 번 기록 파일로 옮김
+let migrating = null;
+function migrateLocal() {
+  return (migrating ||= (async () => {
+    const pre = `ai-chat:${C.L.id}:`;
+    let keys = [];
+    try { keys = Object.keys(localStorage).filter((k) => k.startsWith(pre)); } catch { return; }
+    for (const k of keys) {
+      const date = k.slice(pre.length);
+      let msgs = [];
+      try { msgs = JSON.parse(localStorage.getItem(k) || '[]'); } catch {}
+      msgs = (Array.isArray(msgs) ? msgs : []).filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.text === 'string' && m.text);
+      try {
+        if (msgs.length) await C.api('POST', `/api/day/${date}/chats`, { title: titleOf(msgs), msgs });
+        localStorage.removeItem(k);
+      } catch { migrating = null; return; } // 다음에 다시
+    }
+  })());
+}
+async function openDate(date) {
+  const seq = ++P.loadSeq;
+  Object.assign(P, { date, chats: [], cur: newChat(), loading: true, edit: -1 });
+  drawLog();
+  try {
+    await migrateLocal();
+    const r = await C.api('GET', `/api/day/${date}/chats`);
+    if (seq !== P.loadSeq) return;
+    P.chats = r.chats;
+  } catch { if (seq !== P.loadSeq) return; }
+  let want = 0;
+  try { want = Number(localStorage.getItem(curKey(date))) || 0; } catch {}
+  P.cur = P.chats.find((c) => c.id === want) || P.chats[0] || newChat();
+  P.loading = false;
+  drawLog();
+}
+function rememberCur() {
+  try { if (P.cur?.id) localStorage.setItem(curKey(P.date), P.cur.id); else localStorage.removeItem(curKey(P.date)); } catch {}
+}
+/** 대화 저장 (처음이면 만들기). 같은 대화의 저장은 차례대로 */
+function persist(chat, date) {
+  const msgs = chat.msgs.filter((m) => (m.role === 'user' || m.role === 'assistant') && m.text)
+    .map(({ role, text, sel, stopped, added, fixed }) => ({ role, text, sel, stopped, added, fixed }));
+  chat.title ||= titleOf(msgs);
+  chat.saving = (chat.saving || Promise.resolve()).then(async () => {
+    if (!chat.id && !msgs.length) return;
+    try {
+      const r = chat.id
+        ? await C.api('PUT', `/api/chats/${chat.id}`, { title: chat.title, msgs })
+        : await C.api('POST', `/api/day/${date}/chats`, { title: chat.title, msgs });
+      const fresh = !chat.id;
+      Object.assign(chat, { id: r.id, created_at: r.created_at, updated_at: r.updated_at });
+      if (fresh && P.date === date && !P.chats.includes(chat)) P.chats.unshift(chat);
+      if (P.cur === chat) rememberCur();
+    } catch {} // api()가 알림을 띄움
+  });
+  return chat.saving;
+}
+function showChat(chat) {
+  if (P.busy) return;
+  P.cur = chat;
+  P.edit = -1;
+  rememberCur();
+  drawLog();
+  panel.querySelector('textarea').focus();
+}
+async function deleteChat(id) {
+  const chat = P.chats.find((c) => c.id === id);
+  if (!chat || (P.busy && P.cur === chat) || !confirm('이 대화를 지울까요?')) return;
+  try { await C.api('DELETE', `/api/chats/${id}`); } catch { return; }
+  P.chats = P.chats.filter((c) => c !== chat);
+  if (P.cur === chat) { P.cur = P.chats[0] || newChat(); rememberCur(); drawLog(); }
+  if (!panel.querySelector('.ai-menu').hidden) openHistory();
+}
+
+// ── 머리: 모델 이름(+생각 깊이) · 날짜
+let models = null, pickedModel = null; // [{ id, name, efforts, defaultEffort }] · 서버가 고른 모델(따로 안 골랐을 때)
+async function loadModels() {
+  const r = await fetch('/api/ai/models');
+  if (!r.ok) throw new Error((await r.text()) || '모델 목록을 불러오지 못했어요.');
+  const j = await r.json();
+  models = j.models;
+  pickedModel = j.model;
+  ai.model = j.model;
+  ai.effort = j.effort || '';
+  return models;
+}
+let modelsTried = false;
+function drawHead() {
+  if (!panel) return;
+  const m = models?.find((x) => x.id === (ai.model || pickedModel));
+  const btn = panel.querySelector('[data-ai="models"]');
+  btn.querySelector('b').textContent = ai.connected && m ? m.name : 'ChatGPT';
+  btn.querySelector('.ai-eff').textContent = ai.connected && m?.efforts?.includes(ai.effort) ? effortName(ai.effort) : '';
+  btn.disabled = !ai.connected;
+  btn.classList.toggle('ultra', ai.effort === 'ultra' && !!m?.efforts?.includes('ultra'));
+  panel.querySelector('[data-ai="history"]').disabled = !ai.connected;
+  panel.querySelector('[data-ai="new"]').disabled = !ai.connected;
+  if (ai.connected && !models && !modelsTried) { modelsTried = true; loadModels().then(drawHead, () => {}); }
+}
+
+// ── 작은 메뉴 (모델 · 대화 목록 · 메모 넣을 문장)
+function openMenu(anchor, html, kind) {
+  const menu = panel.querySelector('.ai-menu');
+  menu.innerHTML = html;
+  menu.dataset.kind = kind;
+  menu.hidden = false;
+  const pr = panel.getBoundingClientRect(), ar = anchor.getBoundingClientRect();
+  const left = Math.min(Math.max(8, ar.left - pr.left), pr.width - menu.offsetWidth - 8);
+  let top = ar.bottom - pr.top + 4;
+  if (top + menu.offsetHeight > pr.height - 8) top = Math.max(8, ar.top - pr.top - menu.offsetHeight - 4);
+  Object.assign(menu.style, { left: `${left}px`, top: `${top}px` });
+}
+const menuOpen = (kind) => { const m = panel.querySelector('.ai-menu'); return !m.hidden && m.dataset.kind === kind; };
+function closeMenu() { const m = panel?.querySelector('.ai-menu'); if (m) m.hidden = true; }
+async function openModels(anchor, refresh = false) {
+  if (!refresh && menuOpen('models')) return closeMenu();
+  if (!models) {
+    try { await loadModels(); } catch (e) { return C.toast(esc(e.message)); }
+  }
+  const cur = ai.model || pickedModel;
+  const m = models.find((x) => x.id === cur);
+  const effs = m?.efforts || [];
+  const chosen = effs.includes(ai.effort) ? ai.effort : '';
+  const html = `<div class="aim-sec">모델</div>
+    ${models.map((x) => `<button class="aim-row${x.id === cur ? ' on' : ''}" data-ai="pickmodel" data-v="${esc(x.id)}"><span>${esc(x.name)}</span>${x.id === cur ? IC.check : ''}</button>`).join('')}
+    ${effs.length ? `<div class="aim-sec">생각 깊이</div><div class="aim-chips">
+      <button class="aim-chip${chosen ? '' : ' on'}" data-ai="pickeff" data-v="">기본${m.defaultEffort ? ` · ${esc(effortName(m.defaultEffort))}` : ''}</button>
+      ${effs.map((v) => `<button class="aim-chip${v === chosen ? ' on' : ''}${v === 'ultra' ? ' ultra' : ''}" data-ai="pickeff" data-v="${esc(v)}">${esc(effortName(v))}</button>`).join('')}</div>` : ''}`;
+  if (refresh && menuOpen('models')) { panel.querySelector('.ai-menu').innerHTML = html; return; }
+  openMenu(anchor, html, 'models');
+}
+const timeOf = (c) => (c.updated_at || '').slice(11, 16);
+function openHistory(anchor = panel.querySelector('[data-ai="history"]'), refresh = true) {
+  if (!refresh && menuOpen('history')) return closeMenu();
+  const rows = P.chats.map((c) => `<div class="aim-chat${c === P.cur ? ' on' : ''}">
+      <button class="aim-open" data-ai="openchat" data-id="${c.id}"><span>${esc(c.title || '새 대화')}</span><small>${timeOf(c)} · 질문 ${c.msgs.filter((m) => m.role === 'user').length}개</small></button>
+      <button class="ibtn" data-ai="delchat" data-id="${c.id}" title="삭제">${IC.trash}</button></div>`).join('');
+  const html = `<div class="aim-sec">${esc(dayLabel(P.date))} 대화</div>${rows || '<div class="aim-none">대화 없음</div>'}
+    <button class="aim-row aim-new" data-ai="new">${IC.plus}<span>새 대화</span></button>`;
+  if (refresh && menuOpen('history')) { panel.querySelector('.ai-menu').innerHTML = html; return; }
+  openMenu(anchor, html, 'history');
+}
+function openMemoMenu(btn, k) {
+  if (menuOpen('memo') && panel.querySelector('.ai-menu').dataset.k === String(k)) return closeMenu();
+  const sents = C.getDay()?.sentences || [];
+  openMenu(btn, `<div class="aim-sec">메모에 넣기</div>${sents.map((s, i) =>
+    `<button class="aim-row aim-sent" data-ai="tomemo" data-mk="${k}" data-sid="${s.id}"><b>${i + 1}</b><span lang="${C.L.html}">${esc(s.hi)}</span></button>`).join('')}`, 'memo');
+  panel.querySelector('.ai-menu').dataset.k = k;
+}
+
+async function onClick(e) {
+  const b = e.target.closest('[data-ai]');
+  if (!b || b.disabled) return;
+  const act = b.dataset.ai;
+  const k = Number(b.closest('[data-k]')?.dataset.k);
+  const msg = P.cur?.msgs[k];
+  const ta = panel.querySelector('textarea');
+  if (act === 'close') return toggleAI(false);
+  if (act === 'login') return startLogin();
+  if (act === 'send') return P.busy ? P.busy.abort() : send(ta.value);
+  if (act === 'ask') return send(b.textContent);
+  if (act === 'explain') return send('');
+  if (act === 'unsel') { P.sel = null; drawSel(); return; }
+  if (act === 'down') { const log = panel.querySelector('.ai-log'); log.scrollTo({ top: log.scrollHeight, behavior: 'smooth' }); return; }
+  if (act === 'models') return openModels(b);
+  if (act === 'history') return openHistory(b, false);
+  if (act === 'pickmodel') {
+    if (b.dataset.v === (ai.model || pickedModel)) return;
+    try { Object.assign(ai, await C.api('PUT', '/api/ai/model', { model: b.dataset.v })); ai.model = b.dataset.v; } catch { return; }
+    drawHead();
+    return openModels(b, true);
+  }
+  if (act === 'pickeff') {
+    const keep = ai.model;
+    try { Object.assign(ai, await C.api('PUT', '/api/ai/effort', { effort: b.dataset.v })); ai.model ||= keep; ai.effort = b.dataset.v; } catch { return; }
+    drawHead();
+    return openModels(b, true);
+  }
+  if (act === 'new') {
+    closeMenu();
+    if (P.busy || P.loading) return;
+    if (P.cur?.msgs.length) showChat(newChat());
+    else ta.focus();
+    return;
+  }
+  if (act === 'openchat') { closeMenu(); const c = P.chats.find((x) => x.id === Number(b.dataset.id)); if (c && c !== P.cur) showChat(c); return; }
+  if (act === 'delchat') return deleteChat(Number(b.dataset.id));
+  if (act === 'copy') {
+    try { await navigator.clipboard.writeText(msg.role === 'assistant' ? mdPlain(msg.text) : msg.text); C.toast('복사했어요'); } catch { C.toast('복사하지 못했어요'); }
+    return;
+  }
+  if (act === 'regen' || act === 'retry') return regenerate();
+  if (act === 'edit') {
+    if (P.busy) return;
+    P.edit = k;
+    drawLog();
+    const t = panel.querySelector('.ai-edit textarea');
+    if (t) { t.focus(); t.setSelectionRange(t.value.length, t.value.length); grow(t); }
+    return;
+  }
+  if (act === 'editcancel') { P.edit = -1; return drawLog(); }
+  if (act === 'editsend') return editSend(k, panel.querySelector('.ai-edit textarea')?.value);
+  if (act === 'tomemo-menu') {
+    const sents = C.getDay()?.sentences || [];
+    if (sents.length === 1) return toMemo(k, sents[0].id);
+    return openMemoMenu(b, k);
+  }
+  if (act === 'tomemo') { closeMenu(); return toMemo(Number(b.dataset.mk), Number(b.dataset.sid)); }
+  if (act === 'vocab') return send(VOCAB_Q);
+  if (act === 'code') {
+    if (!C.getDay()?.sentences.length) return C.toast('문장을 먼저 넣어 주세요');
+    return C.openCode(null, { gpt: true });
+  }
+  if (act === 'add') return addSentences(k, Number(b.dataset.b), b);
+  if (act === 'fix') return fixSentence(k, Number(b.dataset.b), b);
+  if (act === 'mark') {
+    const f = fences(msg?.text || '')[Number(b.dataset.b)];
+    if (!f) return;
+    if (!C.getDay()?.sentences.length) return C.toast('문장을 먼저 넣어 주세요');
+    return C.openCode(null, { code: f.lines.join('\n').trim() });
+  }
+}
+
+/** 답 → 문장 메모 끝에 덧붙임 (답 속에서 일부를 끌어 골랐으면 그 부분만) */
+async function toMemo(k, sid) {
+  const m = P.cur?.msgs[k];
+  const n = C.getDay()?.sentences.findIndex((s) => s.id === sid) ?? -1;
+  if (!m || n < 0) return;
+  const text = P.picked?.k === k && P.picked.text ? P.picked.text : mdToMemo(m.text);
+  if (!text) return C.toast('넣을 내용이 없어요');
+  try { await C.appendNote(sid, text); } catch { return; }
+  C.toast(`${n + 1}번 메모에 넣었어요`);
 }
 
 /** 답 속 문장 블록 → 그 날짜 문장으로 넣기 (기존 붙여넣기와 같은 길) */
 async function addSentences(k, n, btn) {
-  const msgs = P.msgs, date = P.date, m = msgs[k];
+  const chat = P.cur, date = P.date, m = chat?.msgs[k];
   const f = m && fences(m.text)[n];
   const pairs = f?.lang === 'sentences' ? sentencePairs(f.lines) : [];
   if (!pairs.length || P.busy) return;
@@ -495,15 +836,15 @@ async function addSentences(k, n, btn) {
   try { day = await C.api('POST', `/api/day/${date}/import`, { text: pairs.map((p) => `${p.ko}\t${p.hi}`).join('\n') }); }
   catch { btn.disabled = false; return; }
   m.added = [...new Set([...(m.added || []), n])];
-  saveChat(date, msgs.filter((x) => x.role !== 'error'));
+  persist(chat, date);
   C.toast(`${dayLabel(date)} 문장에 ${pairs.length}개를 넣었어요`);
   C.dayChanged(day); // 날짜 화면을 다시 그림 → syncAI → 문장 수가 바뀌었으니 패널도 다시
-  if (P.msgs === msgs) drawLog();
+  if (P.cur === chat) drawLog();
 }
 
 /** 답 속 고치기 블록(fix-N) → 그 날짜 N번 문장을 바꿈 (문장 ⋯ 메뉴의 수정과 같은 길: 단어 표시는 같은 단어를 따라감) */
 async function fixSentence(k, n, btn) {
-  const msgs = P.msgs, date = P.date, m = msgs[k];
+  const chat = P.cur, date = P.date, m = chat?.msgs[k];
   const f = m && fences(m.text)[n];
   const num = fixNo(f?.lang), p = num ? sentencePairs(f.lines)[0] : null;
   const day = C.getDay(), cur = day?.date === date ? day.sentences[num - 1] : null;
@@ -512,9 +853,9 @@ async function fixSentence(k, n, btn) {
   try { await C.editSentence(cur.id, { hi: p.hi, ...(p.ko ? { ko: p.ko } : {}) }); }
   catch { btn.disabled = false; return; }
   m.fixed = [...new Set([...(m.fixed || []), n])];
-  saveChat(date, msgs.filter((x) => x.role !== 'error'));
+  persist(chat, date);
   C.toast(`${num}번 문장을 고쳤어요`);
-  if (P.msgs === msgs) drawLog();
+  if (P.cur === chat) drawLog();
 }
 
 /** 날짜 화면을 그릴 때마다: 열려 있으면 그 날짜 대화로 (같은 날짜면 그대로 둠) */
@@ -524,33 +865,34 @@ export function syncAI() {
   document.body.classList.toggle('ai-on', show);
   panel.hidden = !show;
   document.querySelectorAll('[data-act="ai"]').forEach((b) => b.classList.toggle('on', show));
-  if (!show) return;
+  if (!show) return closeMenu();
   const n = day.sentences.length;
   if (P.date !== day.date) {
     P.busy?.abort();
-    P.date = day.date;
-    P.msgs = loadChat(day.date);
     P.sel = null;
     P.count = n;
+    closeMenu();
     drawSel();
-    drawLog();
+    openDate(day.date);
   } else if (P.count !== n) { // 문장이 들어오거나 빠짐: 처음 화면·"이미 있어요" 표시가 달라짐
     P.count = n;
     if (!P.busy) drawLog();
   }
+  drawHead();
   panel.querySelector('.ai-sub').textContent = fmtDate(day.date, 'short');
   panel.querySelector('[data-ai="code"]').hidden = !n;
   panel.querySelector('textarea').placeholder = n ? PH_STUDY : PH_MAKE;
 }
-/** 문장 ⋯ 메뉴 "ChatGPT에게 묻기": 패널을 열고 그 문장 설명을 바로 물음 (로그인 전이면 패널만 열림) */
+/** 문장 ⋯ 메뉴 "ChatGPT에게 묻기": 패널을 열고 그 문장을 질문에 붙임 (비워 보내거나 '설명'을 누르면 바로 설명) */
 export function askAboutSentence(sid) {
   const day = C.getDay();
   const k = day ? day.sentences.findIndex((s) => s.id === sid) : -1;
   if (k < 0) return;
   toggleAI(true);
   if (!ai.connected) return;
-  if (P.busy) return C.toast('답을 다 받은 뒤에 다시 눌러 주세요');
-  send(`${k + 1}번 문장을 자세히 설명해 줘 (문장 구조, 핵심 단어, 문법)`);
+  P.sel = { kind: 'sent', label: `${k + 1}번 문장`, text: `선택한 문장: ${k + 1}번 문장` };
+  drawSel();
+  panel.querySelector('textarea').focus();
 }
 export function toggleAI(v = !isOpen()) {
   setOpen(v);
@@ -558,31 +900,46 @@ export function toggleAI(v = !isOpen()) {
   if (v && ai.connected) panel.querySelector('textarea').focus();
 }
 
-/** 문장에서 단어를 고르면 질문에 붙임. 패널을 누르다 선택이 풀린 건 무시 */
+/** 문장에서 단어를 고르면 질문에 붙임. 패널을 누르다 선택이 풀린 건 무시, 붙여 둔 문장은 그대로 */
 export function aiSelect(info) {
-  if (!info && Date.now() - P.pointerAt < 400) return;
+  if (!info && (Date.now() - P.pointerAt < 400 || P.sel?.kind === 'sent')) return;
   const day = C.getDay();
   const k = info ? day?.sentences.findIndex((s) => s.id === info.sid) : -1;
   if (!info || k < 0) { P.sel = null; return drawSel(); }
   const toks = wordsOf(day.sentences[k].hi);
   const words = info.idxs.map((i) => toks.find((t) => t.idx === i)?.text).filter(Boolean);
-  P.sel = words.length ? { label: `${k + 1}번 · ${words.join(' ')}`, text: `선택한 단어: ${k + 1}번 문장의 ${words.join(', ')}` } : null;
+  P.sel = words.length ? { kind: 'word', label: `${k + 1}번 · ${words.join(' ')}`, text: `선택한 단어: ${k + 1}번 문장의 ${words.join(', ')}` } : null;
   drawSel();
 }
 function drawSel() {
-  const el = panel.querySelector('.ai-sel');
+  const el = panel?.querySelector('.ai-sel');
   if (!el) return;
   el.hidden = !P.sel;
   el.querySelector('span').innerHTML = P.sel ? `<b>선택</b> ${esc(P.sel.label)}` : '';
 }
 
-function msgHTML(m, k) {
-  if (m.role === 'user') return `<div class="ai-m me" data-k="${k}"><div class="ai-bub">${esc(m.text).replace(/\n/g, '<br>')}</div>${m.sel ? `<div class="ai-msel">${esc(m.sel)}</div>` : ''}</div>`;
+function msgHTML(m, k, lastBot) {
+  const busy = !!P.busy;
+  if (m.role === 'user') {
+    if (P.edit === k) {
+      return `<div class="ai-m me editing" data-k="${k}"><div class="ai-edit"><textarea rows="2" spellcheck="false">${esc(m.text)}</textarea>
+        <div class="ai-edit-b"><button class="btn" data-ai="editcancel">취소</button><button class="btn primary" data-ai="editsend">보내기</button></div></div></div>`;
+    }
+    return `<div class="ai-m me" data-k="${k}"><div class="ai-bub">${esc(m.text).replace(/\n/g, '<br>')}</div>${m.sel ? `<div class="ai-msel">${esc(m.sel)}</div>` : ''}
+      <div class="ai-acts">${busy ? '' : `<button class="ai-a" data-ai="edit">${IC.edit}수정</button>`}<button class="ai-a" data-ai="copy">${IC.copy}복사</button></div></div>`;
+  }
   if (m.role === 'error') {
     const act = m.code === 'login' ? `<button class="btn" data-ai="login">다시 로그인</button>` : m.code === 'limit' ? `<a class="btn" href="${esc(ai.usageUrl)}" target="_blank" rel="noopener">사용량 관리</a>` : '';
-    return `<div class="ai-m err" data-k="${k}"><p>${esc(m.text)}</p>${act}</div>`;
+    return `<div class="ai-m err" data-k="${k}"><p>${esc(m.text)}</p><div class="ai-err-b">${m.code === 'login' ? '' : `<button class="btn" data-ai="retry">${IC.redo}다시 시도</button>`}${act}</div></div>`;
   }
-  return `<div class="ai-m bot" data-k="${k}"><div class="md">${botHTML(m)}</div><div class="ai-acts"><button class="ai-a" data-ai="copy">복사</button></div></div>`;
+  const hasSents = !!C.getDay()?.sentences.length;
+  const acts = [
+    `<button class="ai-a" data-ai="copy">${IC.copy}복사</button>`,
+    lastBot && !busy ? `<button class="ai-a" data-ai="regen">${IC.redo}다시 생성</button>` : '',
+    hasSents && !busy ? `<button class="ai-a" data-ai="tomemo-menu">${IC.memo}메모에 넣기</button>` : '',
+    lastBot && hasSents && !busy ? `<button class="ai-a" data-ai="vocab">${IC.book}단어장에 넣기</button>` : '',
+  ].join('');
+  return `<div class="ai-m bot${lastBot ? ' last' : ''}" data-k="${k}"><div class="md">${botHTML(m)}</div>${m.stopped ? '<div class="ai-stopped">멈춤</div>' : ''}<div class="ai-acts">${acts}</div></div>`;
 }
 /** ChatGPT 답: 문장 블록은 카드 + "문장에 넣기", 고치기 블록은 카드 + "N번 문장 고치기" (끝났거나 이미 같으면 표시만) */
 function botHTML(m) {
@@ -623,6 +980,7 @@ function sentCard(m, lines, n) {
   </div>`;
 }
 function drawLog() {
+  if (!panel) return;
   const log = panel.querySelector('.ai-log');
   const foot = panel.querySelector('.ai-foot');
   if (!ai.connected) {
@@ -632,14 +990,19 @@ function drawLog() {
       <p>내 ChatGPT 요금제(Plus·Pro)로 로그인하면, 이 날짜의 문장과 표시를 알고 있는 ChatGPT와 이야기할 수 있어요.</p>
       <button class="btn gpt" data-ai="login">${GPT_MARK}ChatGPT로 계속하기</button>
       <p class="ai-note">질문할 때 그날 문장과 표시가 OpenAI로 보내져요.</p></div>`;
-    return;
+    return drawDown();
   }
   foot.hidden = false;
+  if (P.loading) { log.innerHTML = ''; return drawDown(); }
+  const msgs = P.cur?.msgs || [];
   const day = C.getDay();
   const n = day?.sentences.length || 0, when = dayLabel(P.date);
   const sugs = (list) => `<div class="ai-sugs">${list.map((s) => `<button class="ai-sug" data-ai="ask">${esc(s)}</button>`).join('')}</div>`;
-  log.innerHTML = P.msgs.length
-    ? P.msgs.map(msgHTML).join('')
+  let lastBot = -1;
+  msgs.forEach((m, i) => { if (m.role === 'assistant') lastBot = i; });
+  if (msgs.slice(lastBot + 1).some((m) => m.role === 'user')) lastBot = -1; // 마지막 답 뒤에 답 못 받은 질문이 있으면 '다시 시도' 쪽으로
+  log.innerHTML = msgs.length
+    ? msgs.map((m, i) => msgHTML(m, i, i === lastBot)).join('')
     : n
       ? `<div class="ai-empty"><p><b>${when} 문장</b>을 알고 있어요.</p>
           <p>문장에서 단어를 고르고 물으면 그 단어 이야기로 알아들어요.</p>
@@ -647,54 +1010,84 @@ function drawLog() {
       : `<div class="ai-empty"><p><b>${when} 공부할 문장을 같이 만들어요</b></p>
           <p>한국어 문장을 보내면 ${esc(C.L.name)}로 옮겨 드려요. 마음에 들면 버튼 하나로 ${when} 문장에 넣을 수 있어요.</p>
           ${sugs(SUGGEST_MAKE)}</div>`;
-  log.scrollTop = log.scrollHeight;
+  if (P.edit < 0) log.scrollTop = log.scrollHeight;
+  drawDown();
+}
+/** 위로 올려 읽는 중이면 '맨 아래로' */
+function drawDown() {
+  const log = panel.querySelector('.ai-log');
+  panel.querySelector('.ai-down').hidden = log.scrollHeight - log.scrollTop - log.clientHeight < 160;
 }
 
 async function send(raw) {
-  const text = String(raw || '').trim();
-  const day = C.getDay();
-  if (!text || P.busy || !day || !ai.connected) return;
+  let text = String(raw || '').trim();
+  if (P.busy || P.loading || !C.getDay() || !ai.connected) return;
+  if (!text && P.sel) text = DEFAULT_Q[P.sel.kind];
+  if (!text) return;
   const ta = panel.querySelector('textarea');
   ta.value = '';
   ta.style.height = 'auto';
-  const date = day.date, msgs = P.msgs; // 답을 받는 동안 다른 날짜로 가도 이 날짜 대화에 저장
-  msgs.push({ role: 'user', text, ...(P.sel ? { sel: P.sel.text } : {}) });
+  P.cur.msgs.push({ role: 'user', text, ...(P.sel ? { sel: P.sel.text } : {}) });
   P.sel = null;
   drawSel();
-  const history = msgs.filter((m) => m.role === 'user' || m.role === 'assistant').slice(-MAX_SEND);
-  if (history[0]?.role === 'assistant') history.shift();
+  return reply();
+}
+/** 마지막 답(또는 오류)을 지우고 같은 질문으로 다시 */
+function regenerate() {
+  if (P.busy || P.loading || !P.cur) return;
+  const msgs = P.cur.msgs;
+  while (msgs.length && msgs.at(-1).role !== 'user') msgs.pop();
+  if (!msgs.length) return drawLog();
+  return reply();
+}
+/** 질문 고치기: 그 질문부터 뒤는 지우고 고친 질문으로 다시 */
+function editSend(k, raw) {
+  const text = String(raw || '').trim();
+  const old = P.cur?.msgs[k];
+  if (P.busy || !old || old.role !== 'user' || !text) return;
+  P.cur.msgs.splice(k, Infinity, { ...old, text });
+  P.edit = -1;
+  return reply();
+}
+/** 지금 대화의 마지막 질문에 답 받기 (답을 받는 동안 다른 날짜·대화로 가도 이 대화에 저장) */
+async function reply() {
+  const day = C.getDay();
+  const chat = P.cur, date = P.date, msgs = chat.msgs;
+  if (!day || msgs.at(-1)?.role !== 'user') return;
+  const history = historyOf(msgs);
   const bot = { role: 'assistant', text: '' };
   msgs.push(bot);
-  saveChat(date, msgs.filter((m) => m !== bot && m.role !== 'error'));
+  persist(chat, date);
+  const ac = new AbortController();
+  P.busy = ac;
+  panel.classList.add('busy');
   drawLog();
   const log = panel.querySelector('.ai-log');
   const el = log.lastElementChild;
   el.classList.add('typing');
-  const ac = new AbortController();
-  P.busy = ac;
-  panel.classList.add('busy');
   let frame = 0;
   try {
-    await streamChat({ instructions: dayInstructions(day, C.L), input: history.map(toInput) }, (t) => {
+    await streamChat({ instructions: dayInstructions(day, C.L), input: history }, (t) => {
       bot.text = t;
       if (frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
-        if (P.msgs !== msgs || !el.isConnected) return;
+        if (P.cur !== chat || !el.isConnected) return;
         const near = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
         el.querySelector('.md').innerHTML = botHTML(bot);
         if (near) log.scrollTop = log.scrollHeight;
+        drawDown();
       });
     }, ac.signal);
   } catch (e) {
     const i = msgs.indexOf(bot);
-    if (e.code === 'abort') { if (!bot.text) msgs.splice(i, 1); }
+    if (e.code === 'abort') { if (bot.text) bot.stopped = true; else msgs.splice(i, 1); }
     else msgs.splice(i, 1, ...(bot.text ? [bot] : []), { role: 'error', code: e.code, text: e.message });
   } finally {
     cancelAnimationFrame(frame);
     if (P.busy === ac) P.busy = null;
     panel.classList.remove('busy');
   }
-  saveChat(date, msgs.filter((m) => m.role !== 'error'));
-  if (P.msgs === msgs) drawLog();
+  persist(chat, date);
+  if (P.cur === chat) drawLog();
 }

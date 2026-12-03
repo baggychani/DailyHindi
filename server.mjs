@@ -245,6 +245,18 @@ function openDb() {
   if (!lkCols.includes('a_ph')) db.exec(`ALTER TABLE links ADD COLUMN a_ph INTEGER NOT NULL DEFAULT 0`);
   if (!lkCols.includes('b_ph')) db.exec(`ALTER TABLE links ADD COLUMN b_ph INTEGER NOT NULL DEFAULT 0`);
   if (!lkCols.includes('style')) db.exec(`ALTER TABLE links ADD COLUMN style TEXT NOT NULL DEFAULT ''`);
+  // ChatGPT 대화: 날짜마다 여러 개. 기록 파일에 있으니 기기 연동·백업에 함께 들어감
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS ai_chats (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      date       TEXT NOT NULL,
+      title      TEXT NOT NULL DEFAULT '',
+      msgs       TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_chats_date ON ai_chats(date, id);
+  `);
 
   Q = {
     pronAll: db.prepare(`SELECT surface, rom FROM pron`),
@@ -1018,6 +1030,44 @@ route('PUT', '/api/sentences/:id/words/:idx', ({ id, idx }, body) => {
   if (!gender && !gloss && !note && !lemma && !tags) Q.wordDel.run(id, idx);
   else Q.wordUpsert.run(id, idx, tok.text, lemma === tok.text ? '' : lemma, gender, gloss, note, tags);
   return { words: Q.words.all(id).map((w) => ({ ...w })) };
+});
+
+// ── ChatGPT 대화 (날짜마다 여러 개, 메시지는 JSON 한 칸)
+const CHAT_MAX = { msgs: 1000, text: 60000, sel: 2000, title: 80, bytes: 1500000 };
+const intList = (v) => (Array.isArray(v) ? [...new Set(v.filter((n) => Number.isInteger(n) && n >= 0 && n < 1000))].slice(0, 100) : undefined);
+function cleanChat(body) {
+  if (!Array.isArray(body.msgs) || body.msgs.length > CHAT_MAX.msgs) throw httpErr(400, '대화를 확인해 주세요.');
+  const msgs = body.msgs.map((m) => {
+    if (!m || (m.role !== 'user' && m.role !== 'assistant') || typeof m.text !== 'string') throw httpErr(400, '대화를 확인해 주세요.');
+    const o = { role: m.role, text: cut(m.text, CHAT_MAX.text) };
+    if (typeof m.sel === 'string' && m.sel) o.sel = cut(m.sel, CHAT_MAX.sel);
+    if (m.stopped === true) o.stopped = true;
+    for (const k of ['added', 'fixed']) { const l = intList(m[k]); if (l?.length) o[k] = l; }
+    return o;
+  });
+  const json = JSON.stringify(msgs);
+  if (Buffer.byteLength(json) > CHAT_MAX.bytes) throw httpErr(413, '대화가 너무 길어요. 새 대화로 이어 주세요.');
+  return { json, title: cut(String(body.title ?? '').replace(/\s+/g, ' ').trim(), CHAT_MAX.title) };
+}
+const chatOut = (r) => r && { id: r.id, date: r.date, title: r.title, msgs: JSON.parse(r.msgs), created_at: r.created_at, updated_at: r.updated_at };
+route('GET', '/api/day/:date/chats', ({ date }) => {
+  if (!isDate(date)) throw httpErr(400, 'bad date');
+  return { chats: db.prepare(`SELECT * FROM ai_chats WHERE date = ? ORDER BY id DESC`).all(date).map(chatOut) };
+});
+route('POST', '/api/day/:date/chats', ({ date }, body) => {
+  if (!isDate(date)) throw httpErr(400, 'bad date');
+  const { json, title } = cleanChat(body);
+  return chatOut(db.prepare(`INSERT INTO ai_chats (date, title, msgs) VALUES (?, ?, ?) RETURNING *`).get(date, title, json));
+});
+route('PUT', '/api/chats/:id', ({ id }, body) => {
+  const { json, title } = cleanChat(body);
+  const r = db.prepare(`UPDATE ai_chats SET msgs = ?, title = ?, updated_at = datetime('now','localtime') WHERE id = ? RETURNING *`).get(json, title, id);
+  if (!r) throw httpErr(404, '대화를 찾을 수 없어요.');
+  return chatOut(r);
+});
+route('DELETE', '/api/chats/:id', ({ id }) => {
+  db.prepare(`DELETE FROM ai_chats WHERE id = ?`).run(id);
+  return { ok: true };
 });
 
 /** 단어장: 표시한 단어를 원형(없으면 표기형) 기준으로 묶는다 */

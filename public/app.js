@@ -373,7 +373,7 @@ function renderDay() {
         <span class="saving" id="saving"></span>
         ${n && L.rom ? `<button class="metabtn ${romOn() ? 'on' : ''}" data-act="rom" title="로마자 발음 보이기 / 숨기기">로마자</button>` : ''}
         <span class="sp"></span>
-        <button class="btn ai-tog" data-act="ai" title="ChatGPT에게 묻기">${AI_ICON}ChatGPT</button>
+        <button class="btn ai-tog" data-act="ai" title="ChatGPT (Ctrl+J)">${AI_ICON}ChatGPT</button>
         <button class="btn primary" data-act="pdf" ${n ? '' : 'disabled'}>
           <svg viewBox="0 0 16 16" width="14" height="14"><path d="M4 1.8h5.2L12.4 5v9.2H4z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M9 1.8V5.3h3.4" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
           PDF 만들기</button>
@@ -2169,6 +2169,18 @@ initAI({
     applyNoteRemap(noteRemap);
     const sentence = findSent(sid);
     if (sentence) Object.assign(sentence, fresh);
+    if (state.day && dayViewCurrent(my, state.day.date)) renderDay();
+  }),
+  // ChatGPT 답의 "메모에 넣기": 쓰던 메모를 먼저 저장하고 그 메모 끝에 덧붙임
+  appendNote: (sid, text) => withSavedNotes(async () => {
+    const my = navSeq;
+    const sentence = findSent(sid);
+    if (!sentence) throw new Error('no sentence');
+    const base = sentence.note || '';
+    const note = base.trim() ? `${base.replace(/\s+$/, '')}\n\n${text}` : text;
+    const { noteRemap, ...fresh } = await api('PATCH', `/api/sentences/${sid}`, { note, noteBefore: base });
+    applyNoteRemap(noteRemap);
+    Object.assign(sentence, fresh);
     if (state.day && dayViewCurrent(my, state.day.date)) renderDay();
   }),
 });

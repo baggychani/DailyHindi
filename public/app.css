@@ -941,15 +941,30 @@ html[data-lang="es"] { --hi: "Pretendard Variable", Pretendard, -apple-system, "
 /* ───────── ChatGPT 연결 (ai.js) */
 /* 날짜 화면 오른쪽 질문 패널. 창이 좁으면 위에 겹쳐 뜸 */
 #ai {
-  width: 380px; flex: none; height: 100vh; display: flex; flex-direction: column;
+  position: relative; width: var(--ai-w, 380px); flex: none; height: 100vh; display: flex; flex-direction: column;
   background: var(--bg); border-left: 1px solid var(--line);
 }
+/* 너비 조절: 왼쪽 가장자리 */
+.ai-grip { position: absolute; z-index: 5; top: 0; bottom: 0; left: -3px; width: 7px; cursor: col-resize; }
+.ai-grip::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 1px; background: transparent; transition: background .12s; }
+.ai-grip:hover::after, body.ai-resizing .ai-grip::after { background: var(--accent); }
+body.ai-resizing { cursor: col-resize; user-select: none; }
+body.ai-resizing iframe { pointer-events: none; }
 @media (max-width: 1180px) {
-  #ai { position: fixed; top: 0; right: 0; bottom: 0; z-index: 35; width: min(400px, 100vw); box-shadow: var(--shadow); }
+  #ai { position: fixed; top: 0; right: 0; bottom: 0; z-index: 35; width: min(var(--ai-w, 400px), 100vw); box-shadow: var(--shadow); }
 }
-.ai-h { display: flex; align-items: center; gap: 8px; height: 52px; padding: 0 10px 0 16px; border-bottom: 1px solid var(--line); flex: none; }
-.ai-t { display: inline-flex; align-items: center; gap: 7px; font-size: 14.5px; }
-.ai-t b { font-weight: 650; }
+.ai-h { display: flex; align-items: center; gap: 4px; height: 52px; padding: 0 10px 0 8px; border-bottom: 1px solid var(--line); flex: none; }
+/* 머리 왼쪽: 모델 이름(+생각 깊이). 누르면 모델·생각 깊이 메뉴 */
+.ai-model { display: inline-flex; align-items: center; gap: 6px; min-width: 0; height: 32px; padding: 0 8px; border: 0; border-radius: 7px; background: none; font-size: 14px; color: var(--text); }
+.ai-model:hover:not(:disabled) { background: var(--hover); }
+.ai-model:disabled { cursor: default; }
+.ai-model:disabled svg:last-child { display: none; }
+.ai-model b { font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 150px; }
+.ai-eff { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.ai-eff:empty { display: none; }
+.ai-model.ultra .ai-eff { background: linear-gradient(90deg, #2f5fe0, #7c5cf0 55%, #c08cfa); -webkit-background-clip: text; background-clip: text; color: transparent; font-weight: 600; }
+.ai-model > svg:last-child { color: var(--faint); flex: none; }
+.ai-sub { margin-left: 2px; white-space: nowrap; }
 .ai-sub { font-size: 12.5px; color: var(--faint); }
 .ai-h .sp, .ai-links .sp { flex: 1; }
 .gpt-mark { width: 15px; height: 15px; flex: none; color: var(--accent); }
@@ -979,11 +994,61 @@ html[data-lang="es"] { --hi: "Pretendard Variable", Pretendard, -apple-system, "
 .md table { border-collapse: collapse; font-size: 13px; display: block; overflow: auto; }
 .md th, .md td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; vertical-align: top; }
 .md th { background: var(--hover); font-weight: 600; }
-.ai-acts { display: flex; gap: 4px; margin-top: 4px; opacity: 0; transition: opacity .12s; }
-.ai-m.bot:hover .ai-acts { opacity: 1; }
+/* 답·질문 아래 버튼: 마지막 답은 늘 보이고, 나머지는 마우스를 올리면 */
+.ai-acts { display: flex; flex-wrap: wrap; gap: 2px; margin: 4px 0 0 -6px; opacity: 0; transition: opacity .12s; }
+.ai-m:hover .ai-acts, .ai-m.bot.last .ai-acts, .ai-acts:focus-within { opacity: 1; }
+.ai-m.me .ai-acts { margin: 2px -6px 0 0; }
 .ai-m.bot.typing .ai-acts { display: none; }
-.ai-a { border: 0; background: none; font-size: 12px; color: var(--faint); padding: 2px 6px; border-radius: 4px; }
+.ai-a { display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; font-size: 12px; color: var(--faint); padding: 2px 6px; border-radius: 5px; height: 24px; }
 .ai-a:hover { background: var(--hover); color: var(--text); }
+.ai-a svg { flex: none; }
+.ai-stopped { display: inline-block; margin-top: 6px; font-size: 11px; color: var(--faint); border: 1px solid var(--line); border-radius: 4px; padding: 0 6px; }
+/* 질문 고치기 */
+.ai-m.me.editing { align-self: stretch; max-width: none; }
+.ai-edit { width: 100%; border: 1px solid var(--pick-ring); border-radius: 10px; background: var(--card); padding: 8px 10px; }
+.ai-edit textarea { width: 100%; border: 0; outline: 0; resize: none; background: none; color: var(--text); font: 14px/1.55 var(--ui); max-height: 180px; }
+.ai-edit-b { display: flex; justify-content: flex-end; gap: 6px; margin-top: 6px; }
+.ai-edit-b .btn { height: 28px; font-size: 12.5px; padding: 0 12px; }
+/* 오류 아래 버튼들 */
+.ai-err-b { display: flex; gap: 6px; flex-wrap: wrap; }
+.ai-err-b .btn { display: inline-flex; align-items: center; gap: 5px; }
+/* 맨 아래로 */
+.ai-dock { position: relative; height: 0; flex: none; }
+.ai-down { position: absolute; z-index: 3; left: 50%; bottom: 10px; transform: translateX(-50%); width: 32px; height: 32px; border-radius: 50%; border: 1px solid var(--line); background: var(--card); color: var(--muted); display: grid; place-items: center; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12); }
+.ai-down:hover { color: var(--text); background: var(--hover); }
+/* 작은 메뉴: 모델 · 대화 목록 · 메모 넣을 문장 */
+.ai-menu { position: absolute; z-index: 40; width: 280px; max-height: min(420px, calc(100% - 16px)); overflow: auto; padding: 6px; border-radius: 10px; background: var(--card); box-shadow: var(--shadow); }
+.aim-sec { font-size: 11.5px; color: var(--faint); font-weight: 500; padding: 6px 8px 4px; }
+.aim-sec:not(:first-child) { margin-top: 4px; border-top: 1px solid var(--line); padding-top: 10px; }
+.aim-row { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 4px 8px; border: 0; border-radius: 6px; background: none; color: var(--text); font-size: 13.5px; text-align: left; }
+.aim-row:hover { background: var(--hover); }
+.aim-row > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aim-row > svg { flex: none; color: var(--accent); }
+.aim-row.on { font-weight: 600; }
+.aim-new { color: var(--muted); margin-top: 2px; }
+.aim-new > svg { color: var(--muted); }
+.aim-sent b { flex: none; width: 18px; font-size: 12px; color: var(--faint); font-weight: 600; font-variant-numeric: tabular-nums; }
+.aim-sent span { font-family: var(--hi), var(--ui); }
+.aim-chips { display: flex; flex-wrap: wrap; gap: 4px; padding: 2px 4px 4px; }
+.aim-chip { height: 28px; padding: 0 10px; border: 1px solid var(--chip-bd); border-radius: 14px; background: none; font-size: 12.5px; color: var(--muted); }
+.aim-chip:hover { background: var(--chip-hover); color: var(--text); }
+.aim-chip.on { background: var(--text); border-color: var(--text); color: var(--bg); font-weight: 600; }
+.aim-chip.ultra.on { background: linear-gradient(90deg, #2f5fe0, #7c5cf0 55%, #c08cfa); border-color: transparent; color: #fff; }
+.aim-chat { display: flex; align-items: center; gap: 2px; border-radius: 6px; }
+.aim-chat:hover, .aim-chat.on { background: var(--hover); }
+.aim-open { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 6px 8px; border: 0; background: none; text-align: left; color: var(--text); }
+.aim-open span { width: 100%; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aim-chat.on .aim-open span { font-weight: 600; }
+.aim-open small { font-size: 11.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.aim-chat .ibtn { opacity: 0; flex: none; }
+.aim-chat:hover .ibtn, .aim-chat .ibtn:focus-visible { opacity: 1; }
+.aim-chat .ibtn:hover { color: var(--danger); }
+.aim-none { padding: 6px 8px 8px; font-size: 13px; color: var(--faint); }
+/* 답 속 링크 · 인용 · 들여쓴 목록 */
+.md a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
+.md blockquote { margin: 0 0 8px; padding: 2px 0 2px 12px; border-left: 3px solid var(--line); color: var(--muted); }
+.md li > ul, .md li > ol { margin: 2px 0 0; padding-left: 18px; }
+.md ul ul { list-style: circle; }
 .ai-m.err { border: 1px solid var(--line); border-left: 3px solid var(--warn); border-radius: 6px; padding: 8px 12px; font-size: 13px; color: var(--muted); }
 .ai-m.err p { margin: 0 0 6px; color: var(--text); }
 .ai-m.err .btn { height: 28px; text-decoration: none; color: inherit; }
@@ -995,6 +1060,7 @@ html[data-lang="es"] { --hi: "Pretendard Variable", Pretendard, -apple-system, "
 .ai-sel span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--ui), var(--hi); }
 .ai-sel b { font-weight: 600; color: var(--text); margin-right: 4px; }
 .ai-sel .ibtn { width: 24px; height: 24px; }
+.ai-sel .ai-a { height: 22px; color: var(--accent); font-weight: 600; }
 .ai-box { display: flex; align-items: flex-end; gap: 6px; border: 1px solid var(--chip-bd); border-radius: 10px; padding: 6px 6px 6px 12px; background: var(--card); }
 .ai-box:focus-within { border-color: var(--pick-ring); }
 .ai-box textarea { flex: 1; border: 0; outline: 0; resize: none; background: none; color: var(--text); font: 14px/1.5 var(--ui); padding: 4px 0; max-height: 180px; }

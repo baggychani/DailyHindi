@@ -380,3 +380,41 @@ test('고치기 블록: 번호를 읽고, 표시 코드에는 섞이지 않음',
   md(ans, { block: (lang, lines, n) => { seen.push([lang, n]); return null; } });
   assert.deepEqual(seen, [['fix-2', 0], ['', 1]]);
 });
+
+test('대화 저장: 날짜마다 여러 개 · 고치기 · 지우기 · 잘못된 메시지는 거절', async () => {
+  const j = (method, url, body) => fetch(B + url, { method, headers: { 'content-type': 'application/json' }, body: body && JSON.stringify(body) });
+  await j('POST', '/api/lang', { lang: 'hi' }); // 처음 켠 앱: 언어부터
+  const msgs = [{ role: 'user', text: '질문', sel: '선택한 문장: 1번 문장' }, { role: 'assistant', text: '답', stopped: true, added: [0, 0, -1, 'x'] }];
+  const a = await (await j('POST', '/api/day/2026-01-02/chats', { title: '첫 대화', msgs })).json();
+  const b = await (await j('POST', '/api/day/2026-01-02/chats', { title: '둘째', msgs: [msgs[0]] })).json();
+  assert.ok(a.id && b.id && a.id !== b.id);
+  assert.deepEqual(a.msgs[1], { role: 'assistant', text: '답', stopped: true, added: [0] });
+  const up = await (await j('PUT', `/api/chats/${a.id}`, { title: '첫 대화', msgs: [...msgs, { role: 'user', text: '또' }] })).json();
+  assert.equal(up.msgs.length, 3);
+  let list = (await (await j('GET', '/api/day/2026-01-02/chats')).json()).chats;
+  assert.deepEqual(list.map((c) => c.id), [b.id, a.id]); // 새것부터
+  assert.equal((await (await j('GET', '/api/day/2026-01-03/chats')).json()).chats.length, 0);
+  assert.equal((await j('POST', '/api/day/2026-01-02/chats', { msgs: [{ role: 'error', text: 'x' }] })).status, 400);
+  assert.equal((await j('PUT', '/api/chats/999999', { msgs: [] })).status, 404);
+  await j('DELETE', `/api/chats/${b.id}`);
+  list = (await (await j('GET', '/api/day/2026-01-02/chats')).json()).chats;
+  assert.deepEqual(list.map((c) => c.id), [a.id]);
+});
+
+test('답 그리기: 링크·인용·들여쓴 목록', async () => {
+  const { md } = await import('../public/ai.js');
+  const h = md('[문서](https://example.com/a?b=1&c=2) 그리고 https://x.org/p. 끝\n> 인용 **굵게**\n\n1. 하나\n   - 안쪽\n   - 안쪽2\n2. 둘\n\n[나쁜](javascript:alert(1))');
+  assert.match(h, /<a href="https:\/\/example\.com\/a\?b=1&amp;c=2" target="_blank" rel="noopener noreferrer">문서<\/a>/);
+  assert.match(h, /<a href="https:\/\/x\.org\/p"[^>]*>https:\/\/x\.org\/p<\/a>\. 끝/);
+  assert.match(h, /<blockquote>인용 <b>굵게<\/b><\/blockquote>/);
+  assert.match(h, /<ol><li>하나<ul><li>안쪽<\/li><li>안쪽2<\/li><\/ul><\/li><li>둘<\/li><\/ol>/);
+  assert.ok(!/href="javascript/.test(h), h);
+});
+
+test('메모로 옮기기·복사: 메모 서식으로, 문장·고치기·표시 코드 블록은 메모에서 뺌', async () => {
+  const { mdToMemo, mdPlain } = await import('../public/ai.js');
+  const src = '## 핵심\n* 첫째 `코드`\n  * 안쪽\n1) 번호\n> 인용\n\n| 단어 | 뜻 |\n|---|---|\n| a | 가 |\n\n```sentences\n한국어\n외국어\n```\n```dhcode\nsentence 1\n```\n```\n보통 코드\n```\n[링크](https://e.com)';
+  assert.equal(mdToMemo(src), '**핵심**\n- 첫째 코드\n- 안쪽\n1) 번호\n인용\n\n단어 · 뜻\na · 가\n\n보통 코드\n링크 (https://e.com)');
+  assert.match(mdPlain(src), /^핵심\n/);
+  assert.match(mdPlain(src), /한국어\n외국어\nsentence 1\n보통 코드/);
+});

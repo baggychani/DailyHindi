@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { todayStr, tokenize, wordsOf, parsePaste, DEV } from '../public/shared.js';
 import { LANGS, foldKey } from '../public/lang.js';
 import { specFor, promptFor, parseCode, exampleCode } from '../public/dhcode.js';
+import { fileNameOf } from '../audio.mjs';
+import { translit } from '../public/translit.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const PORT = 6900 + Math.floor(Math.random() * 90);
@@ -60,11 +62,23 @@ test('모든 언어: 예시 표시 코드가 그 언어 예문에 그대로 들�
     for (const w of [E.word, E.tagWord, E.one, E.from, E.to, E.rangeA, E.rangeB]) assert.ok(tokenize(E.sent).some((t) => t.text === w), `${L.id}: ${w}`);
     for (const p of [E.phrase, E.span]) assert.ok(foldKey(L, E.sent).includes(foldKey(L, p)), `${L.id}: ${p}`);
     assert.equal(E.cut.replaceAll(' / ', ' '), E.sent, `${L.id} cut`);
-    assert.ok(L.tts.sample && L.tts.voice.startsWith(L.tts.locale + '-'), `${L.id} tts`);
+    assert.ok(L.tts.sample && ['f', 'm'].every((v) => L.tts.voices[v].startsWith(L.tts.locale + '-')), `${L.id} tts`);
     if (!L.gender) {
       assert.ok(!/ g=/.test(exampleCode(L)) && !specFor(L).includes('성별(g=m/f)') && !promptFor([{ id: 1, hi: E.sent, ko: '' }], null, {}, L).includes('성별(g=m/f)'), `${L.id} 성별`);
     }
   }
+});
+
+test('소리 파일 이름: 모든 언어가 영문 소문자·숫자만 (날짜-번호_언어_음성_문장 앞부분)', () => {
+  for (const L of Object.values(LANGS)) {
+    const name = fileNameOf({ date: '2026-12-03', pos: 1, voice: 'f', text: L.ex.sent }, L);
+    assert.match(name, new RegExp(`^261203-1_${L.id}_f_[a-z0-9]+(-[a-z0-9]+)*\\.mp3$`), name);
+    assert.ok(name.length <= 70, name);
+  }
+  assert.equal(fileNameOf({ date: '2026-12-03', pos: 2, voice: 'm', text: 'तमिल और हिंदी।' }, LANGS.hi), '261203-2_hi_m_tamil-aur-hindi.mp3');
+  assert.equal(fileNameOf({ date: '2026-12-03', pos: 1, voice: 'f', text: '¿Mañana?' }, LANGS.es), '261203-1_es_f_manana.mp3');
+  assert.equal(translit('එක්කෝ', 'si'), 'ekkoo');
+  assert.equal(translit('தமிழ்', 'ta'), 'thamizh');
 });
 
 test('싱할라어·타밀어 글자 나누기: 모음 기호(결합 문자)가 단어에서 떨어지지 않음', () => {

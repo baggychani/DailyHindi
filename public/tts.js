@@ -8,6 +8,7 @@
 //   await loadTTS(langId);           // 설정 읽기 (설정 화면에서 바꾸면 다시 부름)
 //   speak('मुझे चाय पसंद है', { lang: 'hi', onState: (s) => … })  // s: 'loading' | 'playing' | 'idle' | 'error'
 //   stopSpeak();
+//   playFile('/api/audio/12/f', { key: 's12f', onState })   // 만들어 둔 소리 파일 재생 (같은 key 다시 → 정지)
 
 const MEM_MAX = 80;
 let cfg = null;      // 서버 상태 { provider, rate, lang: { id, locale }, azure: {…} }
@@ -23,7 +24,7 @@ export async function loadTTS(lang) {
   return cfg;
 }
 
-const memKey = (text, lang, provider) => `${provider}\0${lang}\0${text}`;
+const memKey = (text, lang, provider, voice = 'f') => `${provider}\0${voice}\0${lang}\0${text}`;
 function remember(k, url) {
   mem.set(k, url);
   while (mem.size > MEM_MAX) {
@@ -34,12 +35,12 @@ function remember(k, url) {
 }
 
 /** 서버에서 MP3 받기 → blob 주소 (이 창에 보관) */
-async function fetchAudio(text, lang, provider, signal) {
-  const k = memKey(text, lang, provider);
+async function fetchAudio(text, lang, provider, signal, voice = 'f') {
+  const k = memKey(text, lang, provider, voice);
   if (mem.has(k)) { const u = mem.get(k); mem.delete(k); mem.set(k, u); return u; } // 최근 쓴 것으로
   const r = await fetch('/api/tts/speak', {
     method: 'POST', headers: { 'content-type': 'application/json' }, signal,
-    body: JSON.stringify({ text, lang, provider }),
+    body: JSON.stringify({ text, lang, provider, voice }),
   });
   if (!r.ok) throw new Error((await r.text()) || '소리를 받지 못했어요.');
   const url = URL.createObjectURL(await r.blob());
@@ -76,15 +77,41 @@ function speakBrowser(text, locale, rate) {
 
 /**
  * 읽기. 같은 글자를 읽는 중에 다시 부르면 멈춤 (버튼 한 번 더 누르면 정지).
- * opts: { lang, provider(설정 대신), onState(s, err) }
+ * opts: { lang, provider(설정 대신), voice('f'|'m'), onState(s, err) }
  */
+/** 소리 파일 주소 재생. 같은 key를 재생 중에 다시 부르면 멈춤 */
+export async function playFile(url, { key = url, onState } = {}) {
+  if (cur?.key === key) { stopSpeak(); return; }
+  stopSpeak();
+  const me = (cur = { key, onState });
+  try {
+    await playUrl(url, me);
+    if (cur === me) { setState('idle'); cur = null; }
+  } catch (e) {
+    if (cur !== me) return;
+    setState('error', e);
+    cur = null;
+    throw e;
+  }
+}
+async function playUrl(url, me) {
+  audio = new Audio(url);
+  const a = audio;
+  setState('playing');
+  await new Promise((resolve, reject) => {
+    a.onended = resolve;
+    a.onerror = () => (cur === me ? reject(new Error('소리를 재생하지 못했어요.')) : resolve());
+    a.play().catch((e) => (cur === me ? reject(e) : resolve()));
+  });
+}
+
 export async function speak(rawText, opts = {}) {
   const text = String(rawText ?? '').replace(/\s+/g, ' ').trim();
   if (!text) return;
   if (!cfg) await loadTTS(opts.lang);
   const provider = opts.provider || cfg.provider;
   const lang = opts.lang || cfg.lang.id;
-  const key = memKey(text, lang, provider);
+  const key = memKey(text, lang, provider, opts.voice);
   if (cur?.key === key) { stopSpeak(); return; }
   stopSpeak();
   const me = (cur = { key, onState: opts.onState, ac: new AbortController() });
@@ -94,15 +121,9 @@ export async function speak(rawText, opts = {}) {
       await speakBrowser(text, cfg.lang.locale, cfg.rate);
     } else {
       setState('loading');
-      const url = await fetchAudio(text, lang, provider, me.ac.signal);
+      const url = await fetchAudio(text, lang, provider, me.ac.signal, opts.voice);
       if (cur !== me) return;
-      audio = new Audio(url);
-      setState('playing');
-      await new Promise((resolve, reject) => {
-        audio.onended = resolve;
-        audio.onerror = () => reject(new Error('소리를 재생하지 못했어요.'));
-        audio.play().catch(reject);
-      });
+      await playUrl(url, me);
     }
     if (cur === me) { setState('idle'); cur = null; }
   } catch (e) {

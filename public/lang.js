@@ -21,7 +21,7 @@ export const LANGS = {
     fold: false,                         // 단어장에서 대소문자 같은 단어로 볼지 (라틴 문자)
     gender: true,                        // 명사 성별(m/f) 표시를 쓰는지
     tagHint: '사격, 여격, 과거분사 등',
-    tts: { locale: 'hi-IN', voice: 'hi-IN-SwaraNeural', google: 'hi', sample: 'नमस्ते, आज मौसम बहुत अच्छा है।' }, // 소리: Azure 지역 코드·기본 음성, Google 언어 코드, 미리 듣기 문장
+    tts: { locale: 'hi-IN', voices: { f: 'hi-IN-SwaraNeural', m: 'hi-IN-MadhurNeural' }, google: 'hi', sample: 'नमस्ते, आज मौसम बहुत अच्छा है।' }, // 소리: Azure 지역 코드·기본 음성(여성 f·남성 m), Google 언어 코드, 미리 듣기 문장
     ex: {
       sent: 'मुझे सुबह की चाय बहुत पसंद है', ko: '나는 아침 차를 아주 좋아한다',
       word: 'चाय', g: 'f', gloss: '차', note: 'चाय पीना 차를 마시다',
@@ -46,7 +46,7 @@ export const LANGS = {
     fold: true,                          // Me / me 를 같은 단어로
     gender: true,
     tagHint: '시제, 인칭, 재귀 등',
-    tts: { locale: 'es-ES', voice: 'es-ES-ElviraNeural', google: 'es', sample: 'Hola, hoy hace muy buen tiempo.' },
+    tts: { locale: 'es-ES', voices: { f: 'es-ES-ElviraNeural', m: 'es-ES-AlvaroNeural' }, google: 'es', sample: 'Hola, hoy hace muy buen tiempo.' },
     ex: {
       sent: 'Me gusta mucho el té de la mañana', ko: '나는 아침 차를 아주 좋아한다',
       word: 'té', g: 'm', gloss: '차', note: 'tomar té 차를 마시다',
@@ -71,7 +71,7 @@ export const LANGS = {
     fold: false,
     gender: false,                       // 남성·여성 명사 구분이 없음 (생물·무생물만)
     tagHint: '여격, 시제, 존대 등',
-    tts: { locale: 'si-LK', voice: 'si-LK-ThiliniNeural', google: 'si', sample: 'ආයුබෝවන්, අද කාලගුණය ඉතා හොඳයි.' },
+    tts: { locale: 'si-LK', voices: { f: 'si-LK-ThiliniNeural', m: 'si-LK-SameeraNeural' }, google: 'si', sample: 'ආයුබෝවන්, අද කාලගුණය ඉතා හොඳයි.' },
     ex: {
       sent: 'මම උදේට තේ බොන්න හරිම කැමතියි', ko: '나는 아침에 차 마시는 걸 아주 좋아한다',
       word: 'තේ', g: '', gloss: '차', note: 'තේ කොළ 찻잎',
@@ -96,7 +96,7 @@ export const LANGS = {
     fold: false,
     gender: false,                       // 명사에 남성·여성 문법 성이 없음 (사람·사물 구분은 동사 어미로)
     tagHint: '여격, 시제, 인칭 등',
-    tts: { locale: 'ta-IN', voice: 'ta-IN-PallaviNeural', google: 'ta', sample: 'வணக்கம், இன்று வானிலை மிகவும் நன்றாக இருக்கிறது.' },
+    tts: { locale: 'ta-IN', voices: { f: 'ta-IN-PallaviNeural', m: 'ta-IN-ValluvarNeural' }, google: 'ta', sample: 'வணக்கம், இன்று வானிலை மிகவும் நன்றாக இருக்கிறது.' },
     ex: {
       sent: 'எனக்கு காலையில் தேநீர் குடிப்பது மிகவும் பிடிக்கும்', ko: '나는 아침에 차 마시는 걸 아주 좋아한다',
       word: 'தேநீர்', g: '', gloss: '차', note: 'தேநீர் கடை 찻집',

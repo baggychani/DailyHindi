@@ -10,6 +10,7 @@
 | `server.mjs` | HTTP 서버·API·DB(언어마다 `data/<언어>.db`)·백업·기기 연동·코드 바뀌면 새로 켜기 |
 | `chatgpt.mjs` | ChatGPT 로그인(OAuth)·질문 스트리밍. 토큰은 `data/chatgpt.json` |
 | `tts.mjs` | 소리 만들기(browser·google·azure)·`data/tts-cache` 보관. Azure 키는 `data/tts.json`, 연결할 때 확인한 뒤 저장 |
+| `audio.mjs` | 문장 소리 파일 이름(`261203-1_hi_f_slug.mp3`, 영문만)·ID3 태그. 파일은 기록 파일 옆 `audio/<앱 이름>/`, 표는 DB `audio` |
 | `secret.mjs` | 금고: 토큰·키를 AES-GCM으로 암호화, 열쇠는 `data/secret.key`에 Windows DPAPI로 잠금 |
 | `public/shared.js` | 서버·화면 공용 (DOM 없음). 토큰화·붙여넣기·렌더링·`esc` |
 | `public/dhcode.js` | 표시 코드 읽기·쓰기, AI 요청문 규칙 (서버도 씀, DOM 없음) |
@@ -18,6 +19,8 @@
 | `public/app.js` | 화면 본체 (사이드바·날짜·단어장·설정) |
 | `public/ai.js` · `sync.js` · `memo.js` · `links.js` · `marks.js` · `tts.js` | ChatGPT 패널 · 연동 · 메모 칩 · 화살표 · 펜 · 소리 재생 |
 | `public/theme.js` · `themeset.js` · `reload.js` · `langmenu.js` | 테마 · 테마 예약 막대 · 자동 새로고침 반복 막기 · 언어 메뉴 |
+| `public/translit.js` | 싱할라·타밀 → 로마자 (파일 이름용, DOM 없음) |
+| `public/audiopage.js` | 사이드바 "소리" 관리 화면 |
 | `public/ttsset.js` | 설정의 Azure TTS 카드 (ChatGPT 카드 부품 `.ai-card` 그대로) |
 
 - 서버가 import 하는 파일을 늘리면 `server.mjs`의 `SERVER_FILES`에도 넣기 (업데이트 감지·테스트가 확인).

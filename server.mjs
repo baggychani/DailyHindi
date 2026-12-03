@@ -11,7 +11,8 @@ import { wordsOf, parsePaste, todayStr, lastOpenStr, remapNoteChips, tagList, no
 import { parseCode } from './public/dhcode.js';
 import { LANGS, LANG_IDS, langOf, foldKey, APP_NAME } from './public/lang.js';
 import { createChatGPT, AiError, CALLBACK_PATH, browserCandidates } from './chatgpt.mjs';
-import { createTTS, TtsError } from './tts.mjs';
+import { createTTS, TtsError, cleanText } from './tts.mjs';
+import { fileNameOf, withId3 } from './audio.mjs';
 import { createVault } from './secret.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -199,6 +200,21 @@ function openDb() {
     );
     CREATE INDEX IF NOT EXISTS idx_marks_sent ON marks(sentence_id);
   `);
+  // 문장 소리 파일: 문장마다 음성 자리(f 여성·m 남성) 하나씩. 파일은 기록 파일 옆 audio/<앱 이름>/ 에 (이 표는 이름·만든 글자만)
+  // text = 만들 때의 문장 (지금 문장과 다르면 "문장이 바뀜"), speaker = Azure 음성 이름
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS audio (
+      sentence_id INTEGER NOT NULL REFERENCES sentences(id) ON DELETE CASCADE,
+      voice       TEXT NOT NULL CHECK (voice IN ('f','m')),
+      file        TEXT NOT NULL,
+      speaker     TEXT NOT NULL DEFAULT '',
+      rate        INTEGER NOT NULL DEFAULT 0,
+      text        TEXT NOT NULL DEFAULT '',
+      bytes       INTEGER NOT NULL DEFAULT 0,
+      created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+      PRIMARY KEY (sentence_id, voice)
+    );
+  `);
   // 예전 DB: kind 목록에 clause가 없으면 표를 새로 만들어 옮김 (CHECK는 고칠 수 없어서)
   if (!String(db.prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'marks'`).get()?.sql).includes("'clause'")) {
     db.exec(`
@@ -277,6 +293,13 @@ function openDb() {
     insert: db.prepare(`INSERT INTO sentences (date, pos, ko, hi) VALUES (?, ?, ?, ?)`),
     get: db.prepare(`SELECT * FROM sentences WHERE id = ?`),
     del: db.prepare(`DELETE FROM sentences WHERE id = ?`),
+    audioFor: db.prepare(`SELECT * FROM audio WHERE sentence_id IN (SELECT value FROM json_each(?))`),
+    audioOne: db.prepare(`SELECT * FROM audio WHERE sentence_id = ? AND voice = ?`),
+    audioPut: db.prepare(`INSERT INTO audio (sentence_id, voice, file, speaker, rate, text, bytes) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (sentence_id, voice) DO UPDATE SET file = excluded.file, speaker = excluded.speaker, rate = excluded.rate, text = excluded.text, bytes = excluded.bytes, created_at = datetime('now','localtime')`),
+    audioName: db.prepare(`UPDATE audio SET file = ? WHERE sentence_id = ? AND voice = ?`),
+    audioDel: db.prepare(`DELETE FROM audio WHERE sentence_id = ? AND voice = ?`),
+    allSents: db.prepare(`SELECT id, date, pos, ko, hi FROM sentences ORDER BY date DESC, pos, id`),
     ids: db.prepare(`SELECT id FROM sentences WHERE date = ? ORDER BY pos, id`),
     setPos: db.prepare(`UPDATE sentences SET pos = ? WHERE id = ?`),
     wordGet: db.prepare(`SELECT id FROM words WHERE sentence_id = ? AND idx = ?`),
@@ -388,10 +411,13 @@ const extrasOf = (sid) => ({
 const spanText = (hi, a, b) => wordsOf(hi).filter((t) => t.idx >= a && t.idx <= b).map((t) => t.text).join(' ');
 
 function getDay(date) {
-  const sentences = Q.sents.all(date).map((s) => ({ ...s, ...extrasOf(s.id) }));
+  const pron = pronMap();
+  const rows = Q.sents.all(date);
+  const au = audioOf(rows, pron);
+  const sentences = rows.map((s) => ({ ...s, ...extrasOf(s.id), audio: au[s.id] || {} }));
   return {
     date,
-    pron: pronMap(),
+    pron,
     dayNo: Q.daysBefore.get(date).c + 1,
     offset: Q.before.get(date).c,
     sentences,
@@ -1039,6 +1065,7 @@ route('DELETE', '/api/sentences/:id', ({ id }) => {
   const s = Q.get.get(id);
   if (!s) throw httpErr(404, 'not found');
   const noteRemap = tx(() => {
+    dropAudio(Number(id));
     Q.del.run(id);
     const remap = fixChips(Number(id), new Map());
     renumber(s.date);
@@ -1659,8 +1686,104 @@ ttsRoute('POST', '/api/tts/azure', (_, body) => TTS.connectAzure(body, ttsLang(b
 ttsRoute('DELETE', '/api/tts/azure', (_, __, url) => TTS.disconnectAzure(ttsLang(url.searchParams.get('lang'))));
 // 읽기: { text, lang?, provider? } → MP3 (화면이 받아서 재생하고 이 창에서 다시 씀)
 ttsRoute('POST', '/api/tts/speak', async (_, body) => {
-  const { buf, cached } = await TTS.speak(body.text, ttsLang(body.lang), { provider: body.provider });
+  const { buf, cached } = await TTS.speak(body.text, ttsLang(body.lang), { provider: body.provider, voice: body.voice || 'f' });
   return { $binary: { buf, type: 'audio/mpeg', headers: { 'x-tts-cached': cached ? '1' : '0' } } };
+});
+
+// ───────────────────────── 문장 소리 파일 (audio.mjs: 이름·태그)
+// 파일: 기록 파일 옆 audio/<앱 이름>/261203-1_hi_f_mujhe-subah-ki-chaay.mp3 (기기 연동이면 연동 폴더 안 → 다른 컴퓨터도 그대로 씀)
+// 캐시(tts-cache)와 달리 지우기 전까지 남음. 백업(.db)에는 안 들어감 (기록에는 이름만, 없어졌으면 다시 만들면 됨)
+const VOICES = ['f', 'm'];
+const audioDir = () => path.join(path.dirname(DB_PATH), 'audio', L.app);
+const speakerName = (v) => String(v).replace(/^[a-z]{2,3}-[A-Z]{2}-/, '').replace(/Neural$/, '').replace(/(?<=[a-z])(?=Multilingual)/, ' ');
+
+/** 문장들의 소리 { [문장 id]: { f: { file, bytes, speaker, changed }, m: … } }
+ *  문장 순서·날짜가 바뀌었으면 파일 이름도 맞춰 바꿈, 파일이 없어졌으면(백업 불러오기·다른 컴퓨터) 기록도 지움 */
+function audioOf(sents, pron = pronMap()) {
+  if (!sents.length) return {};
+  const byId = new Map(sents.map((s) => [s.id, s]));
+  const out = {};
+  for (const a of Q.audioFor.all(JSON.stringify([...byId.keys()]))) {
+    const s = byId.get(a.sentence_id);
+    const dir = audioDir();
+    let file = a.file;
+    if (!fs.existsSync(path.join(dir, file))) { Q.audioDel.run(a.sentence_id, a.voice); continue; }
+    const want = fileNameOf({ date: s.date, pos: s.pos, voice: a.voice, text: a.text }, L, pron);
+    if (want !== file) {
+      try { fs.renameSync(path.join(dir, file), path.join(dir, want)); Q.audioName.run(want, a.sentence_id, a.voice); file = want; } catch (e) { log('소리 파일 이름 바꾸기 실패', file, e.message); }
+    }
+    (out[a.sentence_id] ||= {})[a.voice] = { file, bytes: a.bytes, speaker: speakerName(a.speaker), changed: cleanText(s.hi) !== a.text, at: a.created_at };
+  }
+  return out;
+}
+
+/** 문장 하나의 소리 파일 지우기 (voice 없으면 둘 다) */
+function dropAudio(sid, voice) {
+  for (const v of voice ? [voice] : VOICES) {
+    const a = Q.audioOne.get(sid, v);
+    if (!a) continue;
+    fs.rmSync(path.join(audioDir(), a.file), { force: true });
+    Q.audioDel.run(sid, v);
+  }
+}
+
+/** 문장 소리 만들기 (Azure, 보관함은 안 씀) → 파일 + 기록 */
+async function makeAudio(sid, voice) {
+  if (!VOICES.includes(voice)) throw httpErr(400, '음성을 확인해 주세요.');
+  const s = Q.get.get(sid);
+  if (!s) throw httpErr(404, '문장을 찾을 수 없어요.');
+  const text = cleanText(s.hi);
+  if (!text) throw httpErr(400, '문장이 비어 있어요.');
+  if (!TTS.status(L).azure.connected) throw httpErr(400, '설정에서 Azure TTS를 먼저 연결해 주세요.');
+  const lang = L.id;
+  let r;
+  try { r = await TTS.speak(text, L, { provider: 'azure', voice, keep: false }); }
+  catch (e) { if (e instanceof TtsError) throw httpErr(e.status, e.message); throw e; }
+  // 기다리는 사이 언어가 바뀌었거나 문장이 지워졌으면 저장 안 함
+  if (L.id !== lang) throw httpErr(409, '언어가 바뀌어 저장하지 않았어요.');
+  const now = Q.get.get(sid);
+  if (!now) throw httpErr(404, '문장이 지워졌어요.');
+  const dir = audioDir();
+  fs.mkdirSync(dir, { recursive: true });
+  const name = fileNameOf({ date: now.date, pos: now.pos, voice, text }, L, pronMap());
+  const buf = withId3(r.buf, {
+    title: text, artist: `${speakerName(r.voice)} (Azure)`, album: `${L.app} ${now.date}`,
+    track: now.pos, year: now.date.slice(0, 4), comment: now.ko, lang: L.id,
+  });
+  const tmp = path.join(dir, `.${name}.${process.pid}.tmp`);
+  fs.writeFileSync(tmp, buf);
+  fs.renameSync(tmp, path.join(dir, name));
+  const old = Q.audioOne.get(sid, voice);
+  if (old && old.file !== name) fs.rmSync(path.join(dir, old.file), { force: true });
+  Q.audioPut.run(sid, voice, name, r.voice, r.rate, text, buf.length);
+  return audioOf([now])[sid] || {};
+}
+
+route('POST', '/api/audio/open', () => { fs.mkdirSync(audioDir(), { recursive: true }); openPath(audioDir()); return { ok: true }; }); // :id 보다 먼저
+// 만들기: 화면이 문장마다 하나씩 부름 (진행 막대·멈춤). 1분 제한·동시 2개는 tts.mjs가 지킴
+route('POST', '/api/audio/:id', async ({ id }, body) => ({ audio: await makeAudio(Number(id), body.voice || 'f'), usage: TTS.status(L).usage }));
+// 재생(그대로)·받기(?dl=1, 파일 이름으로). 화면의 <audio>가 바로 씀
+route('GET', '/api/audio/:id/:voice', ({ id, voice }, _, url) => {
+  const a = VOICES.includes(voice) && Q.audioOne.get(Number(id), voice);
+  const f = a && path.join(audioDir(), a.file);
+  if (!f || !fs.existsSync(f)) throw httpErr(404, '소리 파일이 없어요.');
+  const buf = fs.readFileSync(f);
+  return url.searchParams.get('dl') ? { $download: { buf, name: a.file, type: 'audio/mpeg' } } : { $binary: { buf, type: 'audio/mpeg' } };
+});
+// 지우기: { items: [{ id, voice? }] }
+route('DELETE', '/api/audio', (_, body) => {
+  const items = Array.isArray(body?.items) ? body.items.slice(0, 5000) : [];
+  tx(() => { for (const it of items) dropAudio(Number(it.id), VOICES.includes(it.voice) ? it.voice : undefined); });
+  return { ok: true, n: items.length };
+});
+// 관리 화면: 모든 문장 + 소리, 폴더·합계·이번 달 사용량
+route('GET', '/api/audio', () => {
+  const sents = Q.allSents.all();
+  const au = audioOf(sents);
+  let files = 0, bytes = 0;
+  for (const v of Object.values(au)) for (const a of Object.values(v)) { files++; bytes += a.bytes; }
+  const st = TTS.status(L);
+  return { dir: audioDir(), files, bytes, usage: st.usage, connected: st.azure.connected, voices: st.azure.voices, sentences: sents.map((s) => ({ ...s, audio: au[s.id] || {} })) };
 });
 
 const callbackPage = ({ ok, message }, nonce) => `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${APP_NAME} · ChatGPT</title>
@@ -1873,7 +1996,7 @@ server.on('error', (e) => {
 //   기록 파일·연동 표시를 내려놓은 뒤 새 서버를 띄우고 이 서버는 끝냄. 문법 오류면 예전 서버를 계속 씀
 // - 화면 파일만 바뀜: 버전(APP_FP)만 바꿈 → 화면이 알아채고 새로 고침
 // 서버가 import 하는 파일을 늘리면 SERVER_FILES에도 넣어야 함 (테스트가 확인)
-const SERVER_FILES = ['server.mjs', 'chatgpt.mjs', 'tts.mjs', 'secret.mjs', 'public/shared.js', 'public/dhcode.js', 'public/lang.js'];
+const SERVER_FILES = ['server.mjs', 'chatgpt.mjs', 'tts.mjs', 'secret.mjs', 'audio.mjs', 'public/roman.js', 'public/translit.js', 'public/shared.js', 'public/dhcode.js', 'public/lang.js'];
 const WATCH_MS = Number(process.env.DAILYHINDI_WATCH_MS) || 5000;
 const clientFiles = () => { try { return fs.readdirSync(PUB).filter((f) => /\.(js|css|html)$/.test(f)).sort().map((f) => `public/${f}`); } catch { return []; } };
 function hashFiles(files) {

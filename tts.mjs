@@ -64,7 +64,8 @@ export function createTTS({ dir, vault, log = () => {} }) {
   const read = () => { try { return JSON.parse(fs.readFileSync(FILE, 'utf8')) || {}; } catch { return {}; } };
   const S = read();
   S.azure ||= {};
-  S.azure.voices ||= {}; // 언어마다 고른 음성 { hi: 'hi-IN-SwaraNeural' }
+  S.azure.voices ||= {}; // 언어마다 고른 음성 두 자리 { hi: { f: 'hi-IN-SwaraNeural', m: 'hi-IN-MadhurNeural' } } (예전: 문자열 하나 = f)
+  for (const [k, v] of Object.entries(S.azure.voices)) if (typeof v === 'string') S.azure.voices[k] = { f: v };
   const save = () => {
     const tmp = `${FILE}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(S, null, 2), { mode: 0o600 });
@@ -85,7 +86,14 @@ export function createTTS({ dir, vault, log = () => {} }) {
 
   const provider = () => (PROVIDERS.includes(S.provider) ? S.provider : 'browser');
   const rate = () => (RATES.includes(S.rate) ? S.rate : 0);
-  const voiceOf = (L) => S.azure.voices[L.id] || L.tts.voice;
+  /** 음성 자리: f(여성)·m(남성). 고른 게 없으면 lang.js 기본 */
+  const VSLOTS = ['f', 'm'];
+  const voiceOf = (L, vs = 'f') => S.azure.voices[L.id]?.[vs] || L.tts.voices[vs];
+
+  // ── 이번 달 Azure 사용 글자 수 (요금 = 글자 수. 무료 등급은 한 달 50만 자)
+  const month = () => new Date().toISOString().slice(0, 7);
+  const usage = () => (S.usage?.month === month() ? S.usage.chars : 0);
+  const countUsage = (n) => { S.usage = { month: month(), chars: usage() + n }; save(); };
 
   /** 화면에 보낼 상태 (키는 끝 4자리만) */
   function status(L) {
@@ -93,11 +101,12 @@ export function createTTS({ dir, vault, log = () => {} }) {
     return {
       provider: provider(), providers: PROVIDERS, rate: rate(), rates: RATES,
       lang: { id: L.id, locale: L.tts.locale },
-      azure: { connected: hasKey && !!S.azure.region, region: S.azure.region || '', hasKey, keyTail: hasKey ? S.azure.tail || '' : '', voice: voiceOf(L) },
+      azure: { connected: hasKey && !!S.azure.region, region: S.azure.region || '', hasKey, keyTail: hasKey ? S.azure.tail || '' : '', voice: voiceOf(L), voices: { f: voiceOf(L, 'f'), m: voiceOf(L, 'm') } },
+      usage: { month: month(), chars: usage() },
     };
   }
 
-  /** 설정 바꾸기: { provider, rate, azure: { voice } } — 키·지역은 connectAzure로만 (확인한 뒤 저장) */
+  /** 설정 바꾸기: { provider, rate, azure: { voice, slot: 'f'|'m' } } — 키·지역은 connectAzure로만 (확인한 뒤 저장) */
   function setSettings(body, L) {
     if (body.provider !== undefined) {
       if (!PROVIDERS.includes(body.provider)) throw new TtsError('소리 공급자를 확인해 주세요.');
@@ -112,7 +121,10 @@ export function createTTS({ dir, vault, log = () => {} }) {
       if (a.voice !== undefined) {
         const v = String(a.voice).trim();
         if (v && (!VOICE_RE.test(v) || !v.startsWith(L.tts.locale.split('-')[0] + '-'))) throw new TtsError('음성 이름을 확인해 주세요.');
-        if (v) S.azure.voices[L.id] = v; else delete S.azure.voices[L.id];
+        const vs = a.slot ?? 'f';
+        if (!VSLOTS.includes(vs)) throw new TtsError('음성 자리를 확인해 주세요.');
+        const cur = (S.azure.voices[L.id] ||= {});
+        if (v) cur[vs] = v; else delete cur[vs];
       }
     }
     save();
@@ -158,15 +170,17 @@ export function createTTS({ dir, vault, log = () => {} }) {
     if (r.status === 400) throw new TtsError('Azure가 이 글을 읽지 못했어요. 음성 이름을 확인해 주세요.', 400);
     throw new TtsError(`Azure 소리를 받지 못했어요 (${r.status}).`, 502);
   }
-  async function azureSpeak(text, L) {
-    const voice = voiceOf(L);
+  async function azureSpeak(text, L, vs) {
+    const voice = voiceOf(L, vs);
     const ssml = `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${xml(L.tts.locale)}">`
       + `<voice name="${xml(voice)}"><prosody rate="${rate() >= 0 ? '+' : ''}${rate()}%">${xml(text)}</prosody></voice></speak>`;
     const r = await azureFetch('/cognitiveservices/v1', {
       method: 'POST', body: ssml,
       headers: { 'Content-Type': 'application/ssml+xml', 'X-Microsoft-OutputFormat': 'audio-24khz-48kbitrate-mono-mp3' },
     });
-    return Buffer.from(await r.arrayBuffer());
+    const buf = Buffer.from(await r.arrayBuffer());
+    countUsage(text.length);
+    return buf;
   }
   /** 이 언어로 읽는 Azure 음성 목록 (키 확인도 겸함). 지역마다 한 번 받아 둠. name: 'Swara', gender: 'Female'|'Male'|'' */
   const voiceLists = new Map();
@@ -252,25 +266,32 @@ export function createTTS({ dir, vault, log = () => {} }) {
   }
   const inflight = new Map();
 
-  /** 글자 → MP3. { buf, cached }. browser 공급자는 화면이 직접 읽으므로 여기 오지 않음 */
-  async function speak(rawText, L, { provider: want } = {}) {
+  /**
+   * 글자 → MP3. { buf, cached, voice, rate }. browser 공급자는 화면이 직접 읽으므로 여기 오지 않음
+   * voice: 음성 자리 f·m (Azure). keep: false면 보관함(tts-cache)을 안 씀 — 문장 소리 파일처럼 따로 저장하는 경우
+   */
+  async function speak(rawText, L, { provider: want, voice: vs = 'f', keep = true } = {}) {
+    if (!VSLOTS.includes(vs)) throw new TtsError('음성 자리를 확인해 주세요.');
     const text = cleanText(rawText);
     if (!text) throw new TtsError('읽을 글자가 없어요.');
     if (text.length > TEXT_MAX) throw new TtsError(`한 번에 ${TEXT_MAX}자까지 읽어요.`);
     const p = want && PROVIDERS.includes(want) ? want : provider();
     if (p === 'browser') throw new TtsError('브라우저 음성은 화면에서 바로 읽어요.');
-    const k = keyOf(p, p === 'azure' ? voiceOf(L) : L.tts.google, text, L);
+    const voice = p === 'azure' ? voiceOf(L, vs) : L.tts.google;
+    const k = keyOf(p, voice, text, L);
     const file = path.join(CACHE, `${k}.mp3`);
-    try {
+    const meta = { voice, rate: rate() };
+    if (keep) try {
       const buf = fs.readFileSync(file);
       const now = new Date();
       fs.utimesSync(file, now, now);
-      return { buf, cached: true };
+      return { buf, cached: true, ...meta };
     } catch {}
-    if (inflight.has(k)) return { buf: await inflight.get(k), cached: false };
+    if (inflight.has(k)) return { buf: await inflight.get(k), cached: false, ...meta };
     admit();
-    const job = slot(() => (p === 'azure' ? azureSpeak(text, L) : googleSpeak(text, L))).then((buf) => {
+    const job = slot(() => (p === 'azure' ? azureSpeak(text, L, vs) : googleSpeak(text, L))).then((buf) => {
       if (buf.length < 100) throw new TtsError('받은 소리가 비어 있어요.', 502);
+      if (!keep) return buf;
       fs.mkdirSync(CACHE, { recursive: true });
       const tmp = `${file}.${process.pid}.tmp`;
       fs.writeFileSync(tmp, buf);
@@ -279,7 +300,7 @@ export function createTTS({ dir, vault, log = () => {} }) {
       return buf;
     }).finally(() => inflight.delete(k));
     inflight.set(k, job);
-    return { buf: await job, cached: false };
+    return { buf: await job, cached: false, ...meta };
   }
 
   /** 보관된 소리 모두 지우기 (음성을 바꾼 뒤 예전 소리를 정리할 때) */

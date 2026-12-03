@@ -23,7 +23,8 @@ const sealedKey = (tail) => `<span class="vk sealed" data-ok>${LOCK}<code>••
 const MARK = '<svg class="tts-mark" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 6v4h2.6L8.5 13V3L5.1 6z" fill="currentColor"/><path d="M10.6 5.6a3.4 3.4 0 0 1 0 4.8M12.4 3.8a6 6 0 0 1 0 8.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
 const PLAY = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M5 3.2v9.6L12.6 8z" fill="currentColor"/></svg>';
 const STOP = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1" fill="currentColor"/></svg>';
-const GENDER = { Female: '여', Male: '남' };
+const SLOTS = [['f', '여성'], ['m', '남성']]; // 음성 두 자리: 날짜 화면 머리의 여·남으로 고름
+const GENDER_OF = { f: 'Female', m: 'Male' };
 const speed = (r) => `${(1 + r / 100).toFixed(1)}×`;
 const mb = (b) => (b < 1024 * 1024 ? `${Math.max(1, Math.round(b / 1024))}KB` : `${(b / 1024 / 1024).toFixed(1)}MB`);
 
@@ -82,21 +83,25 @@ export function bindTTSSettings(root, { api, L }) {
   function drawOn(st, voices) {
     const a = st.azure;
     card.innerHTML = `
-      <div class="ai-who">${MARK}<div><b>Azure</b><span>${esc(a.region)}</span></div></div>
+      <div class="ai-who">${MARK}<div><b>Azure</b><span>${esc(a.region)} · 이번 달 ${(st.usage?.chars || 0).toLocaleString()}자</span></div></div>
       <div class="ai-opts">
         <span class="ai-lab">키</span>${sealedKey(a.keyTail)}
-        <label class="ai-lab" for="tts-voice">음성</label>
-        <div class="tts-voice"><select id="tts-voice" data-tts="voice" disabled><option>불러오는 중…</option></select><button class="btn tts-play" data-tts="play" title="미리 듣기" aria-label="미리 듣기">${PLAY}</button></div>
+        ${SLOTS.map(([vs, label]) => `<label class="ai-lab" for="tts-voice-${vs}">${label}</label>
+        <div class="tts-voice"><select id="tts-voice-${vs}" data-tts="voice" data-slot="${vs}" disabled><option>불러오는 중…</option></select><button class="btn tts-play" data-tts="play" data-slot="${vs}" title="미리 듣기" aria-label="${label} 미리 듣기">${PLAY}</button></div>`).join('')}
         <label class="ai-lab" for="tts-rate">속도</label>
         <select id="tts-rate" data-tts="rate">${st.rates.map((r) => `<option value="${r}" ${r === st.rate ? 'selected' : ''}>${speed(r)}</option>`).join('')}</select>
       </div>
       <p class="ai-msg" hidden></p>
       <div class="ai-links"><button class="btn ghost" data-tts="cache" ${st.cache?.files ? '' : 'hidden'}>캐시 지우기 · ${mb(st.cache?.bytes || 0)}</button><span class="sp"></span><button class="btn ghost danger-text" data-tts="off">연결 끊기</button></div>`;
-    const sel = q('[data-tts="voice"]');
-    const fill = (list) => {
-      if (!list.some((v) => v.id === a.voice)) list = [{ id: a.voice, name: a.voice, gender: '' }, ...list];
-      sel.innerHTML = list.map((v) => `<option value="${esc(v.id)}" ${v.id === a.voice ? 'selected' : ''}>${esc(v.name)}${GENDER[v.gender] ? ` (${GENDER[v.gender]})` : ''}</option>`).join('');
-      sel.disabled = false;
+    // 자리마다 그 성별 음성만 (지금 고른 것이 목록에 없으면 맨 위에)
+    const fill = (all) => {
+      for (const [vs] of SLOTS) {
+        const sel = q(`[data-tts="voice"][data-slot="${vs}"]`), cur = a.voices?.[vs] || '';
+        let list = all.filter((v) => v.gender === GENDER_OF[vs]);
+        if (cur && !list.some((v) => v.id === cur)) list = [{ id: cur, name: cur.replace(/^[a-z]{2,3}-[A-Z]{2}-/, '').replace(/Neural$/, '') }, ...list];
+        sel.innerHTML = list.map((v) => `<option value="${esc(v.id)}" ${v.id === cur ? 'selected' : ''}>${esc(v.name)}</option>`).join('');
+        sel.disabled = list.length < 2;
+      }
     };
     if (voices) fill(voices);
     else fetch(`/api/tts/voices?lang=${encodeURIComponent(L.id)}`).then(async (r) => {
@@ -112,7 +117,7 @@ export function bindTTSSettings(root, { api, L }) {
   };
   card.addEventListener('change', async (e) => {
     const t = e.target.dataset.tts;
-    if (t === 'voice') await save({ azure: { voice: e.target.value } }).catch(() => {});
+    if (t === 'voice') await save({ azure: { voice: e.target.value, slot: e.target.dataset.slot } }).catch(() => {});
     if (t === 'rate') await save({ rate: Number(e.target.value) }).catch(() => {});
   });
   card.addEventListener('click', async (e) => {
@@ -121,6 +126,7 @@ export function bindTTSSettings(root, { api, L }) {
     if (t === 'play') {
       speak(L.tts.sample, {
         lang: L.id,
+        voice: b.dataset.slot,
         onState: (s, err) => {
           b.innerHTML = s === 'loading' || s === 'playing' ? STOP : PLAY;
           b.classList.toggle('busy', s === 'loading');

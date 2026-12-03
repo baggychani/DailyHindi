@@ -8,6 +8,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chunks, cleanText } from '../tts.mjs';
+import { readId3 } from '../audio.mjs';
+import { todayStr } from '../public/shared.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 // 다른 테스트 파일과 겹치지 않는 포트 (server 5300대·sync 5900대·safety 6000~6899·lang 6900대·ai 7100~7999·update 8100~8499)
@@ -18,6 +20,7 @@ const FAKE = `http://127.0.0.1:${FPORT}`;
 const KEY = 'a'.repeat(28) + 'WXYZ';
 const MP3 = Buffer.concat([Buffer.from('ID3'), Buffer.alloc(300, 7)]);
 let dir, proc, fake;
+const dir0 = () => dir;
 
 // ── 가짜 Azure (/{region}/cognitiveservices/…) · Google (/translate_tts)
 const F = { azure: [], google: [] };
@@ -193,6 +196,77 @@ test('서버를 다시 켜도 저장된 키를 풀어 씀 (금고 열쇠는 이 
   const n = F.azure.length;
   await ok('POST', '/api/tts/speak', { text: 'फिर से', lang: 'hi' });
   assert.equal(F.azure.length, n + 1);
+});
+
+test('음성 두 자리(여·남): 자리마다 고르고, 읽을 때 그 음성으로 · 이번 달 사용 글자 수', async () => {
+  const st = (await ok('PUT', '/api/tts', { lang: 'hi', azure: { voice: 'hi-IN-SwaraNeural', slot: 'm' } })).json;
+  assert.deepEqual(st.azure.voices, { f: 'hi-IN-MadhurNeural', m: 'hi-IN-SwaraNeural' });
+  assert.equal((await call('PUT', '/api/tts', { lang: 'hi', azure: { voice: 'hi-IN-SwaraNeural', slot: 'x' } })).status, 400);
+  const before = st.usage.chars;
+  await ok('POST', '/api/tts/speak', { text: 'दूसरी आवाज़', lang: 'hi', voice: 'm' });
+  assert.match(F.azure.at(-1).ssml, /name="hi-IN-SwaraNeural"/);
+  assert.equal((await ok('GET', '/api/tts')).json.usage.chars, before + 'दूसरी आवाज़'.length);
+});
+
+test('문장 소리 파일: 이름·태그·재생·받기 · 순서 바뀌면 이름도 · 문장이 바뀌면 표시 · 지우기', async () => {
+  const D = todayStr();
+  await ok('POST', '/api/lang', { lang: 'hi' });
+  const day = (await ok('POST', `/api/day/${D}/import`, { text: '나는 차를 좋아해\nमुझे चाय पसंद है।\n타밀어와 힌디어\nतमिल और हिंदी' })).json;
+  const [a, b] = day.sentences;
+  assert.deepEqual(a.audio, {});
+  const dir = path.join(dir0(), 'audio', 'DailyHindi');
+  const yymmdd = D.slice(2).replaceAll('-', '');
+
+  assert.equal((await call('POST', `/api/audio/${a.id}`, { voice: 'x' })).status, 400);
+  assert.equal((await call('POST', '/api/audio/999999', { voice: 'f' })).status, 404);
+  const n = F.azure.length;
+  const made = (await ok('POST', `/api/audio/${a.id}`, { voice: 'f' })).json;
+  assert.equal(F.azure.length, n + 1);
+  assert.match(F.azure.at(-1).ssml, /name="hi-IN-MadhurNeural"/); // f 자리
+  assert.equal(made.audio.f.file, `${yymmdd}-1_hi_f_mujhe-chaay-pasand-hai.mp3`);
+  assert.ok(made.usage.chars > 0);
+  const tags = readId3(fs.readFileSync(path.join(dir, made.audio.f.file)));
+  assert.deepEqual([tags.TIT2, tags.COMM, tags.TALB, tags.TRCK, tags.TLAN], ['मुझे चाय पसंद है।', '나는 차를 좋아해', `DailyHindi ${D}`, '1', 'hin']);
+
+  // 재생·받기 (화면의 <audio>·링크가 그대로 씀)
+  const play = await call('GET', `/api/audio/${a.id}/f?lang=hi`);
+  assert.equal(play.headers.get('content-type'), 'audio/mpeg');
+  assert.equal(play.buf.toString('latin1', 0, 3), 'ID3');
+  assert.match((await call('GET', `/api/audio/${a.id}/f?dl=1`)).headers.get('content-disposition'), new RegExp(made.audio.f.file.replace('.', '\\.')));
+  assert.equal((await call('GET', `/api/audio/${a.id}/m`)).status, 404);
+
+  // 남성 자리는 따로, 보관함(tts-cache)에는 안 남음
+  const cacheBefore = (await ok('GET', '/api/tts')).json.cache.files;
+  const m = (await ok('POST', `/api/audio/${b.id}`, { voice: 'm' })).json.audio;
+  assert.equal(m.m.file, `${yymmdd}-2_hi_m_tamil-aur-hindi.mp3`);
+  assert.equal((await ok('GET', '/api/tts')).json.cache.files, cacheBefore);
+
+  // 순서를 바꾸면 파일 이름의 번호도 바뀜
+  const moved = (await ok('POST', `/api/sentences/${a.id}/move`, { dir: 1 })).json;
+  assert.equal(moved.sentences[1].audio.f.file, `${yymmdd}-2_hi_f_mujhe-chaay-pasand-hai.mp3`);
+  assert.equal(moved.sentences[0].audio.m.file, `${yymmdd}-1_hi_m_tamil-aur-hindi.mp3`);
+  assert.deepEqual(fs.readdirSync(dir).sort(), [`${yymmdd}-1_hi_m_tamil-aur-hindi.mp3`, `${yymmdd}-2_hi_f_mujhe-chaay-pasand-hai.mp3`]);
+
+  // 문장을 고치면 "문장 바뀜" (파일은 그대로)
+  await ok('PATCH', `/api/sentences/${a.id}`, { hi: 'मुझे चाय बहुत पसंद है।' });
+  const after = (await ok('GET', `/api/day/${D}`)).json.sentences.find((s) => s.id === a.id);
+  assert.equal(after.audio.f.changed, true);
+
+  // 관리 화면 목록
+  const list = (await ok('GET', '/api/audio')).json;
+  assert.equal(list.files, 2);
+  assert.ok(list.connected && list.bytes > 0);
+
+  // 지우기: 고른 것 · 문장을 지우면 그 소리도
+  await ok('DELETE', '/api/audio', { items: [{ id: a.id }] });
+  assert.ok(!fs.existsSync(path.join(dir, `${yymmdd}-2_hi_f_mujhe-chaay-pasand-hai.mp3`)));
+  await ok('DELETE', `/api/sentences/${b.id}`);
+  assert.deepEqual(fs.readdirSync(dir), []);
+
+  // 파일이 없어졌으면(다른 컴퓨터·백업 불러오기) 기록도 없는 것으로
+  const c = (await ok('POST', `/api/audio/${a.id}`, { voice: 'f' })).json.audio.f;
+  fs.rmSync(path.join(dir, c.file));
+  assert.deepEqual((await ok('GET', `/api/day/${D}`)).json.sentences[0].audio, {});
 });
 
 test('소리: 다른 사이트에서 시키는 요청은 거절 (키로 요금이 나가지 않게)', async () => {

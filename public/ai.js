@@ -900,7 +900,7 @@ export function aiSelect(info) {
   if (!info || k < 0) { P.sel = null; return drawSel(); }
   const toks = wordsOf(day.sentences[k].hi);
   const words = info.idxs.map((i) => toks.find((t) => t.idx === i)?.text).filter(Boolean);
-  P.sel = words.length ? { kind: 'word', label: `${k + 1}번 · ${words.join(' ')}`, text: `선택한 단어: ${k + 1}번 문장의 ${words.join(', ')}` } : null;
+  P.sel = words.length ? { kind: 'word', label: words.join(' '), text: `선택한 단어: ${k + 1}번 문장의 ${words.join(', ')}` } : null;
   drawSel();
 }
 function drawSel() {

@@ -7,11 +7,33 @@ const MOON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 9.7A5.5
 const hm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 const pos = (m) => `calc(${m / DAY} * (100% - 22px) + 11px)`;
 
+// 하늘 색: 낮은 새벽 복숭아 → 한낮 → 노을 산호, 밤은 저녁 보라 → 한밤 남색 → 새벽 푸름
+const DAY_C = ['#ffa98a', '#ffc874', '#ffe39a', '#fff0c4', '#ffe39a', '#ffc06a', '#ff9478'];
+const NIGHT_C = ['#7563b0', '#3e4290', '#242c66', '#141a3d', '#1f2a5e', '#30437f', '#5a6ea6'];
+const rgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+const DAY_RGB = DAY_C.map(rgb), NIGHT_RGB = NIGHT_C.map(rgb);
+const mix = (pal, u) => {
+  const x = Math.min(1, Math.max(0, u)) * (pal.length - 1), i = Math.min(pal.length - 2, Math.floor(x)), f = x - i;
+  return `rgb(${pal[i].map((c, k) => Math.round(c + (pal[i + 1][k] - c) * f)).join(',')})`;
+};
+function skyGradient(a, b) {
+  const D = (b - a + DAY) % DAY, N = DAY - D;
+  const at = (t) => { const d = (t - a + DAY) % DAY; return d < D ? mix(DAY_RGB, d / D) : mix(NIGHT_RGB, (d - D) / N); };
+  const stops = [];
+  for (let t = 0; t <= DAY; t += 20) if (t !== a && t !== b) stops.push([t, at(Math.min(t, DAY - 0.01))]);
+  // 해·달 손잡이 자리에서 낮·밤이 또렷하게 갈림
+  stops.push([a, mix(NIGHT_RGB, 1), 0], [a, mix(DAY_RGB, 0), 1], [b, mix(DAY_RGB, 1), 0], [b, mix(NIGHT_RGB, 0), 1]);
+  stops.sort((p, q) => p[0] - q[0] || (p[2] ?? 0.5) - (q[2] ?? 0.5));
+  return `linear-gradient(90deg, ${stops.map(([m, c]) => `${c} ${pos(m)}`).join(', ')})`;
+}
+
 export function themeSettingsHTML() {
   const mode = T()?.mode() || 'time';
   const [a, b] = T()?.sched() || [420, 1140];
   const knob = (k, m, icon, name) =>
-    `<span class="sk sk-${k ? 'moon' : 'sun'}" data-k="${k}" role="slider" tabindex="0" aria-label="${name} 시작" aria-valuemin="0" aria-valuemax="${DAY - STEP}" aria-valuenow="${m}" aria-valuetext="${hm(m)}">${icon}</span>`;
+    `<span class="sk sk-${k ? 'moon' : 'sun'}" data-k="${k}" role="slider" tabindex="0" aria-label="${name} 시작" aria-valuemin="0" aria-valuemax="${DAY - STEP}" aria-valuenow="${m}" aria-valuetext="${hm(m)}">${icon}<span class="stip" aria-hidden="true">${hm(m)}</span></span>`;
+  const ticks = Array.from({ length: 25 }, (_, h) =>
+    `<i class="tk${h % 3 ? '' : ' major'}" style="left:${pos(h * 60)}"></i>${h % 3 ? '' : `<span style="left:${pos(h * 60)}">${String(h).padStart(2, '0')}</span>`}`).join('');
   return `<section class="set">
     <h2>테마</h2>
     <div class="seg seg-theme">
@@ -23,10 +45,11 @@ export function themeSettingsHTML() {
         <span class="sv sv-moon">${MOON}다크<b data-v="1">${hm(b)}</b></span>
       </div>
       <div class="sched-track">
-        <span class="sd"></span><span class="sd"></span><span class="snow"></span>
+        <span class="snow"></span>
+        <span class="sghost"><span class="stip"></span></span>
         ${knob(0, a, SUN, '라이트')}${knob(1, b, MOON, '다크')}
       </div>
-      <div class="sched-ticks">${[0, 6, 12, 18, 24].map((h) => `<span style="left:${pos(h * 60)}">${String(h).padStart(2, '0')}</span>`).join('')}</div>
+      <div class="sched-ticks">${ticks}</div>
     </div>
   </section>`;
 }
@@ -35,8 +58,8 @@ export function bindThemeSettings(root) {
   const box = root.querySelector('.sched');
   const track = box.querySelector('.sched-track');
   const knobs = [...track.querySelectorAll('.sk')];
-  const [d1, d2] = track.querySelectorAll('.sd');
   const now = track.querySelector('.snow');
+  const ghost = track.querySelector('.sghost');
   let v = T()?.sched() || [420, 1140];
 
   const draw = () => {
@@ -44,17 +67,10 @@ export function bindThemeSettings(root) {
       k.style.left = `calc(${v[i] / DAY} * (100% - 22px))`;
       k.setAttribute('aria-valuenow', v[i]);
       k.setAttribute('aria-valuetext', hm(v[i]));
+      k.querySelector('.stip').textContent = hm(v[i]);
       box.querySelector(`[data-v="${i}"]`).textContent = hm(v[i]);
     });
-    const [a, b] = v;
-    if (a < b) {
-      Object.assign(d1.style, { left: pos(a), right: 'auto', width: `calc(${(b - a) / DAY} * (100% - 22px))` });
-      d2.hidden = true;
-    } else {
-      Object.assign(d1.style, { left: '0', right: 'auto', width: pos(b) });
-      Object.assign(d2.style, { left: pos(a), right: '0', width: 'auto' });
-      d2.hidden = false;
-    }
+    track.style.background = skyGradient(v[0], v[1]);
   };
   const tick = () => {
     if (!box.isConnected) return;
@@ -75,6 +91,18 @@ export function bindThemeSettings(root) {
     return Math.min(DAY - STEP, Math.round((p * DAY) / STEP) * STEP); // 24:00은 00:00으로 튀지 않게 23:45까지
   };
 
+  // 막대 위에 올리면 그 자리 시각을 미리 보여 줌
+  track.addEventListener('pointermove', (e) => {
+    if (track.classList.contains('drag')) return;
+    const onKnob = !!e.target.closest('.sk');
+    track.classList.toggle('hov', !onKnob);
+    if (onKnob) return;
+    const m = at(e.clientX);
+    ghost.style.left = pos(m);
+    ghost.firstChild.textContent = hm(m);
+  });
+  track.addEventListener('pointerleave', () => track.classList.remove('hov'));
+
   track.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
     const m = at(e.clientX);
@@ -82,12 +110,15 @@ export function bindThemeSettings(root) {
     const dist = (i) => Math.abs(v[i] - m);
     const i = k ? +k.dataset.k : dist(0) <= dist(1) ? 0 : 1;
     track.setPointerCapture(e.pointerId);
+    track.classList.remove('hov');
     track.classList.add('drag');
+    knobs[i].classList.add('act');
     knobs[i].focus({ preventScroll: true });
     put(i, m);
     const move = (ev) => put(i, at(ev.clientX));
     const up = () => {
       track.classList.remove('drag');
+      knobs[i].classList.remove('act');
       track.removeEventListener('pointermove', move);
       T()?.setSched(v[0], v[1]);
     };

@@ -1,27 +1,36 @@
-// 화면 밝기: <head>에서 바로 읽어 첫 화면부터 맞는 색 (깜빡임 없이)
-// time(기본) = 7시~19시 라이트, 그 밖은 다크 · light · dark · system(윈도우 설정 따라)
+// 테마: <head>에서 바로 읽어 첫 화면부터 맞는 색 (깜빡임 없이)
+// time(기본, '예약') = 라이트 시작~다크 시작 사이는 라이트 · light · dark · system(윈도우 설정)
 (function () {
-  var KEY = 'theme', DAY_FROM = 7, DAY_TO = 19;
+  var KEY = 'theme', SKEY = 'theme-sched', DEF = [420, 1140]; // 분 단위: 07:00, 19:00
   var sys = window.matchMedia ? matchMedia('(prefers-color-scheme: dark)') : null;
   var timer = 0;
   function mode() {
     try { var v = localStorage.getItem(KEY); if (v === 'light' || v === 'dark' || v === 'system') return v; } catch (e) {}
     return 'time';
   }
-  function isDay(d) { var h = d.getHours(); return h >= DAY_FROM && h < DAY_TO; }
+  function sched() {
+    try {
+      var v = (localStorage.getItem(SKEY) || '').split('-').map(Number);
+      if (v.length === 2 && v[0] !== v[1] && v.every(function (n) { return n >= 0 && n < 1440 && n % 1 === 0; })) return v;
+    } catch (e) {}
+    return DEF.slice();
+  }
+  function isDay(d) {
+    var s = sched(), m = d.getHours() * 60 + d.getMinutes();
+    return s[0] < s[1] ? m >= s[0] && m < s[1] : m >= s[0] || m < s[1];
+  }
   function resolve(m) {
     if (m === 'light' || m === 'dark') return m;
     if (m === 'system') return sys && sys.matches ? 'dark' : 'light';
     return isDay(new Date()) ? 'light' : 'dark';
   }
-  // 다음 7시·19시에 한 번만 다시 계산 (반복 새로고침 없음, 색만 바뀜)
+  // 다음 경계 시각에 한 번만 다시 계산 (새로고침 없이 색만 바뀜)
   function schedule() {
     clearTimeout(timer);
     if (mode() !== 'time') return;
-    var now = new Date(), next = new Date(now);
-    next.setMinutes(0, 5, 0);
-    next.setHours(isDay(now) ? DAY_TO : (now.getHours() >= DAY_TO ? DAY_FROM + 24 : DAY_FROM));
-    timer = setTimeout(apply, Math.max(60000, next - now));
+    var now = new Date(), m = now.getHours() * 60 + now.getMinutes();
+    var wait = Math.min.apply(null, sched().map(function (b) { return (b - m + 1440) % 1440 || 1440; }));
+    timer = setTimeout(apply, Math.max(1000, wait * 60000 - now.getSeconds() * 1000 - now.getMilliseconds() + 1000));
   }
   function apply() {
     var t = resolve(mode()), root = document.documentElement;
@@ -32,10 +41,14 @@
     try { if (m === 'time') localStorage.removeItem(KEY); else localStorage.setItem(KEY, m); } catch (e) {}
     apply();
   }
+  function setSched(a, b) {
+    try { localStorage.setItem(SKEY, a + '-' + b); } catch (e) {}
+    apply();
+  }
   if (sys) (sys.addEventListener ? sys.addEventListener('change', apply) : sys.addListener(apply));
-  // 절전·잠자기 뒤 타이머가 밀렸을 때를 위해 창으로 돌아오면 한 번 확인
+  // 잠자기 뒤 타이머가 밀렸을 때를 위해 창으로 돌아오면 한 번 확인
   document.addEventListener('visibilitychange', function () { if (!document.hidden) apply(); });
-  window.addEventListener('storage', function (e) { if (e.key === KEY) apply(); });
-  window.appTheme = { mode: mode, set: set, apply: apply };
+  window.addEventListener('storage', function (e) { if (e.key === KEY || e.key === SKEY) apply(); });
+  window.appTheme = { mode: mode, set: set, sched: sched, setSched: setSched, apply: apply };
   apply();
 })();

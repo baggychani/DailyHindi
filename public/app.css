@@ -1173,14 +1173,13 @@ body.ai-resizing iframe { pointer-events: none; }
 .ai-opts { display: grid; grid-template-columns: auto minmax(0, 260px); align-items: center; gap: 12px 14px; width: 100%; font-size: 13.5px; color: var(--muted); }
 .ai-opts select, .ai-opts input { height: 32px; width: 100%; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--text); font: 13.5px var(--ui); padding: 0 8px; }
 .ai-lab.eff-lab { align-self: start; padding-top: 9px; }
-/* TTS 카드 (ChatGPT 카드 부품 그대로). 오른쪽 칸은 260px, 음성 카드·미리 듣기는 넓게 */
+/* TTS 카드: 연결 정보는 머리에, 조작하는 항목은 같은 열에 */
 .set-h { display: flex; align-items: baseline; gap: 12px; }
 .set-h a { margin-left: auto; font-size: 13px; color: var(--accent); }
 .set-h a:hover { text-decoration: underline; text-underline-offset: 2px; }
 .tts-mark { width: 20px; height: 20px; flex: none; color: var(--accent); }
+.tts-account { width: 100%; display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 8px 14px; }
 .ai-opts.tts-opts { grid-template-columns: auto minmax(0, 1fr); }
-.tts-opts > select { justify-self: end; width: 260px; max-width: 100%; }
-.tts-opts > .vk.sealed { justify-self: end; }
 /* 음성 카드: 쓰는 쪽은 강조 테두리 + 소리 막대가 움직임, 다른 쪽은 회색으로 가라앉음 */
 .tts-vc { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .vcard {
@@ -1204,16 +1203,13 @@ body.ai-resizing iframe { pointer-events: none; }
 @media (prefers-reduced-motion: reduce) {
   .vcard.on .eq i { animation: none; } .vcard.on .eq i:nth-child(1) { height: 6px; } .vcard.on .eq i:nth-child(2) { height: 12px; } .vcard.on .eq i:nth-child(3) { height: 8px; } .vcard.on .eq i:nth-child(4) { height: 10px; }
 }
-/* 속도 슬라이더: 채워진 만큼 강조색 (--p는 JS가 넣음) */
-.tts-rate { justify-self: end; display: flex; align-items: center; gap: 12px; width: 260px; max-width: 100%; }
-.tts-rate output { width: 34px; text-align: right; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--text); }
-.ai-opts .tts-rate input {
-  -webkit-appearance: none; appearance: none; flex: 1; min-width: 0; height: 4px; padding: 0; border: 0; border-radius: 2px; cursor: pointer;
-  background: linear-gradient(var(--accent), var(--accent)) 0 / var(--p, 50%) 100% no-repeat, var(--line);
-}
-.tts-rate input::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; border-radius: 50%; background: #fff; border: 2px solid var(--accent); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2); }
-.tts-rate input::-moz-range-thumb { width: 12px; height: 12px; border-radius: 50%; background: #fff; border: 2px solid var(--accent); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2); }
-.tts-rate input:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+/* 속도: 0.1배씩 조절 */
+.tts-rate { justify-self: start; display: inline-flex; align-items: center; padding: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
+.tts-rate button { display: grid; place-items: center; width: 28px; height: 26px; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--text); font: 500 16px/1 var(--ui); }
+.tts-rate button[aria-disabled="false"]:hover { background: var(--hover); }
+.tts-rate button[aria-disabled="true"] { opacity: 0.4; cursor: default; }
+.tts-rate button:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.tts-rate output { min-width: 44px; padding: 0 4px; text-align: center; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--text); }
 /* 미리 듣기 */
 .tts-try { display: flex; align-items: center; min-width: 0; height: 36px; padding: 0 3px 0 0; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
 .tts-try:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }

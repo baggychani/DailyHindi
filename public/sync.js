@@ -4,8 +4,8 @@ import { esc, fmtDate } from './shared.js';
 import { BOOT_LANG } from './boot.js';
 import { LANGS, langVars } from './lang.js';
 import { safeReload } from './reload.js';
+import { $ } from './dom.js';
 
-const $ = (s, el = document) => el.querySelector(s);
 
 // 선 아이콘 (currentColor)
 const svg = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;

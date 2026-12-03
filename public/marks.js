@@ -4,15 +4,9 @@
 // 모두 단어 상자(.wt) 위치로 그리고, 줄이 바뀌면 줄마다 따로 그림
 // 형광펜 끝은 살짝 비스듬, 밑줄은 곧은 선, 동그라미는 끝이 겹치게 한 바퀴 조금 더
 
-const NS = 'http://www.w3.org/2000/svg';
+import { svgEl as el } from './dom.js';
 const ORDER = { hl: 0, ul: 1, circle: 2, strike: 3, clause: 4 };
 
-function el(tag, attrs, parent) {
-  const e = document.createElementNS(NS, tag);
-  for (const k in attrs) e.setAttribute(k, attrs[k]);
-  parent?.appendChild(e);
-  return e;
-}
 const f = (n) => n.toFixed(1);
 
 /** 손으로 그린 동그라미: 가로로 긴 구간은 네모에 가까운 둥근 모양(슈퍼타원), 시작·끝이 살짝 엇갈림 */

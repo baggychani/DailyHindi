@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { wordsOf, parsePaste, todayStr, lastOpenStr, remapNoteChips, tagList, noteToPlain, esc, VERSION } from './public/shared.js';
 import { parseCode } from './public/dhcode.js';
 import { LANGS, LANG_IDS, langOf, foldKey, APP_NAME } from './public/lang.js';
-import { createChatGPT, AiError, CALLBACK_PATH } from './chatgpt.mjs';
+import { createChatGPT, AiError, CALLBACK_PATH, browserCandidates } from './chatgpt.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUB = path.join(ROOT, 'public');
@@ -43,7 +43,10 @@ const log = (...a) => {
 // DATA(이 컴퓨터): 설정·로그·백업. 기록(hindi.db)은 기본은 DATA, 기기 연동을 켜면 동기화 폴더(구글 드라이브 등)
 const CONFIG = path.join(DATA, 'config.json');
 const readCfg = () => { try { return JSON.parse(fs.readFileSync(CONFIG, 'utf8')) || {}; } catch { return {}; } };
-const writeCfg = (c) => fs.writeFileSync(CONFIG, JSON.stringify(c, null, 2));
+/** 파일을 한 번에 바꿔치기 (쓰다 꺼져도 반쯤 쓴 파일이 남지 않게) */
+const writeAtomic = (file, text) => { const tmp = `${file}.${process.pid}.tmp`; fs.writeFileSync(tmp, text); fs.renameSync(tmp, file); };
+// 설정이 깨지면 기기 연동 폴더·언어 설정을 잃으므로 꼭 한 번에
+const writeCfg = (c) => writeAtomic(CONFIG, JSON.stringify(c, null, 2));
 const CFG = readCfg();
 if (!CFG.machineId) { CFG.machineId = randomUUID(); writeCfg(CFG); }
 
@@ -144,21 +147,14 @@ function openDb() {
     );
     CREATE INDEX IF NOT EXISTS idx_words_surface ON words(surface);
   `);
-  // 마이그레이션: 원형(lemma) 칸 추가
-  if (!db.prepare(`PRAGMA table_info(words)`).all().some((c) => c.name === 'lemma')) {
-    db.exec(`ALTER TABLE words ADD COLUMN lemma TEXT NOT NULL DEFAULT ''`);
-  }
-  // 마이그레이션: 끊어 읽기 표시 칸. "3:1,7:2" = 3번 단어 뒤 /, 7번 단어 뒤 //
-  if (!db.prepare(`PRAGMA table_info(sentences)`).all().some((c) => c.name === 'breaks')) {
-    db.exec(`ALTER TABLE sentences ADD COLUMN breaks TEXT NOT NULL DEFAULT ''`);
-  }
-  if (!db.prepare(`PRAGMA table_info(sentences)`).all().some((c) => c.name === 'saved_at')) {
-    db.exec(`ALTER TABLE sentences ADD COLUMN saved_at TEXT`);
-  }
-  // 마이그레이션: 태그 칸 (쉼표로 이은 짧은 꼬리표. 예: 사격,복수)
-  if (!db.prepare(`PRAGMA table_info(words)`).all().some((c) => c.name === 'tags')) {
-    db.exec(`ALTER TABLE words ADD COLUMN tags TEXT NOT NULL DEFAULT ''`);
-  }
+  // 마이그레이션: 칸이 없으면 더함 (예전 파일도 같은 모양으로)
+  const addCol = (table, col, def) => {
+    if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+  };
+  addCol('words', 'lemma', `TEXT NOT NULL DEFAULT ''`); // 원형
+  addCol('sentences', 'breaks', `TEXT NOT NULL DEFAULT ''`); // 끊어 읽기 "3:1,7:1" = 3번·7번 단어 뒤 /
+  addCol('sentences', 'saved_at', 'TEXT'); // 즐겨찾기
+  addCol('words', 'tags', `TEXT NOT NULL DEFAULT ''`); // 태그 (쉼표로 이은 짧은 꼬리표. 예: 사격,복수)
   // 원형 칸 다시 씀: 예전에 메모로 옮겨 두었던 "원형: …" 줄을 원형 칸으로 되돌림 (파일마다 한 번, user_version 1)
   if (db.prepare('PRAGMA user_version').get().user_version < 1) {
     const up = db.prepare(`UPDATE words SET lemma = ?, note = ? WHERE id = ?`);
@@ -238,15 +234,17 @@ function openDb() {
     CREATE INDEX IF NOT EXISTS idx_phrases_surface ON phrases(surface);
   `);
   // 마이그레이션: 구 태그 · 화살표 끝을 구(구 뜻 자리)로 · 화살표 선 모양(점선)
-  if (!db.prepare(`PRAGMA table_info(phrases)`).all().some((c) => c.name === 'tags')) db.exec(`ALTER TABLE phrases ADD COLUMN tags TEXT NOT NULL DEFAULT ''`);
-  // 마이그레이션: 단어장에서 빼기 (표시 코드 vocab=no)
-  for (const t of ['words', 'phrases']) if (!db.prepare(`PRAGMA table_info(${t})`).all().some((c) => c.name === 'novocab')) db.exec(`ALTER TABLE ${t} ADD COLUMN novocab INTEGER NOT NULL DEFAULT 0`);
-  // 마이그레이션: 구는 기본으로 단어장에 안 넣고, 고른 것만 (vocab=1, 표시 코드 vocab=yes). 예전 novocab은 구에서는 안 씀
-  if (!db.prepare(`PRAGMA table_info(phrases)`).all().some((c) => c.name === 'vocab')) db.exec(`ALTER TABLE phrases ADD COLUMN vocab INTEGER NOT NULL DEFAULT 0`);
-  const lkCols = db.prepare(`PRAGMA table_info(links)`).all().map((c) => c.name);
-  if (!lkCols.includes('a_ph')) db.exec(`ALTER TABLE links ADD COLUMN a_ph INTEGER NOT NULL DEFAULT 0`);
-  if (!lkCols.includes('b_ph')) db.exec(`ALTER TABLE links ADD COLUMN b_ph INTEGER NOT NULL DEFAULT 0`);
-  if (!lkCols.includes('style')) db.exec(`ALTER TABLE links ADD COLUMN style TEXT NOT NULL DEFAULT ''`);
+  addCol('phrases', 'tags', `TEXT NOT NULL DEFAULT ''`);
+  // 단어장에서 빼기 (표시 코드 vocab=no). 구에서는 안 씀
+  addCol('words', 'novocab', 'INTEGER NOT NULL DEFAULT 0');
+  addCol('phrases', 'novocab', 'INTEGER NOT NULL DEFAULT 0');
+  // 구는 기본으로 단어장에 안 넣고, 고른 것만 (vocab=1, 표시 코드 vocab=yes)
+  addCol('phrases', 'vocab', 'INTEGER NOT NULL DEFAULT 0');
+  addCol('links', 'a_ph', 'INTEGER NOT NULL DEFAULT 0');
+  addCol('links', 'b_ph', 'INTEGER NOT NULL DEFAULT 0');
+  addCol('links', 'style', `TEXT NOT NULL DEFAULT ''`);
+  // 대소문자 무시 찾기(스페인어 등)·단어장 기존 뜻 찾기가 표 전체를 훑지 않게
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_words_lsurface ON words(lower(surface)); CREATE INDEX IF NOT EXISTS idx_words_llemma ON words(lower(lemma))`);
   // ChatGPT 대화: 날짜마다 여러 개. 기록 파일에 있으니 기기 연동·백업에 함께 들어감
   db.exec(`
     CREATE TABLE IF NOT EXISTS ai_chats (
@@ -366,7 +364,6 @@ const linksOf = (sid) => Q.links.all(sid).map((l) => ({ id: l.id, a: idxList(l.a
 const phEnd = (flag, idxs) => (flag && idxs.length > 1 && idxs.every((v, k) => !k || v === idxs[k - 1] + 1) ? 1 : 0);
 const LK_STYLES = new Set(['', 'dash']);
 const phrasesOf = (sid) => Q.phrases.all(sid).map((p) => ({ ...p, vocab: !!p.vocab }));
-/** 문장 하나에 딸린 것 전부 (단어 표시 · 화살표 · 펜 · 구) */
 /** 끊어 읽기: 저장 "3:1,7:2" ↔ [{ after: 3, level: 1 }, …] (after = 그 단어 뒤). level은 지금 늘 1 (예전 2도 1로 읽음) */
 const parseBreaks = (str) => String(str || '').split(',').filter(Boolean)
   .map((x) => { const a = Number(x.split(':')[0]); return { after: a, level: 1 }; })
@@ -381,6 +378,7 @@ function saveBreaks(sid, list, n) {
   }
   Q.breaksSet.run([...m].sort((x, y) => x[0] - y[0]).map(([a, l]) => `${a}:${l}`).join(','), sid);
 }
+/** 문장 하나에 딸린 것 전부 (단어 표시 · 화살표 · 펜 · 구 · 끊어 읽기) */
 const extrasOf = (sid) => ({
   words: Q.words.all(sid).map((w) => ({ ...w })), links: linksOf(sid), marks: marksOf(sid), phrases: phrasesOf(sid), breaks: breaksOf(sid),
 });
@@ -554,16 +552,8 @@ function stats() {
   };
 }
 
-// ───────────────────────── PDF (Edge/Chrome headless)
-function findBrowser() {
-  const c = [
-    path.join(process.env['ProgramFiles(x86)'] || '', 'Microsoft/Edge/Application/msedge.exe'),
-    path.join(process.env.ProgramFiles || '', 'Microsoft/Edge/Application/msedge.exe'),
-    path.join(process.env.ProgramFiles || '', 'Google/Chrome/Application/chrome.exe'),
-    path.join(process.env.LOCALAPPDATA || '', 'Google/Chrome/Application/chrome.exe'),
-  ];
-  return c.find((p) => fs.existsSync(p));
-}
+// ───────────────────────── PDF (Chrome/Edge headless) — 브라우저 찾는 순서는 ChatGPT 로그인과 같음 (Chrome 먼저)
+const findBrowser = () => browserCandidates().find((b) => fs.existsSync(b.exe))?.exe;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const pdfJobs = new Map();
@@ -744,7 +734,6 @@ route('PATCH', '/api/sentences/:id', ({ id }, body) => {
 });
 
 // ── 구 뜻
-/** 힌디어 문장이 수정되면 구도 같은 단어를 따라감. 구 안의 단어가 모두 그대로 이어질 때만 유지 */
 /** 끊어 읽기: 양옆 두 단어가 다 남아 있고 순서가 그대로면 유지 (사이에 단어가 끼면 그 앞 단어 뒤에) */
 function remapBreaks(sid, map, oldHi, newHi) {
   const out = [];
@@ -755,6 +744,7 @@ function remapBreaks(sid, map, oldHi, newHi) {
   saveBreaks(sid, out, wordsOf(newHi).length);
 }
 
+/** 힌디어 문장이 수정되면 구도 같은 단어를 따라감. 구 안의 단어가 모두 그대로 이어질 때만 유지 */
 function remapPhrases(sid, map) {
   const all = Q.phrases.all(sid);
   const up = db.prepare(`UPDATE phrases SET a = ?, b = ? WHERE id = ?`);
@@ -852,7 +842,7 @@ function applyBlock(b) {
     const tags = cleanTags(p.tags);
     if (!p.gloss && !p.note && !tags) continue;
     const id = Number(Q.phraseAdd.run(sid, p.a, p.b, spanText(s.hi, p.a, p.b)).lastInsertRowid);
-    db.prepare(`UPDATE phrases SET gloss = ?, note = ?, tags = ?, vocab = ? WHERE id = ?`).run(p.gloss || '', p.note || '', tags, p.vocab ? 1 : 0, id);
+    db.prepare(`UPDATE phrases SET gloss = ?, note = ?, tags = ?, vocab = ? WHERE id = ?`).run(cut(p.gloss, LIM.gloss), cut(p.note, LIM.note), tags, p.vocab ? 1 : 0, id);
   }
   for (const m of b.marks) {
     if (m.kind === 'circle') setCircles(sid, m.idxs, true);
@@ -1459,7 +1449,7 @@ function summarizeFile(file) {
 function syncCandidates() {
   const out = [];
   const add = (kind, label, p) => { if (p && fs.existsSync(p) && !out.some((c) => c.path === p)) out.push({ kind, label, path: p }); };
-  for (const L of 'DEFGHIJKLMNOPQRSTUVWXYZ') for (const n of ['My Drive', '내 드라이브']) add('gdrive', 'Google Drive', `${L}:\\${n}`);
+  for (const drive of 'DEFGHIJKLMNOPQRSTUVWXYZ') for (const n of ['My Drive', '내 드라이브']) add('gdrive', 'Google Drive', `${drive}:\\${n}`);
   const home = process.env.USERPROFILE || '';
   for (const n of ['My Drive', '내 드라이브']) add('gdrive', 'Google Drive', path.join(home, 'Google Drive', n));
   add('gdrive', 'Google Drive', path.join(home, 'Google Drive'));

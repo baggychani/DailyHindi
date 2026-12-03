@@ -3,6 +3,7 @@
 // 대화는 날짜마다 이 브라우저(localStorage)에 보관
 import { esc, wordsOf, fmtDate, parsePaste, todayStr } from './shared.js';
 import { toCode, promptFor, specFor, WRITE_RULES, knownList } from './dhcode.js';
+import { debounce } from './dom.js';
 
 let C; // { L, api, toast, getDay, openCode }
 export const ai = { connected: false, name: null, email: null, model: null, welcomed: false, usageUrl: 'https://chatgpt.com/settings/usage' };
@@ -461,7 +462,6 @@ function mountEffort(box, m, onSaved) {
   });
   setPos(start);
 }
-const debounce = (fn, ms) => { let t; return () => { clearTimeout(t); t = setTimeout(fn, ms); }; };
 const EFFORT_NAMES = { none: '안 함', minimal: '최소', low: '낮음', medium: '보통', high: '높음', xhigh: '매우 높음', max: '최대', ultra: '울트라' };
 const effortName = (v) => EFFORT_NAMES[v] || v;
 const GPT_MARK = `<svg class="gpt-mark" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 1.8l1.1 3.1 3.1 1.1-3.1 1.1-1.1 3.1-1.1-3.1-3.1-1.1 3.1-1.1zM12 9.2l.6 1.7 1.7.6-1.7.6-.6 1.7-.6-1.7-1.7-.6 1.7-.6z" fill="currentColor"/></svg>`;

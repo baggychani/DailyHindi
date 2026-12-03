@@ -18,7 +18,8 @@
 // - 아니면 단어 뜻 아래(2층~)에 └─┘ 괄호 + 구 뜻. 그 구 안의 단어 뜻은 흐리게
 // - 구끼리 겹치면 짧은 것이 위층. 2층 이상이 있는 줄만 아래 줄과의 사이를 넓힘
 
-const NS = 'http://www.w3.org/2000/svg';
+import { svgEl as el } from './dom.js';
+
 const GAP = 3;          // 단어(또는 뜻) 가장자리와 선 끝 사이
 const CHANNEL = 22;     // 줄을 넘는 곡선이 지나가는 줄 사이 공간
 const LANE = 10;        // 줄 넘는 곡선이 도착 단어 앞에서 가로로 지나는 높이 (도착점에서 떨어진 거리)
@@ -29,12 +30,6 @@ const UNDER = 9;        // 구로 가는 같은 줄 곡선이 사이의 글자�
 /** 같은 줄 아치 높이: 층(겹침)과 거리에 따라 */
 const arcHeight = (lv, dx) => 12 + Math.min(lv, 5) * 10 + Math.min(Math.abs(dx) * 0.04, 8);
 
-function el(tag, attrs, parent) {
-  const e = document.createElementNS(NS, tag);
-  for (const k in attrs) e.setAttribute(k, attrs[k]);
-  parent?.appendChild(e);
-  return e;
-}
 
 /** 곡선이 높이 y를 지나는 점 (줄 넘는 곡선은 위아래로 한 방향이라 이분 탐색) */
 const atY = (P, y) => {

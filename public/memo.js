@@ -3,9 +3,8 @@ import { chipHTML, chipMarkup, chipLabel, bulHTML, arrHTML, cfxHTML, esc } from 
 import { BOOT_LANG } from './boot.js';
 import { langOf } from './lang.js';
 import { drawBand } from './marks.js';
+import { $, $$ } from './dom.js';
 
-const $ = (s, el = document) => el.querySelector(s);
-const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
 const FORMATS = [
   ['bold', '굵게 (Ctrl+B)', '<b>B</b>'],

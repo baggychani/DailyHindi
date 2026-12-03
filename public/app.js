@@ -3,6 +3,7 @@ import * as BOOT from './boot.js'; // 이름으로 꺼내면 예전 서버의 bo
 import { langOf, LANGS, langVars } from './lang.js';
 import { initLangMenu } from './langmenu.js';
 import { safeReload } from './reload.js';
+import { $, $$, debounce } from './dom.js';
 import { renderRoman, romanizeWord } from './roman.js';
 import { initMemo, memoToolbarHTML, serializeNote, refreshEmpty, reapplySelection, clearSelection, refreshSelBand, refreshMemoLinks } from './memo.js';
 import { drawLinks, linkWords } from './links.js';
@@ -21,8 +22,6 @@ document.documentElement.dataset.lang = L.id;
 document.title = `${L.app} - 하루 다섯 문장씩`;
 initLangMenu(L, { beforeSwitch: (task) => withSavedNotes(task) });
 
-const $ = (s, el = document) => el.querySelector(s);
-const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const main = $('#main');
 const pop = $('#pop');
 
@@ -83,14 +82,6 @@ function toast(html, ms = 2600) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (t.hidden = true), ms);
 }
-
-const debounce = (fn, ms) => {
-  let t;
-  const d = (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
-  d.flush = (...a) => { clearTimeout(t); fn(...a); };
-  d.cancel = () => clearTimeout(t);
-  return d;
-};
 
 function autosize(el) {
   el.style.height = 'auto';

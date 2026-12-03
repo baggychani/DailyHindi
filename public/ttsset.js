@@ -48,7 +48,7 @@ export function bindTTSSettings(root, { api, L }) {
         <label class="ai-lab" for="tts-region">지역</label>
         <select id="tts-region">${regionOptions(st.azure.region || 'koreacentral')}</select>
         <label class="ai-lab" for="tts-key">키</label>
-        <span class="vk">${LOCK}<input id="tts-key" type="password" placeholder="붙여넣기" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" /></span>
+        <span class="vk">${LOCK}<input id="tts-key" type="password" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" /></span>
       </div>
       <p class="ai-msg" hidden></p>
       <div class="ai-links"><a href="${PORTAL}" target="_blank" rel="noopener">키 받기</a><button class="btn primary" data-tts="connect">연결</button></div>`;

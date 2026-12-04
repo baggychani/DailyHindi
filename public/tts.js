@@ -124,8 +124,9 @@ export async function speak(rawText, opts = {}) {
   const text = String(rawText ?? '').replace(/\s+/g, ' ').trim();
   if (!text) return;
   if (!cfg) await loadTTS(opts.lang);
-  if (cfg.lab) throw new Error('개발실에서는 음성 읽기를 사용하지 않아요.');
   const provider = opts.provider || cfg.provider;
+  // 개발실: 이 컴퓨터 안에서만 도는 브라우저 음성은 허용 (요금·바깥 전송 없음)
+  if (cfg.lab && provider !== 'browser') throw new Error('개발실에서는 브라우저 음성만 써요.');
   const lang = opts.lang || cfg.lang.id;
   const key = memKey(text, lang, provider, opts.voice);
   if (cur?.key === key) { stopSpeak(); return; }

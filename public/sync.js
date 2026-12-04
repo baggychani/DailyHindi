@@ -35,14 +35,15 @@ const j = async (method, url, body) => {
 
 /** 동기화 폴더 → 서비스 이름 */
 export const providerOf = (p = '') =>
-  /My Drive|내 드라이브|Google Drive/i.test(p) ? 'Google Drive' : /OneDrive/i.test(p) ? 'OneDrive' : /Dropbox/i.test(p) ? 'Dropbox' : '동기화 폴더';
+  /[\\/]sandbox[\\/]drive([\\/]|$)/i.test(p) ? '연습 드라이브' // 개발실
+  : /My Drive|내 드라이브|Google Drive/i.test(p) ? 'Google Drive' : /OneDrive/i.test(p) ? 'OneDrive' : /Dropbox/i.test(p) ? 'Dropbox' : '동기화 폴더';
 
 export async function loadSync() {
   try { sync = await j('GET', '/api/sync'); } catch { sync = null; }
   const badge = $('#foot .sync-badge');
   if (badge) badge.outerHTML = syncBadgeHTML();
   const row = $('#set-sync');
-  if (row && !BOOT.LAB_HEADERS) {
+  if (row) {
     $('.sync-summary', row).innerHTML = syncSummary();
     $('button', row).textContent = syncAction();
   }
@@ -107,7 +108,8 @@ export async function openSyncModal(hooks = {}) {
     clearInterval(poll);
     const cands = sync.candidates || [];
     const g = cands.find((c) => c.kind === 'gdrive');
-    const rows = [
+    const lab = cands.some((c) => c.kind === 'lab'); // 개발실: 연습 드라이브만 (설치·다른 폴더 없음)
+    const rows = lab ? cands.map((c) => ({ ...c, act: 'connect' })) : [
       g ? { ...g, act: 'connect' } : { kind: 'gdrive', label: 'Google Drive', path: null, act: 'install' },
       ...cands.filter((c) => c.kind !== 'gdrive').map((c) => ({ ...c, act: 'connect' })),
     ];
@@ -123,16 +125,16 @@ export async function openSyncModal(hooks = {}) {
         </div>`).join('')}
       </div>
       <p class="sy-err" hidden></p>
-      <div class="sy-foot"><button class="sy-link" data-pick>다른 폴더 고르기</button><span class="sp"></span><button class="btn ghost" data-close>닫기</button></div>`;
+      <div class="sy-foot">${lab ? '' : '<button class="sy-link" data-pick>다른 폴더 고르기</button>'}<span class="sp"></span><button class="btn ghost" data-close>닫기</button></div>`;
     box.querySelectorAll('[data-i]').forEach((b) => b.addEventListener('click', () => viewPreview(rows[Number(b.dataset.i)])));
     $('[data-install]', box)?.addEventListener('click', () => window.open(GDRIVE_DL, '_blank'));
-    $('[data-pick]', box).addEventListener('click', async (e) => {
+    $('[data-pick]', box)?.addEventListener('click', async (e) => {
       const b = e.currentTarget;
       b.disabled = true;
       try { const r = await j('POST', '/api/sync/pick'); if (r.path) viewPreview({ path: r.path, label: providerOf(r.path) }); } catch (x) { showErr(x); }
       b.disabled = false;
     });
-    if (!g) poll = setInterval(async () => {
+    if (!g && !lab) poll = setInterval(async () => {
       await loadSync();
       if (sync?.candidates?.some((c) => c.kind === 'gdrive')) viewOff();
     }, 4000);
@@ -174,7 +176,7 @@ export async function openSyncModal(hooks = {}) {
       <p class="sub"><code class="sy-path">${esc(sync.dir)}</code></p>
       <div class="rs-row"><span class="rs-k">쓰는 방식</span><span class="rs-v">한 번에 한 컴퓨터에서 써요.<br><small>앱을 닫거나 10분 동안 쓰지 않으면 다른 컴퓨터에서 바로 열려요.</small></span></div>
       ${sync.conflicts?.length ? `<p class="sy-warn"><b>충돌 사본이 있어요</b> · ${sync.conflicts.map(esc).join(', ')}<br>두 컴퓨터에서 동시에 고쳤을 수 있어요. 폴더를 열어 확인해 주세요.</p>` : ''}
-      ${missing ? '<p class="sy-warn">구글 드라이브 앱이 켜져 있고 로그인돼 있는지 확인해 주세요.</p>' : ''}
+      ${missing && providerOf(sync.dir) !== '연습 드라이브' ? '<p class="sy-warn">구글 드라이브 앱이 켜져 있고 로그인돼 있는지 확인해 주세요.</p>' : ''}
       <p class="sy-err" hidden></p>
       <div class="sy-foot">
         <button class="btn ghost danger-text" data-off>연결 끊기</button><span class="sp"></span>

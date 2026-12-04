@@ -43,11 +43,10 @@ test('시간 여행 날짜 경계와 가상 사용자 참여율', () => {
   assert.equal(result.total, 425);
 });
 
-test('개발실과 일반 앱을 함께 사용하고 초기화해도 일반 기록과 설정은 그대로', async t => {
+/** 임시 폴더에 앱을 복사해 서버를 띄우는 도구 (테스트가 끝나면 끄고 지움) */
+function tempApp(t) {
   const root = path.resolve(import.meta.dirname, '..');
   const app = fs.mkdtempSync(path.join(os.tmpdir(), 'dl-lab-'));
-  const data = path.join(app, 'data');
-  const sandbox = path.join(app, 'sandbox');
   const children = [];
   t.after(async () => {
     for (const p of children) if (p.exitCode === null && !p.signalCode) {
@@ -64,12 +63,14 @@ test('개발실과 일반 앱을 함께 사용하고 초기화해도 일반 기�
   for (const f of fs.readdirSync(path.join(root, 'public'), { withFileTypes: true })) {
     if (f.isFile()) fs.copyFileSync(path.join(root, 'public', f.name), path.join(app, 'public', f.name));
   }
-  const port = 16000 + Math.floor(Math.random() * 4000);
-  async function start(lab) {
-    const base = 'http://127.0.0.1:' + (port + Number(lab));
-    const p = spawn(process.execPath, ['--no-warnings', 'server.mjs', ...(lab ? ['--lab'] : [])], {
+  const port = 16000 + Math.floor(Math.random() * 3990);
+  /** args: 서버 인자 (--lab 등), offset: port에서 몇 번째 */
+  async function start(args, offset, env = {}) {
+    const lab = args.includes('--lab');
+    const base = 'http://127.0.0.1:' + (port + offset);
+    const p = spawn(process.execPath, ['--no-warnings', 'server.mjs', ...args], {
       cwd: app, windowsHide: true, stdio: ['ignore', 'ignore', 'inherit'],
-      env: { ...process.env, PORT: String(port + Number(lab)), DAILYHINDI_DATA: data },
+      env: { ...process.env, PORT: String(port + offset), ...env },
     });
     children.push(p);
     const get = url => fetch(base + '/api/' + url);
@@ -84,12 +85,20 @@ test('개발실과 일반 앱을 함께 사용하고 초기화해도 일반 기�
           method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body),
         });
         const refresh = async () => Object.assign(headers, JSON.parse((await fetch(base + '/boot.js').then(r => r.text())).match(/LAB_HEADERS = (.*);/)[1]));
-        return { get, post, refresh, json: url => get(url).then(r => r.json()) };
+        return { base, ping, get, post, refresh, json: url => get(url).then(r => r.json()) };
       }
       await delay(80);
     }
     assert.fail('서버가 시작되지 않았어요.');
   }
+  return { app, start };
+}
+
+test('개발실과 일반 앱을 함께 사용하고 초기화해도 일반 기록과 설정은 그대로', async t => {
+  const { app, start: run } = tempApp(t);
+  const data = path.join(app, 'data');
+  const sandbox = path.join(app, 'sandbox');
+  const start = lab => run(lab ? ['--lab'] : [], Number(lab), { DAILYHINDI_DATA: data });
   const normal = await start(false);
   assert.equal((await normal.get('lab')).status, 404);
   assert.equal((await normal.post('lab/reset', { confirm: 'new' })).status, 404);
@@ -105,7 +114,8 @@ test('개발실과 일반 앱을 함께 사용하고 초기화해도 일반 기�
   fs.writeFileSync(path.join(sandbox, 'data', 'config.json'), JSON.stringify({ dataDir: data }));
   const lab = await start(true);
   assert.equal((await lab.json('sync')).on, false);
-  assert.deepEqual((await lab.json('sync')).candidates, []);
+  assert.deepEqual((await lab.json('sync')).candidates.map(c => c.kind), ['lab']);
+  assert.equal((await lab.post('sync/pick')).status, 403);
   assert.equal((await lab.json('lab')).language, null);
   assert.equal((await lab.post('lang', { lang: 'hi', first: true, nickname: '가'.repeat(31) })).status, 400);
   assert.equal((await lab.json('lab')).language, null);
@@ -225,4 +235,58 @@ test('개발실과 일반 앱을 함께 사용하고 초기화해도 일반 기�
   assert.equal((await lab.json('lab')).fixed, false);
   assert.deepEqual(files(), before);
   assert.equal((await normal.json('profile')).nickname, '공부');
+});
+
+test('개발실 컴퓨터 A·B는 연습 드라이브로만 연동하고 한 번에 한쪽만 씀', async t => {
+  const { app, start } = tempApp(t);
+  const drive = path.join(app, 'sandbox', 'drive');
+  const a = await start(['--lab'], 0);
+  const b = await start(['--lab', '--pc=b'], 1);
+  assert.equal(a.ping.pc, null);
+  assert.equal(b.ping.pc, 'b');
+  assert.ok(fs.existsSync(path.join(app, 'sandbox', 'pc-b', 'data', 'config.json')));
+  const { candidates } = await a.json('sync');
+  assert.deepEqual(candidates, [{ kind: 'lab', label: '연습 드라이브', path: drive }]);
+  assert.ok((await a.post('lang', { lang: 'hi', first: true })).ok);
+  const today = 'day/' + todayStr();
+  assert.ok((await a.post(today + '/import', { text: '물\tपानी' })).ok);
+  // 연습 드라이브 밖, 드라이브 안의 연결된 폴더(정션)로 밖을 가리키는 것도 거절
+  const outside = path.join(app, 'outside');
+  fs.mkdirSync(outside);
+  fs.symlinkSync(outside, path.join(drive, 'link'), 'junction');
+  for (const p of [outside, path.join(app, 'sandbox'), path.join(drive, 'link'), path.join(drive, '..', 'data')]) {
+    assert.equal((await a.post('sync/preview', { path: p })).status, 403, p);
+    assert.equal((await a.post('sync/connect', { path: p, use: 'here' })).status, 403, p);
+  }
+  fs.unlinkSync(path.join(drive, 'link'));
+  assert.equal((await a.post('sync/preview', { path: drive }).then(r => r.json())).target, path.join(drive, 'DailyLanguages'));
+  assert.ok((await a.post('sync/connect', { path: drive, use: 'here' })).ok);
+  assert.equal((await a.json('lab')).synced, true);
+  assert.equal((await a.post('lab/save', { name: '연동 중' })).status, 409);
+  assert.equal((await a.post('lab/drive/clear', { confirm: 'clear' })).status, 409);
+  // 창을 닫을 때 보내는 것(sendBeacon)은 개발실 헤더 없이도 받음
+  const bye = await fetch(a.base + '/api/sync/release', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"now":true}' });
+  assert.equal(bye.status, 200);
+  // 컴퓨터 B: 드라이브의 기록을 받아서 씀 → 그동안 A는 사용 중
+  assert.ok((await b.post('lang', { lang: 'hi', first: true })).ok);
+  assert.ok((await b.post('sync/connect', { path: drive, use: 'there' })).ok);
+  assert.deepEqual((await b.json(today)).sentences.map(s => s.hi), ['पानी']);
+  assert.ok((await b.post(today + '/import', { text: '차\tचाय' })).ok);
+  const busy = await a.get(today);
+  assert.equal(busy.status, 423);
+  assert.equal((await busy.json()).sync.state, 'busy');
+  // B가 내려놓으면 A가 이어받음 (그 사이 바뀌었으니 한 번 새로 읽으라고 알림)
+  assert.ok((await b.post('sync/release', { now: true })).ok);
+  assert.equal((await a.get(today).then(r => r.json())).sync.state, 'reload');
+  assert.deepEqual((await a.json(today)).sentences.map(s => s.hi), ['पानी', 'चाय']);
+  // 다른 컴퓨터가 연결돼 있으면 드라이브를 비우지 않음
+  assert.ok((await a.post('lab/reset', { confirm: 'new' })).ok);
+  await a.refresh();
+  assert.equal((await a.json('lab')).synced, false);
+  assert.equal((await a.post('lab/drive/clear', { confirm: 'clear' })).status, 409);
+  assert.ok((await b.post('sync/disconnect')).ok);
+  assert.ok((await b.post('lab/drive/clear', { confirm: 'clear' })).ok);
+  assert.deepEqual(fs.readdirSync(drive), []);
+  assert.equal(fs.readdirSync(path.join(app, 'sandbox', 'removed')).length, 1);
+  assert.deepEqual((await b.json(today)).sentences.map(s => s.hi), ['पानी', 'चाय']);
 });

@@ -43,7 +43,9 @@ body.lab-mode { --lab-height: 38px; padding-top: var(--lab-height); }
 #lab-panel button:hover { background: var(--hover); }
 #lab-panel #lab-start { width: 100%; background: #17675b; color: white; }
 #lab-panel #lab-start:hover { background: #125249; }
-#lab-panel #lab-help { width: 100%; margin-top: 8px; }
+#lab-panel :is(#lab-help, #lab-pcb) { width: 100%; margin-top: 8px; }
+#lab-panel #lab-sync-state { color: var(--text); font-weight: 600; }
+#lab-panel #lab-sync-msg { color: var(--ok); }
 #lab-guide { color: var(--text); background: var(--bg); width: min(510px, 94vw); max-height: 88vh; padding: 0 16px 22px 24px; border: none; border-radius: 14px; box-shadow: var(--shadow); font: 14px/1.7 var(--ui); word-break: keep-all; }
 #lab-guide::backdrop { background: #07171370; }
 #lab-guide header { position: sticky; top: 0; background: var(--bg); padding: 14px 0; display: flex; align-items: center; justify-content: space-between; font-size: 17px; border-bottom: 1px solid var(--line); }
@@ -59,16 +61,27 @@ body.lab-mode { --lab-height: 38px; padding-top: var(--lab-height); }
 #lab-panel dt { color: var(--muted); }
 #lab-panel dd { text-align: right; margin: 0; font-weight: 600; }
 #lab-panel a { color: var(--tag); text-decoration: none; }
-#lab-panel :is(#lab-reset, #lab-new, [role=alert]) { color: var(--danger); }
-#lab-confirm { background: var(--side); padding: 14px; border-radius: 10px; }
+#lab-panel :is(#lab-reset, #lab-new, #lab-drive, #lab-drive-yes, [role=alert]) { color: var(--danger); }
+#lab-confirm, #lab-drive-confirm { background: var(--side); padding: 14px; border-radius: 10px; }
 #lab-panel [role=alert]:not(:empty) { position: sticky; bottom: 0; background: var(--card); padding: 12px; box-shadow: var(--shadow); }
 @media (max-width: 380px) { #lab-bar span { display: none; } }
 #lab-bar.is-fixed #lab-now { background: #fff0c4; color: #543905; font-weight: 650; }
 #lab-panel nav, #lab-panel .lab-grid { display: grid; gap: 6px; }
-#lab-panel nav { grid-template-columns: repeat(6, 1fr); margin-bottom: 12px; background: var(--side); border-radius: 10px; padding: 4px; }
-#lab-panel nav button { grid-column: span 2; }
+#lab-panel nav { grid-template-columns: repeat(12, 1fr); margin-bottom: 12px; background: var(--side); border-radius: 10px; padding: 4px; }
+#lab-panel nav button { grid-column: span 3; } /* 위 줄 4개(짧은 이름), 아래 줄 3개 */
+#lab-panel nav button:nth-child(n+5) { grid-column: span 4; }
 #lab-review fieldset { padding: 0; margin: 0; border: 0; min-width: 0; }
-#qa-result > button { width: 100%; margin-top: 8px; }
+#qa-result > button, #qa-batch > button { width: 100%; margin-top: 8px; }
+#lab-review [role=status] { white-space: pre-line; }
+#qa-list { display: grid; gap: 4px; margin-top: 4px; }
+#lab-panel .qa-item { display: flex; justify-content: space-between; gap: 10px; width: 100%; text-align: left; font-weight: 500; padding: 7px 10px; }
+#lab-panel .qa-item b { font-weight: 600; color: var(--muted); }
+#lab-panel .qa-item.changed b { color: #dc105f; } /* 변경점 분홍(comparePixels)과 같은 색 */
+#lab-panel .qa-item.failed b { color: var(--danger); }
+#lab-panel .qa-item[aria-pressed=true] { border-color: var(--accent); background: var(--hover); }
+#qa-replace, #qa-all-replace { margin-top: 8px; padding: 12px; background: var(--warn-bg); border-radius: 8px; }
+#qa-name { display: block; margin: 14px 0 6px; }
+#qa-name:empty { display: none; }
 #qa-image canvas { width: 100%; display: block; margin-bottom: 6px; }
 #qa-viewer { width: 96vw; max-width: 96vw; max-height: 96vh; background: var(--card); color: var(--text); padding: 12px; border: 0; border-radius: 10px; }
 #qa-viewer::backdrop { background: #000a; }
@@ -78,6 +91,7 @@ body.lab-mode { --lab-height: 38px; padding-top: var(--lab-height); }
 #qa-viewer canvas { display: block; margin: auto; }
 #qa-viewer canvas:not(.actual) { max-width: 100%; max-height: calc(96vh - 90px); }
 #lab-bar.stage { background: #514281; }
+#lab-bar.pc-b { background: #1f4f7a; }
 #lab-bar.testing { background: #88401c; }
 #lab-bar.testing span, #lab-bar.testing strong { display: none; }
 #lab-bar #lab-stop { background: #ffefce; color: #602908; font-weight: 700; margin-right: auto; }

@@ -4,6 +4,7 @@ import { LANGS } from './lang.js';
 import { labTools } from './lab-tools.js';
 import { reviewTools } from './lab-review.js';
 import { uxTools } from './lab-ux.js';
+import { syncTools } from './lab-sync.js';
 import * as BOOT from './boot.js';
 import { safeReload } from './reload.js';
 
@@ -32,6 +33,12 @@ export function initLab(headers, fixed, withSavedNotes, simulate) {
     bar.querySelector('span').textContent = '테스트 전용 · ' + BOOT.STAGE;
     bar.classList.add('stage');
   }
+  if (BOOT.LAB_PC) { // 기기 연동 연습용 두 번째 컴퓨터: 창을 헷갈리지 않게 이름·색을 다르게
+    document.title = document.title.replace('개발실 · ', '개발실 B · ');
+    bar.querySelector('strong').textContent = '개발실 B';
+    bar.querySelector('span').textContent = '연습 컴퓨터 B · 테스트 기록만 사용 중';
+    bar.classList.add('pc-b');
+  }
   clock.textContent = fixed ? '가상 · ' + fixed.replace('T', ' ') : '실제 시간';
   bar.classList.toggle('is-fixed', !!fixed);
   const panel = document.createElement('dialog');
@@ -39,7 +46,7 @@ export function initLab(headers, fixed, withSavedNotes, simulate) {
   panel.setAttribute('aria-labelledby', 'lab-title');
   panel.innerHTML = `
     <header><strong id="lab-title">개발자 도구</strong><button id="lab-close" aria-label="닫기">${svg('M4 4l8 8M12 4l-8 8')}</button></header>
-    <nav aria-label="개발실 메뉴"><button data-page="home">내 개발실</button><button data-page="time">시간 여행</button><button data-page="user">가상 사용자</button>
+    <nav aria-label="개발실 메뉴"><button data-page="home">내 개발실</button><button data-page="time">시간 여행</button><button data-page="user">가상 사용자</button><button data-page="sync">기기 연동</button>
       <button data-page="saves">저장·불러오기</button><button data-page="tests">오류 실험</button><button data-page="review">화면 검수</button></nav>
     <div id="lab-home">
     <section class="lab-intro">
@@ -61,7 +68,7 @@ export function initLab(headers, fixed, withSavedNotes, simulate) {
       <p>평소처럼 공부하려면 이 창을 닫고 기존 DailyLanguages 바로가기를 여세요.</p>
     </details>
     <details><summary>어떤 기능이 꺼져 있나요?</summary>
-      <p>기기 연동, ChatGPT 로그인과 요청, 음성 생성과 읽기는 꺼 두었어요. 실제 계정이나 API 키를 입력할 필요가 없어요.</p>
+      <p>ChatGPT, Azure·Google TTS는 꺼 두었어요. TTS는 브라우저 음성만, 기기 연동은 연습 드라이브로만 돼요. 실제 계정이나 API 키는 필요 없어요.</p>
       <p>테스트 파일은 프로젝트의 sandbox/data 폴더에 저장돼요. 두 앱이 코드를 공유하므로 코드 변경은 양쪽에 반영돼요.</p>
     </details>
     <section>
@@ -116,7 +123,7 @@ export function initLab(headers, fixed, withSavedNotes, simulate) {
         </div>
       </section>
     </div>
-    <div id="lab-saves" hidden></div><div id="lab-tests" hidden></div><div id="lab-review" hidden></div>
+    <div id="lab-saves" hidden></div><div id="lab-tests" hidden></div><div id="lab-review" hidden></div><div id="lab-sync" hidden></div>
     <p role="alert"></p>`;
   document.body.append(bar, panel);
   const get = selector => panel.querySelector(selector);
@@ -135,6 +142,7 @@ export function initLab(headers, fixed, withSavedNotes, simulate) {
     <button data-open="saves">이전 상태로 돌아가기</button><p>저장한 이름이나 자동 보관 항목에서 불러오기를 누르세요. 작성 중인 내용은 먼저 저장하세요. 다른 개발실 창도 함께 바뀌어요.</p>
     <button data-open="tests">저장 실패 연습하기</button><p>저장 실패를 켜고 문장을 추가해 보세요. 갈색 띠에서 종료한 뒤 다시 추가하세요. 실제 계정이나 API 키는 필요 없어요.</p>
     <button data-open="review">화면 크기와 변경점 살펴보기</button><p>같은 날짜와 기록으로 기준 화면을 저장하고 변경 후 다시 비교하세요. 길게 붙여넣은 문장과 이모지도 시험할 수 있어요.</p>
+    <button data-open="sync">두 컴퓨터 연동 연습하기</button><p>컴퓨터 B를 열고 양쪽에서 연습 드라이브에 연결하세요. 한쪽 창을 닫으면 다른 쪽에서 이어서 쓸 수 있어요.</p>
     <h3>문제가 생겼다면</h3>
     <p>버튼이 비활성화돼 있으면 언어를 먼저 고르세요. 화면이 멈추면 작성 중인 내용을 복사해 두고 개발실을 다시 여세요. 처음부터 다시 하려면 내 개발실 → 테스트 환경 초기화를 누르세요.</p>
     <p>평소 공부할 때는 개발실을 닫고 기존 DailyLanguages를 여세요. 두 앱은 코드를 공유하지만 학습 기록은 따로 저장돼요.</p>`;
@@ -149,6 +157,8 @@ export function initLab(headers, fixed, withSavedNotes, simulate) {
     page('user');
   });
   tools.ready(null);
+  const syncPage = syncTools({ get, headers, withSavedNotes, panel, error });
+  syncPage.ready(null);
   uxTools(get('#lab-review'), bar);
   const reset = get('#lab-reset');
   const confirm = get('#lab-confirm');
@@ -181,6 +191,7 @@ export function initLab(headers, fixed, withSavedNotes, simulate) {
       get('#lab-current').textContent = (s.fixed ? '가상 시간 · ' : '실제 시간 · ') + s.time.replace('T', ' ');
       get('#lab-real').disabled = !s.fixed;
       tools.ready(s.lang);
+      syncPage.ready(s);
       preview();
       const fields = [s.nickname || '별명 없음', s.language || '선택 전', s.days + '일',
         s.languages + '개 언어 · ' + s.sentences.toLocaleString('ko-KR') + '문장'];

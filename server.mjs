@@ -25,19 +25,37 @@ const PUB = path.join(ROOT, 'public');
 // DAILYHINDI_DATA: 다른 데이터 폴더로 실행 (자동 테스트가 진짜 데이터를 건드리지 않게)
 const LAB = process.argv.includes('--lab');
 const STAGE = LAB && process.argv.includes('--stage') ? path.basename(ROOT) : null;
-const LAB_ROOT = path.join(ROOT, 'sandbox');
-const PORT = Number(process.env.PORT || (STAGE ? 5180 : LAB ? 5179 : 5178));
+// 개발실 컴퓨터 B (--pc=b, 5181): 기기 연동 연습용 두 번째 컴퓨터. 기록은 sandbox/pc-b에 따로
+const LAB_PC = LAB && !STAGE && process.argv.includes('--pc=b') ? 'b' : null;
+const SANDBOX = path.join(ROOT, 'sandbox');
+const LAB_ROOT = LAB_PC ? path.join(SANDBOX, 'pc-b') : SANDBOX;
+// 연습 드라이브: 개발실 컴퓨터 A·B가 Google Drive 대신 같이 쓰는 폴더. 개발실은 여기에만 연동함
+const LAB_DRIVE = path.join(SANDBOX, 'drive');
+const PORT = Number(process.env.PORT || (STAGE ? 5180 : LAB_PC ? 5181 : LAB ? 5179 : 5178));
 if ((STAGE && PORT !== 5180) || (!STAGE && PORT === 5180)) throw Error('배포 검수 전용 포트를 확인해 주세요.');
 if ((LAB && PORT === 5178) || (!LAB && PORT === 5179)) throw Error('학습용과 개발실의 포트를 구분해 주세요.');
+if ((!LAB_PC && PORT === 5181) || (LAB_PC && PORT === 5179)) throw Error('개발실 컴퓨터 A·B의 포트를 구분해 주세요.');
 const DATA = LAB ? path.join(LAB_ROOT, 'data')
   : process.env.DAILYHINDI_DATA ? path.resolve(process.env.DAILYHINDI_DATA) : path.join(ROOT, 'data');
 const PDF_DIR = LAB || process.env.DAILYHINDI_DATA ? path.join(DATA, 'pdf') : path.join(ROOT, 'pdf');
 function checkLabPaths() {
-  for (const dir of [LAB_ROOT, DATA, PDF_DIR, path.join(LAB_ROOT, 'previous')]) {
+  for (const dir of [SANDBOX, LAB_ROOT, DATA, PDF_DIR, path.join(LAB_ROOT, 'previous'), LAB_DRIVE]) {
     if (fs.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) throw Error('개발실에는 연결된 폴더를 사용할 수 없어요.');
   }
 }
 if (LAB) checkLabPaths();
+/** 개발실 연동은 연습 드라이브 안만 (연결된 폴더로 밖을 가리키는 것도 거부) */
+function inLabDrive(p) {
+  if (!LAB || typeof p !== 'string' || !path.isAbsolute(p)) return false;
+  const rel = path.relative(LAB_DRIVE, path.resolve(p));
+  if (rel.startsWith('..') || path.isAbsolute(rel)) return false;
+  let cur = LAB_DRIVE;
+  for (const part of ['', ...rel.split(path.sep).filter(Boolean)]) {
+    if (part) cur = path.join(cur, part);
+    if (fs.lstatSync(cur, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
+  }
+  return true;
+}
 // 서버 자동 종료: 앱 창을 닫고(화면이 "닫았어요"를 보냄) 45분 지나면.
 // 창이 열려 있는데 조용한 것(노트북 잠자기·브라우저가 가려진 창을 재움)은 꺼지지 않음 — 돌아왔을 때 "연결 끊김"이 뜨지 않게.
 // 브라우저가 갑자기 죽어 "닫았어요"가 못 온 경우를 위해 하루 넘게 아무 신호가 없으면 끔
@@ -68,7 +86,9 @@ const writeAtomic = (file, text) => { const tmp = `${file}.${process.pid}.tmp`; 
 // 설정이 깨지면 기기 연동 폴더·언어 설정을 잃으므로 꼭 한 번에
 const writeCfg = (c) => writeAtomic(CONFIG, JSON.stringify(c, null, 2));
 const CFG = readCfg();
-if (LAB) delete CFG.dataDir; // 복사해 온 설정도 실제 연동 폴더를 열 수 없게 함
+// 개발실: 복사해 온 설정도 실제 연동 폴더를 열 수 없게 함 (연습 드라이브만 그대로)
+if (LAB && CFG.dataDir && !inLabDrive(CFG.dataDir)) delete CFG.dataDir;
+if (LAB) fs.mkdirSync(LAB_DRIVE, { recursive: true });
 if (LAB) setStudyTime(validMinute(CFG.labTime) ? CFG.labTime : null);
 if (!/^[a-f0-9-]{36}$/i.test(CFG.machineId)) { CFG.machineId = randomUUID(); writeCfg(CFG); }
 
@@ -836,7 +856,7 @@ route('POST', '/api/csp-report', (_, body) => {
   return { ok: true };
 }, { free: true, anyLang: true });
 // fp: 앱 파일 버전 (화면이 자기 버전과 다르면 새로 고침) · pid: 테스트가 새로 켜진 서버를 확인·정리할 때
-route('GET', '/api/ping', () => ({ ok: true, app: APP_NAME, lang: L.id, fp: APP_FP, pid: process.pid, lab: LAB, stage: STAGE }), { free: true, anyLang: true });
+route('GET', '/api/ping', () => ({ ok: true, app: APP_NAME, lang: L.id, fp: APP_FP, pid: process.pid, lab: LAB, stage: STAGE, pc: LAB_PC }), { free: true, anyLang: true });
 route('GET', '/api/days', () => ({ days: Q.days.all().map((r) => ({ ...r })), stats: stats(), guide: CFG.guide === true }));
 route('POST', '/api/guide/done', () => {
   if (CFG.guide) { writeCfg({ ...CFG, guide: false }); CFG.guide = false; }
@@ -1508,7 +1528,8 @@ route('POST', '/api/restore', (_, buf, url) => {
 // - 다른 컴퓨터가 남긴 지문과 내 파일이 다르면 아직 동기화가 안 끝난 것 → "받는 중"으로 기다림
 // - 다시 열었을 때 파일이 내가 놓았을 때와 다르면 화면을 새로 불러오게 함 (낡은 화면으로 덮어쓰지 않게)
 const LOCK_BEAT = 30 * 1000, LOCK_STALE = 150 * 1000, SYNC_IDLE = 10 * 60 * 1000;
-const ME = { id: CFG.machineId, get name() { return CFG.deviceName || os.hostname(); } };
+// 개발실 A·B는 같은 컴퓨터라 이름이 같아지므로 기본 이름을 따로 둠
+const ME = { id: CFG.machineId, get name() { return CFG.deviceName || (LAB ? '연습 컴퓨터 ' + (LAB_PC ? 'B' : 'A') : os.hostname()); } };
 const SYNC = { on: !!CFG.dataDir, dir: CFG.dataDir || null, held: false, myHash: null, fresh: false, lastActive: 0, epoch: 0, other: null, state: 'idle' };
 const fileHash = (f) => { try { return createHash('sha1').update(fs.readFileSync(f)).digest('hex'); } catch { return null; } };
 /** DB 사본과 그 사본이 가리키는 TTS 파일을 함께 옮김. 먼저 복사를 끝낸 뒤 DB를 교체. */
@@ -1719,7 +1740,8 @@ function deviceInfo() {
 const common = { free: true, anyLang: true };
 let capture = null;
 if (LAB) {
-  let lastShot;
+  // 조건(언어·화면·크기·확대·모드)마다 마지막 미리보기 하나 → "전체 비교" 뒤에 하나씩 또는 한 번에 기준으로 저장
+  const shots = new Map();
   route('POST', '/api/lab/check', async (_, body) => {
     if (NEED_PICK) throw httpErr(400, '먼저 학습 언어를 골라 주세요.');
     if (capture) throw httpErr(409, '다른 화면을 준비하고 있어요. 잠시 후 다시 눌러 주세요.');
@@ -1734,10 +1756,11 @@ if (LAB) {
       return image(fs.readFileSync(file));
     }
     if (body.action === 'save') {
-      if (!lastShot || lastShot.id !== body.id || lastShot.key !== plan.key || lastShot.session !== CFG.machineId)
+      const shot = shots.get(plan.key);
+      if (!shot || shot.id !== body.id || shot.session !== CFG.machineId)
         throw httpErr(409, '미리보기를 다시 만든 뒤 저장하세요.');
       fs.mkdirSync(dir, { recursive: true });
-      writeAtomic(file, lastShot.buf);
+      writeAtomic(file, shot.buf);
       return { ok: true };
     }
     if (body.action !== 'preview') throw httpErr(400, '검수 작업을 선택하세요.');
@@ -1760,8 +1783,11 @@ if (LAB) {
         return Buffer.from(data, 'base64');
       });
       if (L.id !== lang || time !== CFG.labTime) throw Error();
-      lastShot = { id: randomUUID(), key: plan.key, buf, session: CFG.machineId };
-      return { $binary: { buf, type: 'image/png', headers: { 'x-lab-shot': lastShot.id } } };
+      const shot = { id: randomUUID(), buf, session: CFG.machineId };
+      shots.delete(plan.key);
+      shots.set(plan.key, shot);
+      while (shots.size > 40) shots.delete(shots.keys().next().value); // 오래된 것부터 (메모리)
+      return { $binary: { buf, type: 'image/png', headers: { 'x-lab-shot': shot.id } } };
     } catch { throw httpErr(500, '화면을 만들지 못했어요. Chrome 또는 Edge 설치와 학습 화면을 확인하고 다시 시도하세요.'); }
     finally { capture = null; }
   }, common);
@@ -1774,6 +1800,7 @@ if (LAB) {
   route('GET', '/api/lab/snapshots', () => ({ items: store.list() }), common);
   route('POST', '/api/lab/save', (_, body) => {
     ready();
+    if (SYNC.on) throw httpErr(409, '기기 연동을 끊은 뒤 저장하세요.'); // 연동 중 기록은 연습 드라이브에 있어서 저장 지점에 안 담김
     return store.save(body, total());
   }, common);
   route('POST', '/api/lab/remove', (_, body) => {
@@ -1788,7 +1815,7 @@ if (LAB) {
       time: minute(studyNow()), fixed: !!CFG.labTime,
       language: lang ? L.name : null, languages: mine.length,
       sentences: mine.reduce((sum, row) => sum + row.total, 0),
-      days: db ? Q.days.all().length : 0,
+      days: db ? Q.days.all().length : 0, synced: SYNC.on, pc: LAB_PC,
     };
   }, common);
   route('POST', '/api/lab/time', (_, { time }) => {
@@ -1846,6 +1873,10 @@ if (LAB) {
     writeAtomic(path.join(next, 'config.json'), JSON.stringify(config));
     const archive = path.join(previous, stamp() + '-' + randomUUID());
     store.describe(DATA, settings ? '불러오기 전' : spec ? '사용자 교체 전' : '초기화 전', body.settings, total());
+    if (SYNC.on) { // 연동 중이면 내려놓고 끊음 (새 테스트 기록은 이 컴퓨터에만)
+      release();
+      try { fs.rmSync(deviceFile(), { force: true }); } catch {}
+    }
     db?.close();
     db = Q = null;
     try {
@@ -1867,8 +1898,34 @@ if (LAB) {
     daysCache.clear();
     codeUndos.clear();
     pdfInputs.clear();
+    Object.assign(SYNC, { on: false, dir: null, held: false, myHash: null, fresh: false, other: null, state: 'idle' });
     if (!NEED_PICK) openSafe();
     return { ok: true, settings };
+  }, common);
+  // 연습 드라이브 비우기: 지우지 않고 sandbox/removed로 옮김
+  route('POST', '/api/lab/drive/clear', (_, body) => {
+    if (body.confirm !== 'clear') throw httpErr(400, '비울지 확인해 주세요.');
+    if (SYNC.on) throw httpErr(409, '이 컴퓨터의 기기 연동을 먼저 끊어 주세요.');
+    checkLabPaths();
+    // 다른 개발실 컴퓨터가 연결돼 있으면(기기 파일이 남아 있으면) 그대로 둠 — 쉬는 중이라 파일이 닫혀 있어도
+    const linked = dir => { try { return fs.readdirSync(path.join(dir, 'devices')).some(f => f.endsWith('.json')); } catch { return false; } };
+    if ([LAB_DRIVE, ...fs.readdirSync(LAB_DRIVE).map(f => path.join(LAB_DRIVE, f))].some(linked)) {
+      throw httpErr(409, '다른 개발실 컴퓨터가 연결돼 있어요. 그쪽 연동을 끊고 다시 시도하세요.');
+    }
+    if (fs.readdirSync(LAB_DRIVE).length) {
+      const removed = path.join(SANDBOX, 'removed');
+      fs.mkdirSync(removed, { recursive: true });
+      try { fs.renameSync(LAB_DRIVE, path.join(removed, 'drive-' + stamp())); }
+      catch { throw httpErr(409, '다른 개발실 컴퓨터가 쓰는 중이에요. 그쪽 연동을 끊고 다시 시도하세요.'); }
+      fs.mkdirSync(LAB_DRIVE, { recursive: true });
+    }
+    return { ok: true };
+  }, common);
+  // 컴퓨터 B 창 열기: launch.ps1이 서버(5181)를 켜고 앱 창을 엶 (이미 켜져 있으면 창만)
+  if (!LAB_PC && !STAGE) route('POST', '/api/lab/pc-b', () => {
+    spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', path.join(ROOT, 'launch.ps1'), '-PcB'],
+      { cwd: ROOT, detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    return { ok: true };
   }, common);
 }
 route('GET', '/api/profile', () => { publishDevice(); return currentProfile(); }, common);
@@ -1891,7 +1948,13 @@ route('POST', '/api/devices', (_, { name, type }) => {
   if (SYNC.held && readLock()?.id === ME.id) writeLock({ held: true });
   return deviceInfo();
 }, common);
-route('GET', '/api/sync', () => ({ ...syncInfo(), candidates: LAB || SYNC.on ? [] : syncCandidates() }), { free: true });
+// 개발실은 연습 드라이브 하나만 보여 줌 (실제 Google Drive 등은 찾지도 않음)
+const labCandidates = () => [{ kind: 'lab', label: '연습 드라이브', path: LAB_DRIVE }];
+route('GET', '/api/sync', () => ({ ...syncInfo(), candidates: SYNC.on ? [] : LAB ? labCandidates() : syncCandidates() }), { free: true });
+/** 개발실에서 연습 드라이브 밖으로 연결하려 하면 거절 */
+function labSyncOnly(...dirs) {
+  if (LAB && !dirs.every(inLabDrive)) throw httpErr(403, '개발실은 연습 드라이브에만 연결해요.');
+}
 
 // 폴더 고르기 창 (Windows)
 route('POST', '/api/sync/pick', () => new Promise((resolve) => {
@@ -1914,16 +1977,20 @@ route('POST', '/api/sync/pick', () => new Promise((resolve) => {
 // 고른 폴더 미리보기: 그 폴더의 기록과 지금 기록 비교
 route('POST', '/api/sync/preview', (_, body) => {
   const p = String(body.path || '');
+  labSyncOnly(p);
   if (!p || !path.isAbsolute(p) || !fs.existsSync(p)) throw httpErr(400, '폴더를 찾을 수 없어요.');
   const target = syncTarget(p);
+  labSyncOnly(target);
   return { target, there: summarizeFile(path.join(target, L.db)), here: db ? summarize(db) : summarizeFile(DB_PATH) };
 }, { free: true });
 
 // 연결: use='there' 폴더의 기록을 씀 / 'here' 지금 기록을 폴더로 옮김. 바뀌는 쪽은 data/backups에 보관
 route('POST', '/api/sync/connect', (_, body) => {
   const p = String(body.path || '');
+  labSyncOnly(p);
   if (!p || !path.isAbsolute(p) || !fs.existsSync(p)) throw httpErr(400, '폴더를 찾을 수 없어요.');
   const target = syncTarget(p), file = path.join(target, L.db);
+  labSyncOnly(target);
   const useThere = body.use === 'there' && fs.existsSync(file);
   if (useThere && !summarizeFile(file)) throw httpErr(400, '폴더에 있는 기록 파일이 손상됐어요.');
   if (!db) openDb();
@@ -2473,7 +2540,7 @@ const server = http.createServer(async (req, res) => {
     if (STAGE) res.setHeader('x-dl-stage', STAGE);
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
     res.end(`export const BOOT_LANG = ${JSON.stringify(L.id)};\nexport const BOOT_START = ${JSON.stringify(CFG.startLang || 'last')};\nexport const BOOT_PICK = ${NEED_PICK};\nexport const BOOT_FP = ${JSON.stringify(APP_FP)};\n`
-      + (LAB ? `export const LAB_HEADERS = ${JSON.stringify({ 'x-dl-lab': CFG.machineId, 'x-dl-time': CFG.labTime || 'real' })};\nexport const LAB_TIME = ${JSON.stringify(CFG.labTime || null)};\nexport const STAGE = ${JSON.stringify(STAGE)};\n` : ''));
+      + (LAB ? `export const LAB_HEADERS = ${JSON.stringify({ 'x-dl-lab': CFG.machineId, 'x-dl-time': CFG.labTime || 'real' })};\nexport const LAB_TIME = ${JSON.stringify(CFG.labTime || null)};\nexport const STAGE = ${JSON.stringify(STAGE)};\nexport const LAB_PC = ${JSON.stringify(LAB_PC)};\n` : ''));
     return;
   }
   // ChatGPT 로그인에서 돌아옴: OpenAI 화면에서 넘어오는 이동이라 다른 사이트 출발도 받음
@@ -2495,9 +2562,10 @@ const server = http.createServer(async (req, res) => {
   const r = routes.find((x) => x.method === req.method && x.re.test(url.pathname));
   try {
     if (!r) throw httpErr(404, 'no route');
-    if (LAB && (/^\/api\/(sync|ai|tts)\//.test(url.pathname)
+    // 개발실: AI·TTS 서비스와 폴더 고르기 창은 막음 (연동은 연습 드라이브만 — labSyncOnly)
+    if (LAB && (/^\/api\/(ai|tts)\/|^\/api\/sync\/pick$/.test(url.pathname)
       || (req.method !== 'GET' && /^\/api\/(tts|audio)(\/|$)/.test(url.pathname)))) {
-      throw httpErr(403, '개발실에서는 기기 연동과 AI·음성 서비스를 사용하지 않아요.');
+      throw httpErr(403, '개발실에서는 AI·TTS 서비스와 실제 폴더 연동을 사용하지 않아요.');
     }
     // 언어를 바꾼 뒤 늦게 도착한 저장, 다른 창에서 언어를 바꾼 경우: 다른 언어 기록에 쓰지 않게
     const cl = req.headers['x-dh-lang'] || url.searchParams.get('lang');
@@ -2533,7 +2601,7 @@ const server = http.createServer(async (req, res) => {
     }
     const params = url.pathname.match(r.re).groups || {};
     // 초기화 전에 열어 둔 창이나 늦게 도착한 저장 요청은 새 기록을 바꾸지 못함.
-    if (LAB && req.method !== 'GET' && !['/api/bye', '/api/csp-report'].includes(url.pathname)
+    if (LAB && req.method !== 'GET' && !['/api/bye', '/api/csp-report', '/api/sync/release'].includes(url.pathname)
       && (req.headers['x-dl-lab'] !== CFG.machineId || req.headers['x-dl-time'] !== (CFG.labTime || 'real')))
       throw httpErr(409, '개발실의 시간이나 사용자가 바뀌었어요. 화면을 새로 고쳐 주세요.');
     const result = await r.handler(params, body, url);

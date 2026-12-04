@@ -624,7 +624,6 @@ async function renderSettings(my) {
       if (stale(my)) return;
       panel.innerHTML = identitySettings(info) + syncSettingsHTML();
       $('#set-sync button', panel).onclick = () => openSyncModal({ beforeSwitch: task => withSavedNotes(task) });
-      if (BOOT.LAB_HEADERS) $('#set-sync', panel).textContent = '개발실에서는 기기를 연동하지 않아요. 테스트 기록은 이 컴퓨터에만 저장돼요.';
       bindIdentity(panel, { api, toast });
     } else if (active === 'appearance') {
       panel.innerHTML = themeSettingsHTML();
@@ -636,7 +635,7 @@ async function renderSettings(my) {
       bindLangSettings(panel, { api, toast, L });
     } else if (active === 'ai') {
       if (BOOT.LAB_HEADERS) {
-        panel.innerHTML = '<section class="set" id="set-tts"><h2>AI와 음성</h2><p>개발실에서는 로그인, API 키 등록, 음성 생성과 재생을 꺼 두었어요. 실제 계정이나 이용료에 영향을 주지 않아요.</p></section>';
+        panel.innerHTML = '<section class="set" id="set-tts"><h2>AI와 TTS</h2><p>개발실: ChatGPT·Azure·Google 꺼짐 · TTS는 브라우저 음성만</p></section>';
         return;
       }
       panel.innerHTML = aiSettingsHTML() + ttsSettingsHTML();

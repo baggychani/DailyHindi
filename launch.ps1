@@ -1,10 +1,11 @@
 ﻿# DailyLanguages launcher: wait for the local server before opening the app window.
-param([switch]$Lab, [switch]$Stage)
-if ($Stage) { $Lab = $true }
+param([switch]$Lab, [switch]$Stage, [switch]$PcB)
+if ($Stage) { $Lab = $true; $PcB = $false }
+if ($PcB) { $Lab = $true } # 개발실 컴퓨터 B: 기기 연동 연습용 두 번째 개발실
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$port = if ($Stage) { 5180 } elseif ($Lab) { 5179 } else { 5178 }
+$port = if ($Stage) { 5180 } elseif ($PcB) { 5181 } elseif ($Lab) { 5179 } else { 5178 }
 $url = "http://127.0.0.1:$port/"
-$data = Join-Path $root $(if ($Lab) { 'sandbox' } else { 'data' })
+$data = Join-Path $root $(if ($PcB) { 'sandbox\pc-b' } elseif ($Lab) { 'sandbox' } else { 'data' })
 $serverLog = Join-Path $data $(if ($Lab) { 'data\server.log' } else { 'server.log' })
 $errorLog = Join-Path $data 'launch-error.log'
 
@@ -13,7 +14,7 @@ function Test-Up {
     $response = Invoke-WebRequest -UseBasicParsing -TimeoutSec 1 -Uri ($url + 'api/ping') -ErrorAction Stop
     $ping = $response.Content | ConvertFrom-Json -ErrorAction Stop
     if ($Stage -and $ping.stage -ne (Split-Path -Leaf $root)) { return $false }
-    return $response.StatusCode -eq 200 -and $ping.ok -eq $true -and $ping.app -in @('DailyLanguages', 'DailyHindi') -and [bool]$ping.lab -eq [bool]$Lab
+    return $response.StatusCode -eq 200 -and $ping.ok -eq $true -and $ping.app -in @('DailyLanguages', 'DailyHindi') -and [bool]$ping.lab -eq [bool]$Lab -and [string]$ping.pc -eq $(if ($PcB) { 'b' } else { '' })
   } catch { return $false }
 }
 
@@ -44,6 +45,7 @@ if (-not (Test-Up)) {
     $serverPath = Join-Path $root 'server.mjs'
     $serverArgs = @('--no-warnings', ('"' + $serverPath + '"'))
     if ($Lab) { $serverArgs += '--lab' }
+    if ($PcB) { $serverArgs += '--pc=b' }
     if ($Stage) {
       $serverArgs += '--stage'
       $env:DAILYHINDI_IDLE_MS = '5000'

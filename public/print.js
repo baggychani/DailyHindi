@@ -206,13 +206,17 @@ async function build() {
 
   const range = n ? '#' + (day.offset + 1) + '–' + (day.offset + n) : '';
   const modeLabel = { both: '', hi: ' · 해석 연습', ko: ' · 작문 연습' }[o.mode];
+  // 머리 아이콘: 그 언어 국기 (3:2가 아닌 국기는 flagBg로 위아래를 채움 — 앱 언어 메뉴와 같음)
+  const flag = '<span class="flag"><img src="' + L.flag + '" alt=""' + (L.flagBg ? ' class="fit" style="background:' + L.flagBg + '"' : '') + '></span>';
   sheets.innerHTML = pages.map((blocks, i) => '<section class="sheet">' +
-    '<header class="sh"><span class="logo">अ</span><span class="t">' + fmtDate(o.date, 'full') + '</span>' +
+    '<header class="sh">' + flag + '<span class="t">' + fmtDate(o.date, 'full') + '</span>' +
     '<span class="s">Day ' + day.dayNo + modeLabel + '</span><span class="sp"></span><span class="box">복습 □ □ □</span></header>' +
     '<div class="content">' + blocks.join('') + '</div><footer class="sf"><span>' + L.app + ' · 문장 ' + range +
     '</span><span>' + (i + 1) + ' / ' + pages.length + '</span></footer></section>').join('');
 
   await document.fonts.ready;
+  // 국기 그림이 다 그려진 뒤에 PDF로 (못 읽으면 빈 자리로 두고 계속)
+  await Promise.all([...sheets.querySelectorAll('.sh img')].map((img) => img.decode().catch(() => {})));
   drawAll(sheets);
   for (const sheet of sheets.children) {
     const footer = sheet.querySelector('.sf').getBoundingClientRect();

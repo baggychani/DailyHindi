@@ -57,7 +57,7 @@ export function initLangMenu(L, hooks = {}) {
   brand.title = '언어 바꾸기';
   brand.setAttribute('aria-haspopup', 'menu');
   brand.setAttribute('aria-expanded', 'false');
-  brand.innerHTML = `<span class="logo">${esc(L.glyph)}</span><span class="bn">${esc(L.name)}</span>${CHEV}`;
+  brand.innerHTML = `${flagHTML(L)}<span class="bn">${esc(L.name)}</span>${CHEV}`;
   old.replaceWith(brand);
   loadInfo(); // 메뉴를 열 때 바로 그리게 미리
 
@@ -87,8 +87,8 @@ export function initLangMenu(L, hooks = {}) {
     view = 'mine';
     menu.innerHTML = mine.map((m) => {
       const x = LANGS[m.id], on = x.id === L.id;
-      return `<button class="lm-item ${on ? 'on' : ''}" role="menuitemradio" aria-checked="${on}" data-lang="${x.id}" style="${langVars(x)}">
-        <span class="logo">${esc(x.glyph)}</span><span class="lm-n">${esc(x.name)}</span>${todayHTML(m, goal)}<span class="lm-ck">${on ? CHECK : ''}</span>
+      return `<button class="lm-item ${on ? 'on' : ''}" role="menuitemradio" aria-checked="${on}" data-lang="${x.id}">
+        ${flagHTML(x)}<span class="lm-n">${esc(x.name)}</span>${todayHTML(m, goal)}<span class="lm-ck">${on ? CHECK : ''}</span>
       </button>`;
     }).join('') + (rest.length ? `<div class="lm-sep"></div><button class="lm-item lm-add" data-add>${PLUS}<span>언어 추가</span></button>` : '');
   };

@@ -19,7 +19,7 @@ test('화면 검수 조건과 확대 배율별 기준 파일 분리', () => {
       assert.ok(Math.abs(p.height * p.scale - screens[screen][1]) <= 1);
       keys.add(p.key);
     }
-  assert.equal(keys.size, 120);
+  assert.equal(keys.size, Object.keys(screens).length * Object.keys(views).length * zooms.length * 2); // 조건마다 기준 파일 하나
   assert.throws(() => checkPlan({ screen: 'unknown', view: 'today', zoom: 125, theme: 'dark' }, 'hi'));
 });
 

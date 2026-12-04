@@ -24,7 +24,8 @@
 | `public/translit.js` | 싱할라·타밀 → 로마자 (파일 이름용, DOM 없음) |
 | `public/audiopage.js` | TTS 파일 관리 화면 (설정 > TTS > 파일 관리, `#/audio`) (지우기는 서버 휴지통 → 되돌리기) |
 | `public/ttsset.js` | 설정의 TTS 카드: 엔진(Azure·Google 번역·브라우저) 고르기 + Azure 연결 (ChatGPT 카드 부품 `.ai-card` 그대로). 파일을 만들 음성 자리는 서버 `status().make` (m·f·g, 못 만들면 null) |
-| `public/profile.js` · `book.js` | 프로필·기기 · 내 교재(`#/book`)와 첫 사용 안내(오늘 화면 `#day-guide`) |
+| `public/profile.js` · `book.js` | 프로필·기기 · 내 교재(`#/book`)와 첫 사용 안내(오늘 화면 `#day-guide`). 내 교재·안내는 지금 숨김 (`BOOK_ON = false`, 코드는 그대로) |
+| `public/icon.svg` · `app.ico` | 앱 아이콘 (창·바로가기). `app.ico`는 `icon.svg`를 크기마다 그려 넣은 것 — 그림을 바꾸면 둘 다 |
 | `lab-*.mjs` · `public/lab*.js` · `lab.css` | 개발실 전용 (아래 "개발실") |
 | `stage.mjs` | 배포 검수용 코드 복사본 만들기 (`sandbox/releases/<해시>`) |
 

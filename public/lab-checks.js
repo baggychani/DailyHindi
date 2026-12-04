@@ -3,7 +3,8 @@ export const screens = {
   desktop: [1920, 1080, '데스크톱'],
   wide: [2560, 1440, '대형 모니터'],
 };
-export const views = { today: ['오늘', '/'], book: ['내 교재', '/book'], vocab: ['단어장', '/vocab'], profile: ['프로필', '/settings/profile'], saved: ['즐겨찾기', '/saved'] };
+// 사이드바 순서. 내 교재(book: ['내 교재', '/book'])는 숨긴 동안 뺌 (book.js BOOK_ON)
+export const views = { today: ['오늘', '/'], saved: ['즐겨찾기', '/saved'], vocab: ['단어장', '/vocab'], profile: ['프로필', '/settings/profile'] };
 export const zooms = [100, 125, 150, 200];
 
 export function checkPlan({ screen, view, zoom, theme }, lang) {

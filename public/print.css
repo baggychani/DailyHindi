@@ -32,7 +32,9 @@ html, body { margin: 0; background: #fff; color: var(--ink); font-family: var(--
 .sheet:last-child { break-after: auto; page-break-after: auto; }
 
 .sh { display: flex; align-items: flex-end; gap: 10px; height: 13mm; padding-bottom: 3mm; border-bottom: 1.2px solid var(--ink); flex: none; }
-.sh .logo { width: 7.5mm; height: 7.5mm; border-radius: 1.8mm; background: var(--ink); color: #f5efe6; display: grid; place-items: center; font: 500 12pt/1 var(--hi); padding-top: .6mm; }
+.sh .flag { flex: none; }
+.sh .flag img { display: block; width: 10.5mm; height: 7mm; object-fit: cover; border-radius: 1mm; box-shadow: 0 0 0 .2mm rgba(0, 0, 0, .15); }
+.sh .flag img.fit { object-fit: contain; } /* 3:2가 아닌 국기: 자르지 않고 남는 곳은 flagBg 색 */
 .sh .t { font-size: 13pt; font-weight: 700; letter-spacing: -0.02em; line-height: 1; }
 .sh .s { font-size: 8.5pt; color: var(--muted); line-height: 1; padding-bottom: .4mm; }
 .sh .sp { flex: 1; }

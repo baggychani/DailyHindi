@@ -1,5 +1,9 @@
 import { esc, fmtDate, todayStr, wordsOf } from './shared.js';
 
+// 내 교재(#/book)·첫 사용 안내·오래 쉬었을 때 링크: 잠시 숨김 (코드는 그대로, true로 바꾸면 다시 켜짐)
+// 안내 다시 보기가 실제 오늘 기록에 문장을 넣게 되는 등 다듬을 것이 남아 있음
+export const BOOK_ON = false;
+
 export function bookProgress(rows, today = todayStr()) {
   const days = rows.filter(d => d.date <= today && d.n > 0).sort((a, b) => b.date.localeCompare(a.date));
   const total = days.reduce((n, d) => n + d.n, 0);
@@ -47,7 +51,7 @@ export function createGuide({ api, lang, nickname, state }) {
   function draw() {
     clear();
     const box = document.querySelector('#day-guide');
-    if (!box || !state.stats || state.route.name !== 'day' || state.day?.date !== todayStr()) return;
+    if (!BOOK_ON || !box || !state.stats || state.route.name !== 'day' || state.day?.date !== todayStr()) return;
     const sentences = state.day.sentences;
     const guide = replay || (state.guide && !finished);
     const { latest, gap } = bookProgress(state.days);

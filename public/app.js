@@ -13,7 +13,7 @@ import { parseCode, toCode, promptFor, planApply, exampleCode } from './dhcode.j
 import { themeSettingsHTML, bindThemeSettings } from './themeset.js';
 import { syncPrefs, savePref } from './prefs.js';
 import { profileButton, loadProfile, identitySettings, bindIdentity, currentNickname } from './profile.js';
-import { bookHTML, createGuide, trackStudy } from './book.js';
+import { bookHTML, createGuide, trackStudy, BOOK_ON } from './book.js';
 import { ttsSettingsHTML, bindTTSSettings, makeLabel } from './ttsset.js';
 import { loadTTS, ttsState, speak, playFile, stopSpeak, nowPlaying, onNow, needsVoiceFile } from './tts.js';
 import { renderAudioPage } from './audiopage.js';
@@ -129,7 +129,7 @@ function parseRoute() {
   if (h.startsWith('/search')) return { name: 'search', q: new URLSearchParams(h.split('?')[1] || '').get('q') || '' };
   if (h.startsWith('/vocab')) return { name: 'vocab' };
   if (h === '/saved') return { name: 'saved' };
-  if (h === '/book') return { name: 'book' };
+  if (h === '/book' && BOOK_ON) return { name: 'book' }; // 숨긴 동안은 오늘로
   if (h === '/audio' || h === '/settings/ai/tts/files') return { name: 'audio' };
   if (h.startsWith('/help')) return { name: 'help' };
   if (h === '/settings' || h.startsWith('/settings/')) {
@@ -237,7 +237,7 @@ window.addEventListener('hashchange', go);
 // ───────────────────────── sidebar
 async function loadDays() {
   const r = await api('GET', '/api/days');
-  state.guide = r.guide;
+  state.guide = BOOK_ON && r.guide; // 안내를 숨긴 동안은 붙여넣기 칸에 바로 커서
   guide.progress(state.stats, r.stats);
   state.days = r.days;
   // 오늘 5문장을 채운 바로 그 순간에만 점화 애니메이션 (다른 언어로 이미 켜져 있으면 그대로)
@@ -323,6 +323,7 @@ $('#goToday').addEventListener('click', () => (location.hash = `/day/${todayStr(
 $('#goVocab').addEventListener('click', () => (location.hash = '/vocab'));
 $('#goSaved').addEventListener('click', () => (location.hash = '/saved'));
 $('#goBook').addEventListener('click', () => (location.hash = '/book'));
+$('#goBook').hidden = !BOOK_ON;
 $('#goHelp').addEventListener('click', () => (location.hash = '/help'));
 $('#goSettings').addEventListener('click', () => (location.hash = '/settings'));
 // 날짜 고르기: 오늘까지만 (앱을 켜 둔 채 날이 바뀔 수 있으니 열 때마다 다시 정함)

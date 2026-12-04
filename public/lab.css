@@ -17,9 +17,18 @@ body.lab-mode { --lab-height: 38px; padding-top: var(--lab-height); }
 #lab-panel {
   position: fixed; inset: 0 0 0 auto; margin: 0; height: 100%; max-height: 100%;
   width: min(400px, 100%); max-width: 100%; color: var(--text); background: var(--bg);
-  border: 0; padding: 0 24px 28px; box-shadow: var(--shadow); font: 14px/1.65 var(--ui);
+  border: 0; padding: 0 16px 28px 24px; box-shadow: var(--shadow); font: 14px/1.65 var(--ui);
   overflow-y: auto; overscroll-behavior: contain; word-break: keep-all; overflow-wrap: anywhere;
 }
+/* 스크롤바: 앱(#main·#days)처럼 자리를 늘 비워 둠 → 스크롤바가 생겨도 내용이 안 움직임.
+   막대 폭을 8px로 정해서 오른쪽 여백(padding 16 + 막대 자리 8) = 왼쪽 여백(24) — 막대가 없을 때도 좌우가 같음 */
+:is(#lab-panel, #lab-guide, #qa-viewer section) { overflow-y: auto; scrollbar-gutter: stable; }
+:is(#lab-panel, #lab-guide, #qa-viewer section)::-webkit-scrollbar { width: 8px; height: 8px; }
+:is(#lab-panel, #lab-guide, #qa-viewer section)::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text) 22%, transparent); border-radius: 4px; border: 2px solid transparent; background-clip: padding-box;
+}
+:is(#lab-panel, #lab-guide, #qa-viewer section)::-webkit-scrollbar-track,
+:is(#lab-panel, #lab-guide, #qa-viewer section)::-webkit-scrollbar-corner { background: none; }
 #lab-panel::backdrop { background: rgb(10 24 23 / 32%); }
 #lab-panel header { position: sticky; top: 0; background: var(--bg); padding: 14px 0; font-size: 17px; }
 #lab-panel h2 { margin: 0; font-size: 16px; }
@@ -35,7 +44,7 @@ body.lab-mode { --lab-height: 38px; padding-top: var(--lab-height); }
 #lab-panel #lab-start { width: 100%; background: #17675b; color: white; }
 #lab-panel #lab-start:hover { background: #125249; }
 #lab-panel #lab-help { width: 100%; margin-top: 8px; }
-#lab-guide { color: var(--text); background: var(--bg); width: min(510px, 94vw); max-height: 88vh; padding: 0 24px 22px; border: none; border-radius: 14px; box-shadow: var(--shadow); font: 14px/1.7 var(--ui); word-break: keep-all; }
+#lab-guide { color: var(--text); background: var(--bg); width: min(510px, 94vw); max-height: 88vh; padding: 0 16px 22px 24px; border: none; border-radius: 14px; box-shadow: var(--shadow); font: 14px/1.7 var(--ui); word-break: keep-all; }
 #lab-guide::backdrop { background: #07171370; }
 #lab-guide header { position: sticky; top: 0; background: var(--bg); padding: 14px 0; display: flex; align-items: center; justify-content: space-between; font-size: 17px; border-bottom: 1px solid var(--line); }
 #lab-guide button { border: 1px solid var(--chip-bd); border-radius: 7px; padding: 6px 12px; background: var(--side); font-weight: 600; }
@@ -65,7 +74,7 @@ body.lab-mode { --lab-height: 38px; padding-top: var(--lab-height); }
 #qa-viewer::backdrop { background: #000a; }
 #qa-viewer div { display: flex; justify-content: flex-end; gap: 10px; margin-bottom: 10px; }
 #qa-viewer button { padding: 6px 14px; border-radius: 6px; border: 1px solid var(--line); background: var(--side); }
-#qa-viewer section { overflow: auto; max-height: calc(96vh - 90px); }
+#qa-viewer section { overflow: auto; max-height: calc(96vh - 90px); scrollbar-gutter: stable both-edges; } /* 양쪽에 같은 자리 → 그림이 늘 가운데 */
 #qa-viewer canvas { display: block; margin: auto; }
 #qa-viewer canvas:not(.actual) { max-width: 100%; max-height: calc(96vh - 90px); }
 #lab-bar.stage { background: #514281; }

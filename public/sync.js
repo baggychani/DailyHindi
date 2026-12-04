@@ -251,13 +251,9 @@ function renderWall(info, target = wall) {
     if (target.querySelector('.sy-pick')) return; // 주기적인 상태 확인 중에도 작성 중인 별명 보존
     // 처음 켬: 어느 언어도 기본이 아니라서 고르게 함 (언어 추가와 같은 줄). 고른 언어 하나만 메뉴에 들어감
     target.innerHTML = `<div class="sywall-card sy-pick">
-      <div class="book-kicker">DailyLanguages</div>
-      <h2>내 문장으로 만드는 첫 교재</h2>
-      <p>기억하고 싶은 문장을 모으고 단어를 눌러 뜻을 적어 보세요. 하루 다섯 문장, 한 문장부터 시작해도 좋아요.</p>
-      <label>별명 <small>선택 · 나중에 변경 가능</small>
-        <input maxlength="30" autocomplete="off" placeholder="어떻게 불러 드릴까요?"></label>
-      <b>어떤 언어를 공부할까요?</b>
-      <p>언어를 고르면 바로 시작해요. 나중에 더 추가할 수 있어요.</p>
+      <h2>시작하기</h2>
+      <label>별명 <small>선택</small><input maxlength="30" autocomplete="off"></label>
+      <b>공부할 언어</b>
       <p role="alert"></p>
       ${langPickHTML(Object.values(LANGS))}</div>`;
     return;

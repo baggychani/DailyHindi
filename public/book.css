@@ -1,10 +1,14 @@
+/* 스크롤바 자리를 늘 비워 둠(#main과 같음). 막대 8px + 오른쪽 22px = 왼쪽 30px */
 .sywall .sy-pick {
-  width: min(430px, 100%); text-align: left; padding: 26px 30px; overflow-y: auto;
+  width: min(430px, 100%); text-align: left; padding: 26px 22px 26px 30px; overflow-y: auto; scrollbar-gutter: stable;
   max-height: calc(100dvh - 96px); word-break: keep-all;
 }
-.sy-pick .book-kicker, .book-kicker { color: var(--tag); font-weight: 650; font-size: 12px; letter-spacing: .03em; }
-.sywall .sy-pick h2 { font-size: 21px; margin: 6px 0; letter-spacing: -.04em; }
-.sy-pick label { display: block; margin: 18px 0; font-weight: 600; font-size: 14px; }
+.sy-pick::-webkit-scrollbar { width: 8px; }
+.sy-pick::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--text) 22%, transparent); border-radius: 4px; border: 2px solid transparent; background-clip: padding-box; }
+.sy-pick::-webkit-scrollbar-track { background: none; }
+.book-kicker { color: var(--tag); font-weight: 650; font-size: 12px; letter-spacing: .03em; }
+.sywall .sy-pick h2 { font-size: 21px; margin: 0 0 4px; letter-spacing: -.04em; }
+.sy-pick label, .sy-pick > b { display: block; margin: 18px 0 0; font-weight: 600; font-size: 14px; }
 .sy-pick small { font-weight: 400; margin-left: 5px; color: var(--muted); }
 .sy-pick input {
   display: block; width: 100%; margin-top: 6px; padding: 9px 11px; background: var(--side);
@@ -18,17 +22,19 @@
 #day-guide h2, .book-page h2 { font-size: 18px; margin: 4px 0; letter-spacing: -.025em; }
 #day-guide p, .book-page p { margin: 5px 0 12px; line-height: 1.65; }
 .book-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; }
-.book-options { margin-top: 12px; font-size: 13px; }
-.book-options summary, .book-chapter summary { cursor: pointer; font-weight: 550; }
-.book-options a, #day-guide a, .book-page a { color: var(--tag); text-underline-offset: 3px; }
+.book-chapter summary { cursor: pointer; font-weight: 550; }
+#day-guide a, .book-page a { color: var(--tag); text-underline-offset: 3px; }
+.book-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.book-head h1.title { margin: 2px 0; }
 #main .book-target { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 5px; }
 #main .bookmark.book-target { opacity: 1; visibility: visible; pointer-events: auto; background: var(--card); z-index: 2; }
 .gut:has(.book-target) .num { visibility: hidden; }
 .book-cover { border-radius: 4px 15px 15px 4px; background: #164d47; color: #f6fcf6; padding: 24px 28px; margin: 16px 0; border-left: 8px solid #0e3834; box-shadow: inset 3px 0 #ffffff26; }
 .book-cover strong { font-size: 32px; letter-spacing: -.04em; }
 .book-cover progress { width: 100%; height: 10px; accent-color: #bcf17d; }
-.book-cover .book-actions a { color: #f4ffdf; }
-.book-page .book-options { padding: 12px 0; margin-bottom: 18px; border-bottom: 1px solid var(--line); }
+.book-stats { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 4px 0 14px; font-size: 13.5px; color: #d4ebe2; }
+.book-cover .book-goal { margin-top: 6px; font-size: 12.5px; color: #d4ebe2; text-align: right; }
+.book-page .book-empty { color: var(--muted); }
 .book-chapter { border-bottom: 1px solid var(--line); padding: 12px 0; }
 .book-chapter div { display: grid; grid-template-columns: repeat(auto-fit,minmax(125px,1fr)); gap: 6px; padding-top: 10px; }
 .book-chapter a { display: flex; justify-content: space-between; align-items: baseline; padding: 8px; text-decoration: none; background: var(--side); border-radius: 6px; font-size: 13px; }

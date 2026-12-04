@@ -10,7 +10,8 @@ export function stage(root) {
     if (fs.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) throw Error('연결된 폴더는 사용할 수 없어요.');
     fs.mkdirSync(dir, { recursive: true });
   }
-  const files = ['launch.ps1', 'package.json', 'server.mjs', 'chatgpt.mjs', 'tts.mjs', 'audio.mjs', 'secret.mjs', 'lab-seed.mjs', 'lab-store.mjs'];
+  // 맨 위 .mjs는 모두 (서버가 불러오는 파일이 늘어도 빠지지 않게. prefs.mjs가 빠져 검수 창이 안 켜진 적 있음)
+  const files = ['launch.ps1', 'package.json', ...fs.readdirSync(root, { withFileTypes: true }).filter(d => d.isFile() && d.name.endsWith('.mjs')).map(d => d.name)];
   function walk(folder) {
     for (const item of fs.readdirSync(path.join(root, folder), { withFileTypes: true })) {
       const rel = path.join(folder, item.name);

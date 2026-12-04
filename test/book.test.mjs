@@ -50,6 +50,10 @@ test('배포 검수 복사본은 앱 코드만 포함하고 원본이 바뀌면 
   assert.equal(fs.existsSync(path.join(a,'data')), false);
   assert.equal(fs.existsSync(path.join(a,'sandbox')), false);
   assert.ok(fs.existsSync(path.join(a,'public','book.js')));
+  // 맨 위 .mjs가 불러오는 맨 위 .mjs는 복사본에도 있어야 함 (없으면 검수 서버가 켜지지 않음)
+  for (const f of fs.readdirSync(a).filter(f => f.endsWith('.mjs')))
+    for (const [, dep] of fs.readFileSync(path.join(a, f), 'utf8').matchAll(/from '\.\/([^/']+\.mjs)'/g))
+      assert.ok(fs.existsSync(path.join(a, dep)), `${f} → ${dep}`);
   fs.appendFileSync(path.join(root,'public','book.js'), '\n');
   assert.notEqual(stage(root), a);
 });

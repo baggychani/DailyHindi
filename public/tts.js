@@ -8,14 +8,19 @@
 //   await loadTTS(langId);           // 설정 읽기 (설정 화면에서 바꾸면 다시 부름)
 //   speak('मुझे चाय पसंद है', { lang: 'hi', onState: (s) => … })  // s: 'loading' | 'playing' | 'idle' | 'error'
 //   stopSpeak();
-//   playFile('/api/audio/12/f', { key: 's12f', onState })   // 만들어 둔 소리 파일 재생 (같은 key 다시 → 정지)
+//   playFile('/api/audio/12/f', { key: 's12f', onState, info })   // 만들어 둔 소리 파일 재생 (같은 key 다시 → 정지)
+//   info: 무엇을 읽는지 { sid, date, n, text, from } → nowPlaying()으로 꺼냄, onNow(fn)는 재생 상태가 바뀔 때마다 부름
 
 const MEM_MAX = 80;
 let cfg = null;      // 서버 상태 { provider, rate, lang: { id, locale }, azure: {…} }
 const mem = new Map(); // 열쇠 → blob 주소 (오래된 것부터 지움)
-let audio = null, cur = null; // 지금 재생 중 { key, onState }
+let audio = null, cur = null; // 지금 재생 중 { key, onState, info, state }
+const subs = new Set();
 
 export const ttsState = () => cfg;
+/** 지금 소리가 나는 것의 info (재생 중이 아니거나 info가 없으면 null) */
+export const nowPlaying = () => (cur?.state === 'playing' && cur.info) || null;
+export const onNow = (fn) => subs.add(fn);
 
 /** 일괄 생성 대상은 설정에서 고른 음성 자리로 판단. */
 export function needsVoiceFile(sentence, voice) {
@@ -54,7 +59,11 @@ async function fetchAudio(text, lang, provider, signal, voice = 'f') {
   return url;
 }
 
-function setState(s, err) { cur?.onState?.(s, err); }
+function setState(s, err) {
+  if (cur) cur.state = s;
+  cur?.onState?.(s, err);
+  subs.forEach((f) => f());
+}
 
 export function stopSpeak() {
   if (audio) { audio.pause(); audio.removeAttribute('src'); audio = null; }
@@ -83,13 +92,13 @@ function speakBrowser(text, locale, rate) {
 
 /**
  * 읽기. 같은 글자를 읽는 중에 다시 부르면 멈춤 (버튼 한 번 더 누르면 정지).
- * opts: { lang, provider(설정 대신), voice('f'|'m'), onState(s, err) }
+ * opts: { lang, provider(설정 대신), voice('f'|'m'), onState(s, err), info }
  */
 /** 소리 파일 주소 재생. 같은 key를 재생 중에 다시 부르면 멈춤 */
-export async function playFile(url, { key = url, onState } = {}) {
+export async function playFile(url, { key = url, onState, info } = {}) {
   if (cur?.key === key) { stopSpeak(); return; }
   stopSpeak();
-  const me = (cur = { key, onState });
+  const me = (cur = { key, onState, info });
   try {
     await playUrl(url, me);
     if (cur === me) { setState('idle'); cur = null; }
@@ -120,7 +129,7 @@ export async function speak(rawText, opts = {}) {
   const key = memKey(text, lang, provider, opts.voice);
   if (cur?.key === key) { stopSpeak(); return; }
   stopSpeak();
-  const me = (cur = { key, onState: opts.onState, ac: new AbortController() });
+  const me = (cur = { key, onState: opts.onState, info: opts.info, ac: new AbortController() });
   try {
     if (provider === 'browser') {
       setState('playing');

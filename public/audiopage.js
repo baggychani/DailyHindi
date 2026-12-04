@@ -63,7 +63,7 @@ export async function renderAudioPage(main, ctx) {
   function barHTML() {
     const n = ui.sel.size;
     if (!n && !ui.job) return '';
-    const make = ui.job ? `멈춤 ${ui.job.done}/${ui.job.total}` : 'TTS 만들기';
+    const make = ui.job ? `멈춤 ${ui.job.done}/${ui.job.total}` : 'TTS 생성';
     return `<span class="au-n">${n}문장 선택</span>`
       + (data.make ? `<button class="btn primary" data-a="make">${make}</button>` : '')
       + '<span class="sp"></span><button class="btn ghost" data-a="clear">선택 해제</button>'
@@ -207,7 +207,7 @@ export async function renderAudioPage(main, ctx) {
     if (menu && !menu.button.contains(e.target) && !menu.panel.contains(e.target)) closeMenu();
     if (!b || b.tagName === 'INPUT') return;
     const a = b.dataset.a, row = b.closest('.au-row'), s = row && findS(Number(row.dataset.id));
-    if (a === 'play' && s) playFile(url(s, b.dataset.v), { key: `au${s.id}${b.dataset.v}`, onState: (st) => b.classList.toggle('playing', st === 'playing') }).catch(() => {});
+    if (a === 'play' && s) playFile(url(s, b.dataset.v), { key: `au${s.id}${b.dataset.v}`, onState: (st) => b.classList.toggle('playing', st === 'playing'), info: { sid: s.id, date: s.date, n: s.pos, text: s.hi, from: 'audio' } }).catch(() => {});
     if (a === 'downloads' && s) {
       const links = voicesOf(s).map(([v, t]) => `<a data-a="download-file" href="${url(s, v)}&dl=1" title="${esc(s.audio[v].file)}">${DL}<span>${esc(v === 'g' ? t : `${s.audio[v].speaker} · ${t}`)}</span></a>`).join('');
       toggleMenu(b, links, 'au-download-menu');

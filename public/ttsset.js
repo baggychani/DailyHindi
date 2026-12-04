@@ -236,7 +236,7 @@ export function bindTTSSettings(root, { api, L }) {
   }).catch(() => { card.textContent = '불러오지 못했어요.'; });
 }
 
-/** 날짜 화면 "TTS 만들기" 옆 표시: 지금 만들 음성 { name: 짧은 이름, full: 말풍선 } (못 만들면 null) */
+/** 날짜 화면 "TTS 생성" 옆 표시: 지금 만들 음성 { name: 짧은 이름, full: 말풍선 } (못 만들면 null) */
 export function makeLabel(st) {
   const v = st?.make;
   if (!v) return null;

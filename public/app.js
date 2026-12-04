@@ -12,7 +12,7 @@ import { drawMarks, hasMark, drawBand, applyBreakSpace, drawGaps, fitGloss } fro
 import { parseCode, toCode, promptFor, planApply, exampleCode } from './dhcode.js';
 import { themeSettingsHTML, bindThemeSettings } from './themeset.js';
 import { ttsSettingsHTML, bindTTSSettings, makeLabel } from './ttsset.js';
-import { loadTTS, ttsState, speak, playFile, needsVoiceFile } from './tts.js';
+import { loadTTS, ttsState, speak, playFile, stopSpeak, nowPlaying, onNow, needsVoiceFile } from './tts.js';
 import { renderAudioPage } from './audiopage.js';
 import { ai, initAI, loadAI, syncAI, toggleAI, aiSelect, askForCode, askAboutSentence, settingsHTML as aiSettingsHTML, bindSettings as bindAISettings, AI_ICON } from './ai.js';
 
@@ -156,8 +156,24 @@ async function go() {
     }
   }
   renderSide();
+  drawNow();
   if (!stale(my)) syncAI(); // ChatGPT 패널: 날짜 화면에서만
 }
+
+// 지금 재생 중: 그 문장이 안 보이는 화면으로 넘어가면 사이드바 아래에 작은 카드 (누르면 그 문장으로, ■ 정지)
+const STOP_IC = '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.6" fill="currentColor"/></svg>';
+function drawNow() {
+  const el = $('#nowplay'), p = nowPlaying(), r = state.route;
+  const here = p && (p.from === 'audio' ? r?.name === 'audio' : r?.name === 'day' && r.date === p.date);
+  if (!p || here) { el.hidden = true; el.innerHTML = ''; return; }
+  el.innerHTML = `<a class="np-go" href="#/day/${p.date}?sent=${p.sid}" title="이 문장으로">
+      <span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      <span class="np-t"><b lang="${L.html}">${esc(p.text)}</b><small>${fmtDate(p.date, 'short')} · #${p.n}</small></span></a>
+    <button class="np-x" data-np="stop" title="정지" aria-label="정지">${STOP_IC}</button>`;
+  el.hidden = false;
+}
+onNow(drawNow);
+$('#nowplay').addEventListener('click', (e) => { if (e.target.closest('[data-np="stop"]')) stopSpeak(); });
 
 /** 단어장에서 넘어왔을 때: 해당 단어로 스크롤하고 팝업 열기 (b가 있으면 그 구의 구 뜻 팝업) */
 function focusWord({ sid, idx, b }) {
@@ -372,7 +388,7 @@ function renderDay() {
         <button class="btn ai-tog" data-act="ai" title="ChatGPT (Ctrl+J)">${AI_ICON}ChatGPT</button>
         <button class="btn primary" data-act="pdf" ${n ? '' : 'disabled'}>
           <svg viewBox="0 0 16 16" width="14" height="14"><path d="M4 1.8h5.2L12.4 5v9.2H4z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M9 1.8V5.3h3.4" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
-          PDF 만들기</button>
+          PDF 생성</button>
       </div>
       <div id="sents">${d.sentences.map(sentHTML).join('')}</div>
       <div id="pastebox">${n ? ADD_ROW : pasteHTML(true)}</div>
@@ -418,10 +434,11 @@ const needAudio = (sents, voice = makeV()) => sents.filter((s) => needsVoiceFile
 
 function speakerHTML(s) {
   const a = pickAudio(s)?.a;
-  const title = a ? (a.changed ? '재생 · 문장이 바뀜' : '재생') : makeV() ? 'TTS 만들기' : '듣기';
-  return `<button type="button" class="spk${a ? ' has' : ''}${a?.changed ? ' changed' : ''}" data-act="speak" data-sid="${s.id}" title="${title}" aria-label="${title}">${SPK_ICON}</button>`;
+  const title = a ? (a.changed ? '재생 · 문장이 바뀜' : '재생') : makeV() ? 'TTS 생성' : '듣기';
+  const np = nowPlaying(), on = np?.from === 'day' && np.sid === s.id; // 다른 화면에 갔다 와도 재생 중 표시 유지
+  return `<button type="button" class="spk${a ? ' has' : ''}${a?.changed ? ' changed' : ''}${on ? ' playing' : ''}" data-act="speak" data-sid="${s.id}" title="${title}" aria-label="${title}">${SPK_ICON}</button>`;
 }
-// 날짜 머리 오른쪽 TTS 버튼 (둘로 나뉨): 왼쪽 = 그날 TTS 만들기 N (다 있으면 ✓), 오른쪽 = 지금 음성 이름 ▾ → 작은 창에서 엔진·남성/여성 바꾸기
+// 날짜 머리 오른쪽 TTS 버튼 (둘로 나뉨): 왼쪽 = 그날 TTS 생성 N (다 있으면 ✓), 오른쪽 = 지금 음성 이름 ▾ → 작은 창에서 엔진·남성/여성 바꾸기
 const TTS_IC = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2.6 6.1v3.8h2.5l3.3 2.8V3.3L5.1 6.1z" fill="currentColor"/><path d="M10.7 6a2.9 2.9 0 0 1 0 4M12.5 4.3a5.4 5.4 0 0 1 0 7.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
 const CARET = '<svg viewBox="0 0 16 16" width="10" height="10" aria-hidden="true"><path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const CHECK = '<svg class="ck" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
@@ -430,8 +447,8 @@ const ttsLabel = (st) => makeLabel(st) || (st?.provider === 'azure' ? { name: 'A
 const shortVoice = (id) => String(id || '').replace(/^[a-z]{2,3}-[A-Z]{2}-/, '').replace(/Neural$/, '');
 function ttsA() {
   const v = makeV(), need = v ? needAudio(state.day.sentences).length : 0;
-  const title = need ? `${need}문장 TTS 만들기` : v ? '모두 만들었어요' : '이 엔진은 파일을 만들지 않아요';
-  return `<button class="btn split-a${need ? '' : ' idle'}" data-act="mkaudio" ${need ? '' : 'aria-disabled="true"'} title="${title}">${TTS_IC}${need ? `TTS 만들기 ${need}` : 'TTS'}${!need && v ? CHECK : ''}</button>`;
+  const title = need ? `${need}문장 TTS 생성` : v ? '모두 만들었어요' : '이 엔진은 파일을 만들지 않아요';
+  return `<button class="btn split-a${need ? '' : ' idle'}" data-act="mkaudio" ${need ? '' : 'aria-disabled="true"'} title="${title}">${TTS_IC}${need ? `TTS 생성 ${need}` : 'TTS'}${!need && v ? CHECK : ''}</button>`;
 }
 function ttsB(open) {
   const st = ttsState(), lab = ttsLabel(st);
@@ -479,19 +496,21 @@ async function makeSentAudio(sid, voice = makeV()) {
   if (s) s.audio = r.audio;
   return r;
 }
+/** 재생 중 카드에 보일 것: 어느 날 몇 번 문장인지 */
+const sentInfo = (s) => ({ sid: s.id, date: state.day.date, n: state.day.offset + state.day.sentences.indexOf(s) + 1, text: s.hi, from: 'day' });
 async function onSpeak(sid) {
   const s = findSent(sid);
   if (!s?.hi.trim()) return;
-  const p = pickAudio(s);
-  if (p) return playFile(audioUrl(sid, p.v, p.a), { key: `s${sid}${p.v}`, onState: spkState(sid) }).catch(() => {});
-  if (!makeV()) return speak(s.hi, { lang: L.id, provider: 'browser', onState: spkState(sid) }).catch((e) => toast(esc(e.message)));
+  const p = pickAudio(s), info = sentInfo(s);
+  if (p) return playFile(audioUrl(sid, p.v, p.a), { key: `s${sid}${p.v}`, onState: spkState(sid), info }).catch(() => {});
+  if (!makeV()) return speak(s.hi, { lang: L.id, provider: 'browser', onState: spkState(sid), info }).catch((e) => toast(esc(e.message)));
   const b = $(`.sent[data-id="${sid}"] .spk`, main);
   b?.classList.add('busy');
   try {
     await makeSentAudio(sid);
     refreshAudioUI();
     const made = pickAudio(findSent(sid));
-    if (made) playFile(audioUrl(sid, made.v, made.a), { key: `s${sid}${made.v}`, onState: spkState(sid) }).catch(() => {});
+    if (made) playFile(audioUrl(sid, made.v, made.a), { key: `s${sid}${made.v}`, onState: spkState(sid), info }).catch(() => {});
   } catch {} finally { $(`.sent[data-id="${sid}"] .spk`, main)?.classList.remove('busy'); }
 }
 // 하루치 한 번에 (머리의 "소리 만들기 N"). 만드는 중에 다시 누르면 멈춤
@@ -619,7 +638,7 @@ function toggleSentMenu(sentEl) {
   // 소리: Azure가 연결돼 있으면 만들기·다시 만들기, 파일이 있으면 받기 (삭제 바로 위)
   const s = findSent(sentEl.dataset.id), a = pickAudio(s);
   const audioItems = [
-    ...(makeV() && s?.hi.trim() ? [['aremake', a ? 'TTS 다시 만들기' : 'TTS 만들기', 'M2.6 6.1v3.8h2.5l3.3 2.8V3.3L5.1 6.1zM10.7 6a2.9 2.9 0 0 1 0 4M12.5 4.3a5.4 5.4 0 0 1 0 7.4']] : []),
+    ...(makeV() && s?.hi.trim() ? [['aremake', a ? 'TTS 다시 생성' : 'TTS 생성', 'M2.6 6.1v3.8h2.5l3.3 2.8V3.3L5.1 6.1zM10.7 6a2.9 2.9 0 0 1 0 4M12.5 4.3a5.4 5.4 0 0 1 0 7.4']] : []),
     ...(a ? [['adl', 'TTS 파일 받기', 'M8 2.5v7.5M4.8 7 8 10.2 11.2 7M3 13.2h10']] : []),
   ];
   const items = [...SENT_MENU.slice(0, -1), ...audioItems, SENT_MENU.at(-1)];
@@ -1313,7 +1332,7 @@ main.addEventListener('click', async (e) => {
     if (act === 'adl') { if (p) location.href = audioUrl(sid, p.v, p.a) + '&dl=1'; return; }
     const sp = $(`.sent[data-id="${sid}"] .spk`, main);
     sp?.classList.add('busy');
-    try { await makeSentAudio(Number(sid)); refreshAudioUI(); toast('TTS를 다시 만들었어요'); } catch {} finally { $(`.sent[data-id="${sid}"] .spk`, main)?.classList.remove('busy'); }
+    try { await makeSentAudio(Number(sid)); refreshAudioUI(); toast('TTS를 다시 생성했어요'); } catch {} finally { $(`.sent[data-id="${sid}"] .spk`, main)?.classList.remove('busy'); }
     return;
   }
   if (act === 'scode') { closeSentMenu(); return openCodeModal(Number(sid)); }
@@ -1883,7 +1902,7 @@ function renderHelp() {
       ${codeRefHTML()}`,
     etc: () => `
       ${sec('그 밖에', [
-        ['PDF 만들기', '날짜 페이지 오른쪽 위. 구성·배치·줄 수·줄 모양을 고르면 오른쪽에 미리보기'],
+        ['PDF 생성', '날짜 페이지 오른쪽 위. 구성·배치·줄 수·줄 모양을 고르면 오른쪽에 미리보기'],
         ['단어장', '표시한 단어와 구 모음. 태그로 골라 보기. 펼치면 예문, 예문 클릭하면 그 단어로 이동. 등장 = 그 단어가 나온 문장 수'],
         ['즐겨찾기', '문장 옆 별을 누르면 사이드바의 즐겨찾기에 모여요. 목록에서 문장을 누르면 그 문장으로 이동해요.'],
         ['백업', `사이드바 아래 "백업" → 다운로드 폴더에 <code>${L.app}-날짜.db</code> 파일 하나`],
@@ -2081,7 +2100,7 @@ async function openPdfModal() {
   wrap.innerHTML = `
     <div class="modal">
       <div class="mopts">
-        <h2>PDF 만들기</h2>
+        <h2>PDF 생성</h2>
         <p class="sub">${fmtDate(day.date, 'full')} · ${day.sentences.length}문장</p>
         <div class="opt"><div class="lbl">구성</div>
           ${chips('mode', [['both', `${L.name} + 한국어`], ['hi', `${L.name}만 (해석 연습)`], ['ko', '한국어만 (작문 연습)']])}

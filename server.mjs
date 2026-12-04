@@ -83,15 +83,32 @@ function fileDays(file) {
   } catch { return c?.rows || []; } finally { try { d?.close(); } catch {} } // 못 읽으면(동기화 중 등) 전에 읽은 것
 }
 
-// 내 언어: 메뉴·설정에는 지원하는 언어 전체가 아니라 이 컴퓨터에서 추가한 언어만 (추가한 순서)
+// 내 언어: 직접 추가한 언어와 연동 폴더에서 찾은 언어 (추가한 순서)
 // 처음 한 번은 지금 언어 + 문장이 있는 기록 파일로 채움. 빼도 기록 파일은 그대로
 if (!Array.isArray(CFG.langs)) {
   CFG.langs = LANG_IDS.filter((id) => id === startId || fileDays(path.join(dbDir(), LANGS[id].db)).length);
   writeCfg(CFG);
 }
-const addMine = (id) => { if (LANGS[id] && !CFG.langs.includes(id)) { CFG.langs.push(id); writeCfg(CFG); } };
+if (!Array.isArray(CFG.hiddenLangs)) CFG.hiddenLangs = [];
+function addMine(id) {
+  if (CFG.langs.includes(id)) return;
+  CFG.hiddenLangs = CFG.hiddenLangs.filter(x => x !== id);
+  CFG.langs.push(id);
+  writeCfg(CFG);
+}
+// Drive 파일은 연결 후에도 도착한다. 문장이 없어도 정상적인 기록 파일이면 추가한다.
+function discoverSyncedLangs() {
+  if (!CFG.dataDir) return;
+  const added = LANG_IDS.filter(id => !CFG.langs.includes(id) && !CFG.hiddenLangs.includes(id)
+    && hasLangDb(id) && fileOk(path.join(CFG.dataDir, LANGS[id].db), true));
+  if (added.length) {
+    CFG.langs.push(...added);
+    writeCfg(CFG);
+  }
+}
 /** 내 언어 id 목록 (지금 언어는 늘 들어 있음) */
 function mine() {
+  discoverSyncedLangs();
   const ids = CFG.langs.filter((id) => LANGS[id]);
   if (!NEED_PICK && !ids.includes(L.id)) ids.push(L.id);
   return ids;
@@ -1669,7 +1686,7 @@ route('POST', '/api/sync/connect', (_, body) => {
   Object.assign(SYNC, { on: true, dir: target, held: false, myHash: null, fresh: false, other: null, state: 'idle' });
   DB_PATH = file;
   CFG.dataDir = target; writeCfg(CFG);
-  for (const id of LANG_IDS) if (fileDays(path.join(target, LANGS[id].db)).length) addMine(id); // 다른 컴퓨터에서 공부하던 언어도 메뉴에
+  discoverSyncedLangs();
   codeUndos.clear();
   acquire(true);
   log(`sync: connected ${target} (${useThere ? 'folder data' : 'this computer data'})`);
@@ -1754,6 +1771,7 @@ route('POST', '/api/lang/remove', (_, body) => {
   if (!LANGS[id]) throw httpErr(400, '모르는 언어예요.');
   if (id === L.id && !NEED_PICK) throw httpErr(400, '지금 언어는 뺄 수 없어요.');
   CFG.langs = CFG.langs.filter((x) => x !== id);
+  if (!CFG.hiddenLangs.includes(id)) CFG.hiddenLangs.push(id);
   if (CFG.startLang === id) delete CFG.startLang;
   writeCfg(CFG);
   log(`language removed from list: ${LANGS[id].app}`);

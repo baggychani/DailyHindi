@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { todayStr } from '../public/shared.js';
 
@@ -42,12 +43,20 @@ after(() => {
   for (const d of [data, cloud]) try { fs.rmSync(d, { recursive: true, force: true }); } catch {}
 });
 
+const mine = async () => (await call('GET', '/api/lang')).json.mine;
+function emptyLanguage(name) {
+  const d = new DatabaseSync(path.join(cloud, 'DailyLanguages', name));
+  try { d.exec('CREATE TABLE sentences (date TEXT, created_at TEXT)'); } finally { d.close(); }
+}
+
 test('연결: 지금 기록을 동기화 폴더로 옮기고 사용 중 표시를 씀', async () => {
   assert.equal((await call('POST', `/api/day/${todayStr()}/import`, { text: '한국어\tमुझे चाय पसंद है।' })).status, 200);
   // 이 컴퓨터에 스페인어 기록도 있음 → 연결하면 같이 옮겨져야 함
   await call('POST', '/api/lang', { lang: 'es' });
   await call('POST', `/api/day/${todayStr()}/import`, { text: '차\tEl té' });
   await call('POST', '/api/lang', { lang: 'hi' });
+  fs.mkdirSync(path.dirname(dbFile()));
+  emptyLanguage('sinhala.db'); // 다른 기기에서 추가하고 아직 문장을 쓰지 않음
   const pv = (await call('POST', '/api/sync/preview', { path: cloud })).json;
   assert.equal(pv.there, null);
   assert.equal(pv.here.sentences, 1);
@@ -65,10 +74,23 @@ test('연결: 지금 기록을 동기화 폴더로 옮기고 사용 중 표시�
   await call('POST', '/api/lang', { lang: 'hi' });
 });
 
+test('연결 시 문장 없는 언어도 설정에 저장하고, 목록에서 빼면 다시 나타나지 않음', async () => {
+  assert.ok(JSON.parse(fs.readFileSync(path.join(data, 'config.json'), 'utf8')).langs.includes('si'));
+  assert.deepEqual((await mine()).find(x => x.id === 'si'), { id: 'si', today: 0, total: 0 });
+  assert.equal((await call('POST', '/api/lang/remove', { lang: 'si' })).status, 200);
+  assert.ok(!(await mine()).some(x => x.id === 'si'));
+});
+
+test('연동 후 늦게 도착한 빈 언어도 메뉴를 다시 열면 한 번만 추가', async () => {
+  fs.writeFileSync(path.join(cloud, 'DailyLanguages', 'tamil.db'), '');
+  assert.ok(!(await mine()).some(x => x.id === 'ta'));
+  emptyLanguage('tamil.db');
+  for (let i = 0; i < 2; i++) assert.equal((await mine()).filter(x => x.id === 'ta').length, 1);
+});
+
 test('연동 중에도 내려놓을 때 이 컴퓨터(data)에 최신 사본', async () => {
   assert.equal((await call('POST', `/api/day/${todayStr()}/import`, { text: '물\tपानी' })).status, 200);
   await call('POST', '/api/sync/release', { now: true });
-  const { DatabaseSync } = await import('node:sqlite');
   const d = new DatabaseSync(path.join(data, 'hindi.db'), { readOnly: true });
   try { assert.equal(d.prepare('SELECT COUNT(*) c FROM sentences').get().c, 2); } finally { d.close(); }
 });
@@ -92,7 +114,6 @@ test('다른 컴퓨터가 고친 파일이 아직 안 왔으면 waiting, 오면 
   assert.equal((await call('GET', '/api/days')).json.sync.state, 'waiting');
   // "다른 컴퓨터"의 파일이 도착: 내 것과 다른 내용 + 그 지문
   fs.appendFileSync(dbFile(), ''); // 내용 그대로
-  const { DatabaseSync } = await import('node:sqlite');
   const d = new DatabaseSync(dbFile());
   d.exec(`UPDATE sentences SET ko = '노트북에서 고침'`);
   d.close();

@@ -56,12 +56,46 @@ if (!CFG.machineId) { CFG.machineId = randomUUID(); writeCfg(CFG); }
 // ───────────────────────── DB
 // 언어마다 기록 파일이 따로 (hindi.db, spanish.db …). 지금 언어는 이 컴퓨터 설정에
 // 시작 언어: 고정해 둔 언어(startLang) → 마지막으로 쓴 언어(lang) → 기록 파일이 하나뿐인 예전 설치 → 없으면 처음 화면에서 고름
-const hasLangDb = (id) => fs.existsSync(path.join(CFG.dataDir || DATA, LANGS[id].db));
+const dbDir = () => CFG.dataDir || DATA; // 기록 파일이 있는 곳 (기기 연동 중이면 동기화 폴더)
+const hasLangDb = (id) => fs.existsSync(path.join(dbDir(), LANGS[id].db));
 const startId = (LANGS[CFG.startLang] && CFG.startLang) || (LANGS[CFG.lang] && CFG.lang)
   || (LANG_IDS.filter(hasLangDb).length === 1 ? LANG_IDS.find(hasLangDb) : null);
 let NEED_PICK = !startId; // 아직 어느 언어도 안 고름 → 화면이 언어 고르기를 띄움
 let L = LANGS[startId || LANG_IDS[0]]; // 고르기 전에는 자리만 (파일을 열지 않음)
 if (startId && CFG.lang !== startId) { CFG.lang = startId; writeCfg(CFG); }
+
+// 날짜별 문장 수 (연속 기록·언어 메뉴의 오늘 n/5). ontime = 그 날짜가 지나기 전에(그날 또는 미리) 넣은 문장 수
+const DAYS_SQL = `SELECT date, COUNT(*) AS n, SUM(substr(created_at, 1, 10) <= date) AS ontime FROM sentences GROUP BY date ORDER BY date DESC`;
+const daysCache = new Map(); // 파일 → { key: 수정 시각·크기, rows }
+/** 닫혀 있는 기록 파일(다른 언어)의 날짜별 문장 수. 읽기 전용으로 열고, 파일이 그대로면 전에 읽은 것 */
+function fileDays(file) {
+  const st = fs.statSync(file, { throwIfNoEntry: false });
+  if (!st?.size) return [];
+  const key = `${st.mtimeMs}:${st.size}`;
+  const c = daysCache.get(file);
+  if (c?.key === key) return c.rows;
+  let d;
+  try {
+    d = new DatabaseSync(file, { readOnly: true });
+    const rows = d.prepare(DAYS_SQL).all().map((r) => ({ date: r.date, n: r.n, ontime: r.ontime || 0 }));
+    daysCache.set(file, { key, rows });
+    return rows;
+  } catch { return c?.rows || []; } finally { try { d?.close(); } catch {} } // 못 읽으면(동기화 중 등) 전에 읽은 것
+}
+
+// 내 언어: 메뉴·설정에는 지원하는 언어 전체가 아니라 이 컴퓨터에서 추가한 언어만 (추가한 순서)
+// 처음 한 번은 지금 언어 + 문장이 있는 기록 파일로 채움. 빼도 기록 파일은 그대로
+if (!Array.isArray(CFG.langs)) {
+  CFG.langs = LANG_IDS.filter((id) => id === startId || fileDays(path.join(dbDir(), LANGS[id].db)).length);
+  writeCfg(CFG);
+}
+const addMine = (id) => { if (LANGS[id] && !CFG.langs.includes(id)) { CFG.langs.push(id); writeCfg(CFG); } };
+/** 내 언어 id 목록 (지금 언어는 늘 들어 있음) */
+function mine() {
+  const ids = CFG.langs.filter((id) => LANGS[id]);
+  if (!NEED_PICK && !ids.includes(L.id)) ids.push(L.id);
+  return ids;
+}
 let DB_PATH = path.join(CFG.dataDir || DATA, L.db);
 let db = null, Q;
 const BACKUP_DIR = path.join(DATA, 'backups');
@@ -106,7 +140,7 @@ function guardOpen() {
   if (!fileOk(DB_PATH)) throw Object.assign(new Error('기록 파일이 손상됐어요'), { broken: true });
   // 다른 언어 기록이 이 자리에 들어와 있으면 열지 않음 (섞이지 않게)
   const fl = fileLang(DB_PATH);
-  if (fl && fl !== L.id) throw Object.assign(new Error(`이 자리에 ${langOf(fl)?.app || fl} 기록 파일이 들어와 있어요`), { broken: true });
+  if (fl && fl !== L.id) throw Object.assign(new Error(`이 자리에 ${langOf(fl)?.name || fl} 기록 파일이 들어와 있어요`), { broken: true });
   const seen = CFG.codeSeen?.[DB_PATH];
   if (seen === CODE_FP) return;
   {
@@ -293,7 +327,7 @@ function openDb() {
     pronSet: db.prepare(`INSERT INTO pron (surface, rom) VALUES (?, ?) ON CONFLICT (surface) DO UPDATE SET rom = excluded.rom`),
     pronDel: db.prepare(`DELETE FROM pron WHERE surface = ?`),
     // ontime = 그 날짜가 지나기 전에(그날 또는 미리) 넣은 문장 수. 다음 날 이후에 채운 건 연속 기록에 안 들어감
-    days: db.prepare(`SELECT date, COUNT(*) AS n, SUM(substr(created_at, 1, 10) <= date) AS ontime FROM sentences GROUP BY date ORDER BY date DESC`),
+    days: db.prepare(DAYS_SQL),
     sents: db.prepare(`SELECT id, date, pos, ko, hi, note, saved_at FROM sentences WHERE date = ? ORDER BY pos, id`),
     saved: db.prepare(`SELECT id, date, pos, ko, hi FROM sentences WHERE saved_at IS NOT NULL ORDER BY saved_at DESC, id DESC`),
     save: db.prepare(`UPDATE sentences SET saved_at = COALESCE(saved_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) WHERE id = ? RETURNING saved_at`),
@@ -558,11 +592,24 @@ function fixChips(sid, map) {
 const GOAL = 5; // 하루 완료 = 그 날짜에 문장 5개 이상, 그 날짜 안에(자정 전) 채워야 연속으로 인정
 const dayDiff = (a, b) => Math.round((Date.parse(`${b}T00:00:00`) - Date.parse(`${a}T00:00:00`)) / 86400000);
 
+/** 언어의 날짜별 문장 수. 지금 언어는 열려 있는 기록에서 바로, 다른 언어는 파일에서 */
+const daysOf = (id) => (id === L.id && db ? Q.days.all() : fileDays(path.join(dbDir(), LANGS[id].db)));
+
+// 연속 기록(불꽃)은 앱 전체에 하나: 그날 한 언어에서 제때 5문장이면 완료. 여러 언어를 합쳐 세지 않음
+// (힌디어 3 + 스페인어 2는 둘 다 기록에 남지만 그날은 미완료). "오늘 n/5"는 지금 언어
 function stats() {
   const rows = Q.days.all();
   const count = new Map(rows.map((r) => [r.date, r.n]));
-  const onTime = new Map(rows.map((r) => [r.date, r.ontime]));
-  const full = (ds) => (onTime.get(ds) || 0) >= GOAL;
+  const all = new Map(); // 날짜 → { st: 'full'|'late'|'part', by: [{ id, n }] }
+  for (const id of LANG_IDS) for (const r of (id === L.id ? rows : daysOf(id))) {
+    if (!r.n) continue;
+    let g = all.get(r.date);
+    if (!g) all.set(r.date, (g = { st: 'part', by: [] }));
+    g.by.push({ id, n: r.n });
+    if (r.ontime >= GOAL) g.st = 'full';
+    else if (r.n >= GOAL && g.st === 'part') g.st = 'late';
+  }
+  const full = (ds) => all.get(ds)?.st === 'full';
   const today = todayStr();
 
   // 연속: 오늘 완료했으면 오늘부터, 아직이면 어제부터 거꾸로 (오늘 안 했다고 바로 끊기진 않음)
@@ -573,24 +620,25 @@ function stats() {
 
   // 최고 기록 (제때 채운 날만)
   let best = 0, run = 0, prev = null;
-  for (const ds of rows.filter((r) => r.ontime >= GOAL).map((r) => r.date).sort()) {
+  for (const ds of [...all.keys()].filter(full).sort()) {
     run = prev && dayDiff(prev, ds) === 1 ? run + 1 : 1;
     best = Math.max(best, run);
     prev = ds;
   }
 
-  // 이번 주 (월~일)
+  // 이번 주 (월~일). st·by는 모든 언어, n은 지금 언어
   const mon = new Date();
   mon.setDate(mon.getDate() - ((mon.getDay() + 6) % 7));
   const week = Array.from({ length: 7 }, (_, i) => {
     const x = new Date(mon);
     x.setDate(mon.getDate() + i);
     const ds = todayStr(x);
-    return { date: ds, n: count.get(ds) || 0, ontime: onTime.get(ds) || 0 };
+    const g = all.get(ds);
+    return { date: ds, n: count.get(ds) || 0, st: g?.st || 'none', by: g?.by || [] };
   });
 
   return {
-    goal: GOAL, streak, best, today: count.get(today) || 0, week,
+    goal: GOAL, streak, best, today: count.get(today) || 0, done: full(today), week,
     sentences: Q.total.get().c, days: rows.length, words: Q.totalWords.get().c,
   };
 }
@@ -1256,7 +1304,8 @@ route('GET', '/api/vocab', () => {
     const s = Q.get.get(sid);
     sentences[sid] = { id: s.id, date: s.date, pos: s.pos, hi: s.hi, ko: s.ko, words: Q.words.all(sid).map((w) => ({ ...w })) };
   }
-  return { items: [...groups.values(), ...pgroups.values()], sentences };
+  const n = groups.size + pgroups.size;
+  return { items: [...groups.values(), ...pgroups.values()], sentences, mine: mine().map((id) => ({ id, n: id === L.id ? n : vocabCountOf(id) })) };
 });
 
 route('PUT', '/api/pron', (_, body) => {
@@ -1375,7 +1424,7 @@ route('POST', '/api/restore', (_, buf, url) => {
     for (const ext of ['-wal', '-shm', '-journal']) fs.rmSync(tmp + ext, { force: true });
     if (!incoming) throw bad();
     const il = backupLang(tmp) || L.id; // 언어가 안 적힌 예전 백업: 문장이 있으면 힌디어, 비었으면 상관없음
-    if (il !== L.id) throw httpErr(400, `이 파일은 ${langOf(il)?.app || il} 기록이에요. 왼쪽 위에서 ${langOf(il)?.app || il}로 바꾼 뒤 불러오세요.`);
+    if (il !== L.id) throw httpErr(400, `이 파일은 ${langOf(il)?.name || il} 기록이에요. 왼쪽 위에서 ${langOf(il)?.name || il}로 바꾼 뒤 불러오세요.`);
     if (url.searchParams.get('apply') !== '1') return { incoming, current: summarize(db) };
 
     // 지금 데이터 보관 → 닫고 → 파일 교체 → 다시 열기 (실패하면 보관본으로 되돌림)
@@ -1620,6 +1669,7 @@ route('POST', '/api/sync/connect', (_, body) => {
   Object.assign(SYNC, { on: true, dir: target, held: false, myHash: null, fresh: false, other: null, state: 'idle' });
   DB_PATH = file;
   CFG.dataDir = target; writeCfg(CFG);
+  for (const id of LANG_IDS) if (fileDays(path.join(target, LANGS[id].db)).length) addMine(id); // 다른 컴퓨터에서 공부하던 언어도 메뉴에
   codeUndos.clear();
   acquire(true);
   log(`sync: connected ${target} (${useThere ? 'folder data' : 'this computer data'})`);
@@ -1663,16 +1713,26 @@ route('POST', '/api/sync/release', (_, body) => { if (body.now) release(); else 
 route('POST', '/api/sync/open-folder', () => { if (SYNC.on && fs.existsSync(SYNC.dir)) openPath(SYNC.dir); return { ok: true }; }, { free: true });
 
 // ───────────────────────── 언어
-// 지금 언어와 언어 목록 (각 언어의 기록이 있는지)
-route('GET', '/api/lang', () => ({
-  lang: NEED_PICK ? null : L.id,
-  start: CFG.startLang || 'last',
-  langs: LANG_IDS.map((id) => ({ id, app: LANGS[id].app, name: LANGS[id].name, glyph: LANGS[id].glyph, has: fs.existsSync(path.join(SYNC.on ? SYNC.dir : DATA, LANGS[id].db)) })),
-}), { free: true, anyLang: true });
+// 지금 언어 · 내 언어(오늘 문장 수·전체 문장 수) · 지원하는 언어 전체(기록 파일이 있는지)
+function langInfo() {
+  const today = todayStr();
+  return {
+    lang: NEED_PICK ? null : L.id,
+    start: CFG.startLang || 'last',
+    goal: GOAL,
+    mine: mine().map((id) => {
+      const rows = daysOf(id);
+      return { id, today: rows.find((r) => r.date === today)?.n || 0, total: rows.reduce((a, r) => a + r.n, 0) };
+    }),
+    langs: LANG_IDS.map((id) => ({ id, app: LANGS[id].app, name: LANGS[id].name, glyph: LANGS[id].glyph, has: hasLangDb(id) })),
+  };
+}
+route('GET', '/api/lang', () => langInfo(), { free: true, anyLang: true });
 // 언어 바꾸기: 지금 기록 파일을 닫고(기기 연동 중이면 사용 중 표시도 내려놓고) 그 언어 파일을 엶
 route('POST', '/api/lang', (_, body) => {
   const id = String(body.lang || '');
   if (!LANGS[id]) throw httpErr(400, '모르는 언어예요.');
+  addMine(id); // 처음 고르기·언어 추가도 이 길
   if (id === L.id && !NEED_PICK) return { lang: L.id };
   NEED_PICK = false;
   release();
@@ -1688,10 +1748,21 @@ route('POST', '/api/lang', (_, body) => {
   log(`language: ${L.app}`);
   return { lang: L.id };
 }, { free: true, anyLang: true });
-// 시작 언어: 'last'(마지막으로 쓴 언어) 또는 언어 id
+// 내 언어에서 빼기: 메뉴·설정에서만 안 보임 (기록 파일은 그대로, 다시 추가하면 이어서). 지금 언어는 못 뺌
+route('POST', '/api/lang/remove', (_, body) => {
+  const id = String(body.lang || '');
+  if (!LANGS[id]) throw httpErr(400, '모르는 언어예요.');
+  if (id === L.id && !NEED_PICK) throw httpErr(400, '지금 언어는 뺄 수 없어요.');
+  CFG.langs = CFG.langs.filter((x) => x !== id);
+  if (CFG.startLang === id) delete CFG.startLang;
+  writeCfg(CFG);
+  log(`language removed from list: ${LANGS[id].app}`);
+  return langInfo();
+}, { free: true, anyLang: true });
+// 시작 언어: 'last'(마지막으로 쓴 언어) 또는 내 언어 id
 route('POST', '/api/lang/start', (_, body) => {
   const v = String(body.start || 'last');
-  if (v !== 'last' && !LANGS[v]) throw httpErr(400, '모르는 언어예요.');
+  if (v !== 'last' && !mine().includes(v)) throw httpErr(400, '모르는 언어예요.');
   if (v === 'last') delete CFG.startLang; else CFG.startLang = v;
   writeCfg(CFG);
   return { start: CFG.startLang || 'last' };
@@ -1767,6 +1838,22 @@ const audioDir = (lang = L, dir = path.dirname(DB_PATH)) => path.join(dir, 'audi
 const spareAudioName = (name, suffix = randomUUID()) => `${name.slice(0, -4)}-${suffix}.mp3`;
 const speakerName = (v) => String(v).replace(/^[a-z]{2,3}-[A-Z]{2}-/, '').replace(/Neural$/, '').replace(/(?<=[a-z])(?=Multilingual)/, ' ');
 
+/** 임시 이름(.이름.part)에 다 쓴 뒤 제 이름으로 바꿈 → 쓰다 꺼져도 깨진 MP3가 정상 이름으로 남지 않음. 같은 이름이 있으면 EEXIST */
+function placeAudio(dir, name, write) {
+  const dest = path.join(dir, name), tmp = path.join(dir, `.${name}.${process.pid}.part`);
+  try {
+    write(tmp);
+    if (fs.existsSync(dest)) throw Object.assign(new Error(`이미 있는 파일: ${name}`), { code: 'EEXIST' });
+    fs.renameSync(tmp, dest);
+  } finally { fs.rmSync(tmp, { force: true }); }
+}
+/** 꺼지면서 남은 임시 파일(.part) 정리 (한 시간 넘은 것만 — 지금 쓰는 중인 것은 건드리지 않게) */
+function cleanPartials(dir) {
+  let list = [];
+  try { list = fs.readdirSync(dir).filter((f) => f.startsWith('.') && f.endsWith('.part')); } catch { return; }
+  for (const f of list) try { if (Date.now() - fs.statSync(path.join(dir, f)).mtimeMs > 3600e3) fs.rmSync(path.join(dir, f), { force: true }); } catch {}
+}
+
 function cleanAudioFile(dir, file) {
   try {
     if (!Q.audioNamed.get(file)) fs.rmSync(path.join(dir, file), { force: true });
@@ -1777,7 +1864,7 @@ function moveAudioFile(dir, row, name) {
   if (row.file === name || Q.audioNamed.get(name)) return;
   const source = row.file;
   try {
-    fs.copyFileSync(path.join(dir, source), path.join(dir, name), fs.constants.COPYFILE_EXCL);
+    placeAudio(dir, name, (tmp) => fs.copyFileSync(path.join(dir, source), tmp));
     try { Q.audioName.run(name, row.sentence_id, row.voice); }
     catch (e) { cleanAudioFile(dir, name); throw e; }
     row.file = name;
@@ -1810,6 +1897,29 @@ function audioOf(sents, pron = pronMap()) {
   return out;
 }
 
+/** 다른 언어 기록 파일을 읽기 전용으로 잠깐 열어 fn(d, lang) (제목 옆 언어 메뉴의 개수). 파일이 없으면 0, 못 읽으면 null */
+function peekLang(id, fn) {
+  const lang = LANGS[id], file = path.join(path.dirname(DB_PATH), lang.db);
+  if (!fs.statSync(file, { throwIfNoEntry: false })?.size) return 0;
+  let d;
+  try {
+    d = new DatabaseSync(file, { readOnly: true });
+    return fn(d, lang);
+  } catch { return null; } finally { try { d?.close(); } catch {} }
+}
+/** 다른 언어의 TTS 파일 수: 기록에 있고 파일도 있는 것 (/api/audio의 files와 같은 셈) */
+const audioCountOf = (id) => peekLang(id, (d, lang) => {
+  const dir = audioDir(lang);
+  return d.prepare('SELECT a.file FROM audio a JOIN sentences s ON s.id = a.sentence_id').all().filter((a) => fs.existsSync(path.join(dir, a.file))).length;
+});
+/** 다른 언어의 단어장 항목 수: /api/vocab과 같은 묶음 (단어는 원형, 구는 글자, 대소문자는 언어대로) */
+const vocabCountOf = (id) => peekLang(id, (d, lang) => {
+  const keys = new Set();
+  for (const r of d.prepare(`SELECT w.surface, w.lemma FROM words w JOIN sentences s ON s.id = w.sentence_id WHERE w.gloss <> '' AND w.novocab = 0`).all()) keys.add('w' + foldKey(lang, r.lemma || r.surface));
+  for (const r of d.prepare(`SELECT p.surface FROM phrases p JOIN sentences s ON s.id = p.sentence_id WHERE p.gloss <> '' AND p.vocab = 1`).all()) keys.add('p' + foldKey(lang, r.surface));
+  return keys.size;
+});
+
 /** 문장 하나의 소리 파일 지우기 (voice 없으면 둘 다) */
 function dropAudio(sid, voice) {
   for (const v of voice ? [voice] : VOICES) {
@@ -1831,25 +1941,48 @@ function emptyOldTrash() {
     try { if (Date.now() - fs.statSync(p).mtimeMs > 7 * 864e5) fs.rmSync(p, { recursive: true, force: true }); } catch {}
   }
 }
+/**
+ * 휴지통으로: 파일을 먼저 다 옮기고, 다 옮긴 뒤에만 기록에서 지움 (되돌리기 목록 rows.json도 그때).
+ * 중간에 못 옮기면(동기화 프로그램이 파일을 잠금 등) 이미 옮긴 것을 제자리로 돌려놓고 아무것도 안 지움.
+ * 제자리로도 못 돌린 파일만 휴지통에 남기고 되돌리기 목록을 만들어 둠 (7일 뒤 사라지기 전에 살릴 수 있게)
+ */
 function trashAudio(items) {
   const id = `${Date.now().toString(36)}${randomUUID().slice(0, 6)}`.replace(/[^a-z0-9]/g, '');
-  const dir = path.join(trashRoot(), id), rows = [];
+  const dir = path.join(trashRoot(), id), src = audioDir();
+  const rows = [], gone = []; // gone: 기록만 있고 파일이 이미 없는 것
   for (const it of items) {
     for (const v of VOICES.includes(it?.voice) ? [it.voice] : VOICES) {
       const a = Q.audioOne.get(Number(it?.id), v);
-      if (!a) continue;
-      const src = path.join(audioDir(), a.file);
-      if (fs.existsSync(src)) {
-        fs.mkdirSync(dir, { recursive: true });
-        fs.renameSync(src, path.join(dir, a.file));
-        rows.push(a);
-      }
-      Q.audioDel.run(a.sentence_id, v);
+      if (a) (fs.existsSync(path.join(src, a.file)) ? rows : gone).push(a);
     }
   }
-  if (rows.length) fs.writeFileSync(path.join(dir, 'rows.json'), JSON.stringify(rows));
+  const moved = [];
+  let fail = null;
+  for (const a of rows) {
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.renameSync(path.join(src, a.file), path.join(dir, a.file));
+      moved.push(a);
+    } catch (e) { fail = e; break; }
+  }
+  const forget = (list) => tx(() => { for (const a of list) Q.audioDel.run(a.sentence_id, a.voice); });
+  const keepUndo = (list) => { if (list.length) fs.writeFileSync(path.join(dir, 'rows.json'), JSON.stringify(list)); };
+  if (fail) {
+    log('TTS 파일을 휴지통으로 못 옮김', fail.message);
+    const stuck = moved.filter((a) => {
+      try { fs.renameSync(path.join(dir, a.file), path.join(src, a.file)); return false; } catch { return true; }
+    });
+    keepUndo(stuck);
+    forget(stuck);
+    if (!stuck.length) try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+    const msg = 'TTS 파일을 옮기지 못했어요. 다른 프로그램(동기화 등)이 쓰는 중일 수 있어요.';
+    if (!stuck.length) throw httpErr(409, `${msg} 아무것도 지우지 않았어요.`);
+    return { n: stuck.length, undo: id, error: msg };
+  }
+  keepUndo(moved);
+  forget([...moved, ...gone]);
   emptyOldTrash();
-  return rows.length ? { n: rows.length, undo: id } : { n: 0 };
+  return moved.length ? { n: moved.length, undo: id } : { n: 0 };
 }
 function restoreAudio(id) {
   if (!/^[a-z0-9]{6,40}$/.test(String(id))) throw httpErr(400, '되돌릴 묶음을 확인해 주세요.');
@@ -1865,7 +1998,7 @@ function restoreAudio(id) {
     fs.mkdirSync(target, { recursive: true });
     const want = fileNameOf({ date: s.date, pos: s.pos, voice: a.voice, text: a.text }, L, pron);
     const name = availableAudioName(target, want);
-    fs.copyFileSync(src, path.join(target, name), fs.constants.COPYFILE_EXCL);
+    placeAudio(target, name, (tmp) => fs.copyFileSync(src, tmp));
     try { Q.audioPut.run(a.sentence_id, a.voice, name, a.speaker, a.rate, a.text, a.bytes); }
     catch (e) { cleanAudioFile(target, name); throw e; }
     n++;
@@ -1903,7 +2036,7 @@ async function makeAudio(sid, voice) {
     track: now.pos, year: now.date.slice(0, 4), comment: now.ko, lang: L.id,
   });
   const old = Q.audioOne.get(sid, voice);
-  fs.writeFileSync(path.join(dir, name), buf, { flag: 'wx' });
+  placeAudio(dir, name, (tmp) => fs.writeFileSync(tmp, buf));
   try { Q.audioPut.run(sid, voice, name, google ? 'Google' : r.voice, r.rate, text, buf.length); }
   catch (e) { cleanAudioFile(dir, name); throw e; }
   if (old) cleanAudioFile(dir, old.file);
@@ -1925,18 +2058,18 @@ route('GET', '/api/audio/:id/:voice', ({ id, voice }, _, url) => {
 // 지우기: { items: [{ id, voice? }] }
 route('DELETE', '/api/audio', (_, body) => {
   const items = Array.isArray(body?.items) ? body.items.slice(0, 5000) : [];
-  let r;
-  tx(() => { r = trashAudio(items); });
-  return { ok: true, ...r };
+  return { ok: true, ...trashAudio(items) };
 });
 // 관리 화면: 모든 문장 + 소리, 폴더·합계·이번 달 사용량
 route('GET', '/api/audio', () => {
+  cleanPartials(audioDir());
   const sents = Q.allSents.all();
   const au = audioOf(sents);
   let files = 0, bytes = 0;
   for (const v of Object.values(au)) for (const a of Object.values(v)) { files++; bytes += a.bytes; }
   const st = TTS.status(L);
-  return { dir: audioDir(), files, bytes, usage: st.usage, connected: st.azure.connected, voices: st.azure.voices, use: st.azure.use, provider: st.provider, make: st.make, sentences: sents.map((s) => ({ ...s, audio: au[s.id] || {} })) };
+  const langs = mine().map((id) => ({ id, n: id === L.id ? files : audioCountOf(id) }));
+  return { dir: audioDir(), files, bytes, mine: langs, usage: st.usage, connected: st.azure.connected, voices: st.azure.voices, use: st.azure.use, provider: st.provider, make: st.make, sentences: sents.map((s) => ({ ...s, audio: au[s.id] || {} })) };
 });
 
 const callbackPage = ({ ok, message }, nonce) => `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${APP_NAME} · ChatGPT</title>

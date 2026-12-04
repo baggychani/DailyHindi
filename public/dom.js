@@ -20,3 +20,42 @@ export function svgEl(tag, attrs, parent) {
   parent?.appendChild(e);
   return e;
 }
+
+/**
+ * 앱 안 확인 창 (브라우저 confirm 대신 — 주소가 찍힌 창이 뜨지 않게). 확인이면 true
+ * sub: 아래 작은 글(줄바꿈 그대로), ok: 확인 버튼 글자, danger: 지우기처럼 되돌리기 어려운 일
+ */
+export function ask(text, { sub = '', ok = '확인', danger = false } = {}) {
+  return new Promise((done) => {
+    const back = document.activeElement;
+    const wrap = document.createElement('div');
+    wrap.className = 'overlay';
+    wrap.innerHTML = `<div class="modal ask" role="alertdialog" aria-modal="true">
+      <p class="ask-t"></p><p class="ask-s"></p>
+      <div class="ask-row"><button class="btn ${danger ? 'danger' : 'primary'}" data-yes></button><button class="btn ghost" data-no>취소</button></div>
+    </div>`;
+    $('.ask-t', wrap).textContent = text;
+    $('.ask-s', wrap).textContent = sub;
+    $('.ask-s', wrap).hidden = !sub;
+    $('[data-yes]', wrap).textContent = ok;
+    const end = (v) => {
+      wrap.remove();
+      removeEventListener('keydown', key, true);
+      back?.focus?.();
+      done(v);
+    };
+    const key = (e) => {
+      if (e.key !== 'Escape' && e.key !== 'Enter') return;
+      e.preventDefault();
+      e.stopPropagation();
+      end(e.key === 'Enter' && document.activeElement !== $('[data-no]', wrap));
+    };
+    wrap.addEventListener('click', (e) => {
+      if (e.target === wrap || e.target.closest('[data-no]')) end(false);
+      else if (e.target.closest('[data-yes]')) end(true);
+    });
+    addEventListener('keydown', key, true);
+    document.body.appendChild(wrap);
+    $('[data-yes]', wrap).focus();
+  });
+}

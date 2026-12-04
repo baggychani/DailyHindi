@@ -1,9 +1,9 @@
 import { VERSION, lastOpenStr, wordsOf, parsePaste, renderHindi, esc, fmtDate, weekday, todayStr, noteToHTML, noteToPlain, tagList, remapNoteChips, setHtmlLang } from './shared.js';
 import * as BOOT from './boot.js'; // 이름으로 꺼내면 예전 서버의 boot.js에 없는 값 하나로 화면 전체가 멈춤
-import { langOf, LANGS, langVars } from './lang.js';
-import { initLangMenu } from './langmenu.js';
+import { langOf, APP_NAME } from './lang.js';
+import { initLangMenu, langSettingsHTML, bindLangSettings, titleLangHTML, bindTitleLang } from './langmenu.js';
 import { safeReload } from './reload.js';
-import { $, $$, debounce } from './dom.js';
+import { $, $$, debounce, ask } from './dom.js';
 import { renderRoman, romanizeWord } from './roman.js';
 import { initMemo, memoToolbarHTML, serializeNote, refreshEmpty, reapplySelection, clearSelection, refreshSelBand, refreshMemoLinks } from './memo.js';
 import { drawLinks, linkWords } from './links.js';
@@ -22,7 +22,7 @@ const { BOOT_LANG, BOOT_START, BOOT_PICK, BOOT_FP } = BOOT;
 const L = langOf(BOOT_LANG), E = L.ex;
 setHtmlLang(L.html);
 document.documentElement.dataset.lang = L.id;
-document.title = `${L.app} - 하루 다섯 문장씩`;
+document.title = `${APP_NAME} - ${L.name}를 하루에 5문장씩`; // 앱은 하나, 언어는 그 안의 공간 (DailyHindi 같은 이름은 파일 이름에만)
 initLangMenu(L, { beforeSwitch: (task) => withSavedNotes(task) });
 
 const main = $('#main');
@@ -168,7 +168,7 @@ function drawNow() {
   if (!p || here) { el.hidden = true; el.innerHTML = ''; return; }
   el.innerHTML = `<a class="np-go" href="#/day/${p.date}?sent=${p.sid}" title="이 문장으로">
       <span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-      <span class="np-t"><b lang="${L.html}">${esc(p.text)}</b><small>${fmtDate(p.date, 'short')} · #${p.n}</small></span></a>
+      <span class="np-t"><b lang="${L.html}">${esc(p.text)}</b><small>${fmtDate(p.date, 'short')} · ${p.n}번</small></span></a>
     <button class="np-x" data-np="stop" title="정지" aria-label="정지">${STOP_IC}</button>`;
   el.hidden = false;
 }
@@ -192,9 +192,8 @@ window.addEventListener('hashchange', go);
 async function loadDays() {
   const r = await api('GET', '/api/days');
   state.days = r.days;
-  // 오늘 5문장을 채운 바로 그 순간에만 점화 애니메이션
-  const before = state.stats?.today;
-  if (before !== undefined && before < r.stats.goal && r.stats.today >= r.stats.goal) state.ignite = true;
+  // 오늘 5문장을 채운 바로 그 순간에만 점화 애니메이션 (다른 언어로 이미 켜져 있으면 그대로)
+  if (state.stats && !state.stats.done && r.stats.done) state.ignite = true;
   state.stats = r.stats;
   renderSide();
 }
@@ -235,7 +234,7 @@ function renderSide() {
 }
 
 // ───────────────────────── 연속 기록 카드
-// 하루 완료 = 문장 5개. 오늘 완료 전에는 회색 불꽃 + "오늘 n/5", 완료하면 불이 켜짐.
+// 불꽃은 앱 전체에 하나: 그날 한 언어에서 5문장이면 완료 (언어를 합쳐 세지 않음). "오늘 n/5"와 아래 숫자는 지금 언어.
 // 이정표: 7일 → 속불, 30일 → 빛번짐, 100일 → 더 큰 불꽃
 const FLAME = `<svg class="flame" viewBox="0 0 24 24" aria-hidden="true">
   <path class="outer" d="M12.3 2c.5 3-1.1 4.7-2.7 6.4C8 10.1 6.3 12 6.3 15.1c0 3.6 2.6 6.4 5.9 6.4s5.9-2.8 5.9-6.4c0-2.5-1.1-4.4-2.5-5.9-.2 1.4-.9 2.4-2 3 .5-3.9-.7-7.6-1.3-10.2z"/>
@@ -244,20 +243,24 @@ const FLAME = `<svg class="flame" viewBox="0 0 24 24" aria-hidden="true">
 const WK = ['월', '화', '수', '목', '금', '토', '일'];
 
 function streakHTML(s) {
-  const done = s.today >= s.goal;
+  const lit = s.done ?? s.today >= s.goal; // 어느 언어든 오늘 완료
+  const mineDone = s.today >= s.goal;       // 지금 언어로 완료
   const tier = s.streak >= 100 ? 3 : s.streak >= 30 ? 2 : s.streak >= 7 ? 1 : 0;
   const today = todayStr();
   const dots = s.week.map((w, i) => {
-    const st = w.ontime >= s.goal ? 'full' : w.n >= s.goal ? 'late' : w.n > 0 ? 'part' : w.date > today ? 'future' : 'none';
-    const tip = `${fmtDate(w.date, 'short')} · ${w.n}문장${st === 'late' ? ' · 늦게 채움' : ''}`;
-    return `<span class="wd ${st}${w.date === today ? ' today' : ''}" title="${tip}"><i></i><em>${WK[i]}</em></span>`;
+    const st = w.st === 'none' && w.date > today ? 'future' : w.st;
+    // 다른 언어도 쓴 날은 언어별로 (힌디어 3 · 스페인어 5)
+    const by = (w.by || []).filter((x) => langOf(x.id));
+    const what = by.length && (by.length > 1 || by[0].id !== L.id) ? by.map((x) => `${langOf(x.id).name} ${x.n}`).join(' · ') : `${w.n}문장`;
+    const tip = `${fmtDate(w.date, 'short')} · ${what}${st === 'late' ? ' · 늦게 채움' : ''}`;
+    return `<span class="wd ${st}${w.date === today ? ' today' : ''}" title="${esc(tip)}"><i></i><em>${WK[i]}</em></span>`;
   }).join('');
   return `
-    <div class="streak ${done ? 'lit' : ''} tier-${tier}">
+    <div class="streak ${lit ? 'lit' : ''} tier-${tier}">
       <div class="st-top">
         ${FLAME}
         <div class="st-num"><b>${s.streak}</b><span>일 연속</span></div>
-        <div class="st-today">${done ? '오늘 완료' : `오늘 <b>${s.today}</b>/${s.goal}`}</div>
+        <div class="st-today ${mineDone ? 'done' : ''}">${mineDone ? '오늘 완료' : `오늘 <b>${s.today}</b>/${s.goal}`}</div>
       </div>
       <div class="st-week">${dots}</div>
       <div class="st-meta">최고 ${s.best}일 · 문장 ${s.sentences} · 단어 ${s.words}</div>
@@ -438,47 +441,34 @@ function speakerHTML(s) {
   const np = nowPlaying(), on = np?.from === 'day' && np.sid === s.id; // 다른 화면에 갔다 와도 재생 중 표시 유지
   return `<button type="button" class="spk${a ? ' has' : ''}${a?.changed ? ' changed' : ''}${on ? ' playing' : ''}" data-act="speak" data-sid="${s.id}" title="${title}" aria-label="${title}">${SPK_ICON}</button>`;
 }
-// 날짜 머리 오른쪽 TTS 버튼 (둘로 나뉨): 왼쪽 = 그날 TTS 생성 N (다 있으면 ✓), 오른쪽 = 지금 음성 이름 ▾ → 작은 창에서 엔진·남성/여성 바꾸기
+// 날짜 머리 오른쪽 TTS 버튼 (둘로 나뉨): 왼쪽 = 그날 TTS 생성 N (다 있으면 ✓), 오른쪽 = 지금 음성 이름 → 설정 TTS
+// 엔진·남성/여성 고르기는 설정 카드에만 (메타 줄에 설정 토글을 두지 않고, 같은 고르기를 두 군데 두지 않음)
+// 파일을 못 만드는 엔진: 브라우저는 버튼 없음(스피커가 바로 읽음), Azure 연결 전이면 "Azure 연결"만
 const TTS_IC = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2.6 6.1v3.8h2.5l3.3 2.8V3.3L5.1 6.1z" fill="currentColor"/><path d="M10.7 6a2.9 2.9 0 0 1 0 4M12.5 4.3a5.4 5.4 0 0 1 0 7.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
-const CARET = '<svg viewBox="0 0 16 16" width="10" height="10" aria-hidden="true"><path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const GO_IC = '<svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><path d="m6 3.8 4.2 4.2L6 12.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const CHECK = '<svg class="ck" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-const TP_ENG = [['azure', 'Azure'], ['google', 'Google 번역'], ['browser', '브라우저']];
-const ttsLabel = (st) => makeLabel(st) || (st?.provider === 'azure' ? { name: 'Azure', full: 'Azure 연결 필요' } : { name: '브라우저', full: '브라우저 · 파일 없이 읽기만' });
-const shortVoice = (id) => String(id || '').replace(/^[a-z]{2,3}-[A-Z]{2}-/, '').replace(/Neural$/, '');
 function ttsA() {
-  const v = makeV(), need = v ? needAudio(state.day.sentences).length : 0;
-  const title = need ? `${need}문장 TTS 생성` : v ? '모두 만들었어요' : '이 엔진은 파일을 만들지 않아요';
+  const v = makeV(), need = needAudio(state.day.sentences).length;
+  const title = need ? `${need}문장 TTS 생성` : '모두 만들었어요';
   return `<button class="btn split-a${need ? '' : ' idle'}" data-act="mkaudio" ${need ? '' : 'aria-disabled="true"'} title="${title}">${TTS_IC}${need ? `TTS 생성 ${need}` : 'TTS'}${!need && v ? CHECK : ''}</button>`;
 }
-function ttsB(open) {
-  const st = ttsState(), lab = ttsLabel(st);
-  return `<button class="btn split-b" data-act="ttsmenu" aria-haspopup="dialog" aria-expanded="${open}" title="${esc(lab.full)}">${esc(lab.name)}${CARET}</button>`
-    + (open ? ttsPopHTML(st) : '');
+function ttsB() {
+  const lab = makeLabel(ttsState());
+  return `<a class="btn split-b" href="#/settings/tts" title="${esc(lab.full)} · TTS 설정">${esc(lab.name)}${GO_IC}</a>`;
 }
-function ttsPopHTML(st) {
-  const az = st?.provider === 'azure', on = az && st.azure.connected;
-  const cards = on ? `<div class="tp-vc" role="radiogroup" aria-label="음성">${[['m', '남성'], ['f', '여성']].map(([vs, t]) => {
-    const sel = st.azure.use === vs;
-    return `<button class="vcard${sel ? ' on' : ''}" data-act="tpuse" data-use="${vs}" role="radio" aria-checked="${sel}"><span class="vcard-h"><span class="vdot"></span>${t}<span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span></span><small>${esc(shortVoice(st.azure.voices?.[vs]))}</small></button>`;
-  }).join('')}</div>` : az ? '<p class="tp-note"><a href="#/settings/tts">설정에서 Azure 연결</a></p>' : '';
-  return `<div class="ttspop" role="dialog" aria-label="TTS 음성">
-    <div class="seg tp-eng" role="group" aria-label="TTS 엔진">${TP_ENG.map(([k, t]) => `<button data-act="tpeng" data-eng="${k}" class="${st?.provider === k ? 'on' : ''}">${t}</button>`).join('')}</div>
-    ${cards}
-    <div class="tp-foot"><span>속도 ${(1 + (st?.rate || 0) / 100).toFixed(1)}×</span><a href="#/settings/tts">TTS 설정</a></div>
-  </div>`;
+function ttsBtnHTML() {
+  const st = ttsState();
+  if (makeV()) return `<span class="split ttsbtn">${ttsA()}${ttsB()}</span>`;
+  if (st?.provider === 'azure') return `<span class="ttsbtn"><a class="btn" href="#/settings/tts" title="Azure 연결 필요 · TTS 설정">${TTS_IC}Azure 연결</a></span>`;
+  return '<span class="ttsbtn"></span>';
 }
-const ttsBtnHTML = () => `<span class="split ttsbtn">${ttsA()}${ttsB(false)}</span>`;
-/** TTS 버튼 다시 그림. open: 작은 창 열기/닫기 (안 주면 지금 그대로). 만드는 중에는 왼쪽(진행)은 그대로 */
-function drawTtsBtn(open) {
+/** TTS 버튼 다시 그림. 만드는 중에는 왼쪽(진행)은 그대로 */
+function drawTtsBtn() {
   const tb = $('.meta .ttsbtn', main);
   if (!tb) return;
-  if (open === undefined) open = !!$('.ttspop', tb);
-  if (!audioJob) $('.split-a', tb).outerHTML = ttsA();
-  $$('.split-b, .ttspop', tb).forEach((x) => x.remove());
-  tb.insertAdjacentHTML('beforeend', ttsB(open));
+  if (audioJob && $('.split-a', tb)) { $('.split-b', tb)?.replaceWith(document.createRange().createContextualFragment(ttsB())); return; }
+  tb.outerHTML = ttsBtnHTML();
 }
-document.addEventListener('mousedown', (e) => { if ($('.ttspop', main) && !e.target.closest('.ttspop, .split-b')) drawTtsBtn(false); });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('.ttspop', main)) { drawTtsBtn(false); $('.split-b', main)?.focus(); } });
 /** 스피커·머리 TTS 버튼만 다시 그림 (문장 본문은 그대로) */
 function refreshAudioUI() {
   if (state.route.name !== 'day' || !state.day) return;
@@ -496,8 +486,8 @@ async function makeSentAudio(sid, voice = makeV()) {
   if (s) s.audio = r.audio;
   return r;
 }
-/** 재생 중 카드에 보일 것: 어느 날 몇 번 문장인지 */
-const sentInfo = (s) => ({ sid: s.id, date: state.day.date, n: state.day.offset + state.day.sentences.indexOf(s) + 1, text: s.hi, from: 'day' });
+/** 재생 중 카드에 보일 것: 어느 날 몇 번 문장인지 (그날 안의 번호 — 문장 옆 숫자·TTS 파일 화면과 같게) */
+const sentInfo = (s) => ({ sid: s.id, date: state.day.date, n: state.day.sentences.indexOf(s) + 1, text: s.hi, from: 'day' });
 async function onSpeak(sid) {
   const s = findSent(sid);
   if (!s?.hi.trim()) return;
@@ -545,25 +535,13 @@ function bookmarkHTML(id, saved) {
 }
 
 // ───────────────────────── 설정
-const HISTORY_IC = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.6 12a7.4 7.4 0 1 0 2.2-5.25"/><path d="M4.4 4.3v3.8h3.8"/><path d="M12 8.2v4.1l2.7 1.6"/></svg>';
-const CARD_CK = '<svg class="scard-ck" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.4 3 3 6-6.4"/></svg>';
-
 async function renderSettings(my) {
-  let start = BOOT_START;
-  try { start = (await api('GET', '/api/lang')).start; } catch {}
+  let langs = { start: BOOT_START };
+  try { langs = await api('GET', '/api/lang'); } catch {}
   if (stale(my)) return;
-  const card = (v, inner, style = '') =>
-    `<button class="scard ${v === start ? 'on' : ''}" data-start="${v}" aria-pressed="${v === start}"${style ? ` style="${style}"` : ''}>${inner}${CARD_CK}</button>`;
   main.innerHTML = `<div class="page">
     <h1 class="title">설정</h1>
-    <section class="set">
-      <h2>시작 언어</h2>
-      <p class="set-sub">바로가기로 켤 때 열 언어</p>
-      <div class="scards">
-        ${card('last', `<span class="scard-ic">${HISTORY_IC}</span><b>이어서 열기</b><small>마지막에 쓰던 언어</small>`)}
-        ${Object.values(LANGS).map((x) => card(x.id, `<span class="flag"><img src="${x.flag}" alt=""${x.flagBg ? ` class="fit" style="background:${x.flagBg}"` : ''} /></span><b class="scard-n">Daily<i>${esc(x.appIt)}</i></b><small>${esc(x.name)}</small>`, langVars(x))).join('')}
-      </div>
-    </section>
+    ${langSettingsHTML(langs, L)}
     ${themeSettingsHTML()}
     ${aiSettingsHTML()}
     ${ttsSettingsHTML()}
@@ -572,14 +550,7 @@ async function renderSettings(my) {
   bindTTSSettings(main, { api, L });
   if (state.route.sec) $(`#set-${state.route.sec}`, main)?.scrollIntoView({ block: 'start' });
   bindThemeSettings(main);
-  $('.scards', main).addEventListener('click', async (e) => {
-    const b = e.target.closest('[data-start]');
-    if (!b || b.classList.contains('on')) return;
-    try {
-      const r = await api('POST', '/api/lang/start', { start: b.dataset.start });
-      $$('.scard', main).forEach((x) => { const on = x.dataset.start === r.start; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); });
-    } catch {}
-  });
+  bindLangSettings(main, { api, toast, L });
 }
 
 async function renderSaved(my) {
@@ -1318,14 +1289,6 @@ main.addEventListener('click', async (e) => {
   if (act === 'bookmark') { await toggleBookmark(b).catch(() => {}); return; }
   if (act === 'speak') return onSpeak(Number(b.dataset.sid));
   if (act === 'mkaudio') return makeDayAudio(b);
-  if (act === 'ttsmenu') return drawTtsBtn(!$('.ttspop', main));
-  if (act === 'tpeng' || act === 'tpuse') {
-    if (b.classList.contains('on')) return;
-    const body = act === 'tpeng' ? { provider: b.dataset.eng } : { azure: { use: b.dataset.use } };
-    try { await api('PUT', '/api/tts', { lang: L.id, ...body }); await loadTTS(L.id); } catch { return; }
-    refreshAudioUI();
-    return;
-  }
   if (act === 'aremake' || act === 'adl') {
     closeSentMenu();
     const p = pickAudio(findSent(sid));
@@ -1364,7 +1327,7 @@ main.addEventListener('click', async (e) => {
   }
   if (act === 'del') {
     const s = findSent(sid);
-    if (!confirm(`이 문장을 삭제할까요?\n\n${s.hi}\n\n(단어 표시와 메모도 함께 지워져요)`)) return;
+    if (!(await ask('이 문장을 삭제할까요?', { sub: `${s.hi}\n\n단어 표시와 메모도 함께 지워져요.`, ok: '삭제', danger: true }))) return;
     try {
       await withSavedNotes(async () => {
         const day = await api('DELETE', `/api/sentences/${sid}`);
@@ -1914,7 +1877,7 @@ function renderHelp() {
       <h1 class="title">사용법</h1>
       <div class="htabs">${HELP_TABS.map(([v, l]) => `<button data-tab="${v}" class="${v === tab ? 'on' : ''}">${l}</button>`).join('')}</div>
       <div class="hbody">${body[tab]()}</div>
-      <div class="credit"><span class="cn">Daily<i>${L.appIt}</i></span><span>made by Bae Gichan · 2026 · v${VERSION}</span></div>
+      <div class="credit"><span class="cn">${esc(APP_NAME)}</span><span>made by Bae Gichan · 2026 · v${VERSION}</span></div>
     </div>`;
   $('.htabs', main).addEventListener('click', (e) => {
     const b = e.target.closest('[data-tab]');
@@ -1947,7 +1910,7 @@ async function renderVocab(my) {
   const chip = (v, label) => `<button class="chip ${vocabUI.gs.includes(v) ? 'on' : ''}" data-vg="${v}" aria-pressed="${vocabUI.gs.includes(v)}">${label}</button>`;
   main.innerHTML = `
     <div class="page wide">
-      <h1 class="title">단어장</h1>
+      <h1 class="title tl-title">단어장${titleLangHTML(L, data.mine)}</h1>
       <div class="meta">
         <span>단어 ${items.length - nph}개</span><span class="dot"></span><span>구 ${nph}개</span>
       </div>
@@ -1972,6 +1935,7 @@ async function renderVocab(my) {
         <div id="vlist"></div>
       </div>` : `<div class="empty">아직 표시한 단어가 없어요.<br>문장에서 ${L.name} 단어를 더블클릭해 ${L.gender ? '성별·' : ''}뜻·메모를 적으면 여기에 모여요.</div>`}
     </div>`;
+  bindTitleLang(main, { L, mine: data.mine || [], hash: '#/vocab' });
   if (!items.length) return;
 
   $('#vsort').value = vocabUI.sort;
@@ -2267,7 +2231,7 @@ async function openCodeModal(sid, opts = {}) {
     if (!b) return;
     const act = b.dataset.act;
     if (act === 'close') {
-      if (ta.value !== initial && !confirm('적용하지 않은 내용이 있어요. 닫을까요?')) return;
+      if (ta.value !== initial && !(await ask('적용하지 않은 내용이 있어요. 닫을까요?', { ok: '닫기' }))) return;
       gptRun?.abort();
       return wrap.remove();
     }
@@ -2310,7 +2274,7 @@ async function openCodeModal(sid, opts = {}) {
   async function fillFromGPT() {
     const gb = $('[data-act="gpt"]', wrap);
     if (!gb || gptRun) return;
-    if (ta.value !== initial && !confirm('고친 내용을 ChatGPT가 만든 코드로 바꿀까요?')) return;
+    if (ta.value !== initial && !(await ask('고친 내용을 ChatGPT가 만든 코드로 바꿀까요?', { ok: '바꾸기' }))) return;
     const ac = new AbortController();
     gptRun = ac;
     gb.classList.add('on');
@@ -2421,7 +2385,9 @@ setInterval(() => fetch('/api/ping').then((r) => {
 // 바로가기로 켬(?start): 시작 언어를 정해 뒀고 지금과 다르면 그 언어로 바꾸고 다시 불러옴 (서버가 이미 켜져 있던 경우)
 const startReq = new URLSearchParams(location.search).has('start');
 if (startReq) history.replaceState(null, '', location.pathname + location.hash);
+const boot = () => loadSync().finally(() => { loadDays(); go(); });
 if (startReq && !BOOT_PICK && BOOT_START !== 'last' && BOOT_START !== L.id) {
+  // 반복 막기를 거쳐 새로 고침 (막히면 지금 언어 그대로 열어 둠)
   fetch('/api/lang', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ lang: BOOT_START }) })
-    .finally(() => location.reload());
-} else loadSync().finally(() => { loadDays(); go(); });
+    .finally(() => { if (!safeReload()) boot(); });
+} else boot();

@@ -63,6 +63,7 @@ test('모든 언어: 예시 표시 코드가 그 언어 예문에 그대로 들�
     for (const p of [E.phrase, E.span]) assert.ok(foldKey(L, E.sent).includes(foldKey(L, p)), `${L.id}: ${p}`);
     assert.equal(E.cut.replaceAll(' / ', ' '), E.sent, `${L.id} cut`);
     assert.ok(L.tts.sample && ['f', 'm'].every((v) => L.tts.voices[v].startsWith(L.tts.locale + '-')), `${L.id} tts`);
+    assert.ok(L.native && L.name && L.flag, `${L.id} 언어 고르기 줄 (이름·그 언어로 쓴 이름·국기)`);
     if (!L.gender) {
       assert.ok(!/ g=/.test(exampleCode(L)) && !specFor(L).includes('성별(g=m/f)') && !promptFor([{ id: 1, hi: E.sent, ko: '' }], null, {}, L).includes('성별(g=m/f)'), `${L.id} 성별`);
     }
@@ -136,7 +137,7 @@ test('불러오기: 다른 언어 백업은 거절 · 복구는 같은 언어 �
   const es = fs.readFileSync(path.join(data, 'spanish.db'));
   const r = await fetch(`${B}/api/restore?apply=0`, { method: 'POST', body: es });
   assert.equal(r.status, 400);
-  assert.match(await r.text(), /DailySpanish/);
+  assert.match(await r.text(), /스페인어 기록/);
   // 힌디어 자리에 스페인어 파일이 들어오면 열지 않음 (손상과 같이 복구 안내)
   const { DatabaseSync } = await import('node:sqlite');
   const meta = new DatabaseSync(path.join(data, 'spanish.db'), { readOnly: true });
@@ -160,4 +161,78 @@ test('시작 언어: 정해 두면 다음에 켤 때 그 언어로 (서버를 �
   // 마지막으로 쓴 언어로 되돌림
   assert.equal((await call('POST', '/api/lang/start', { start: 'last' })).json.start, 'last');
   assert.equal((await call('POST', '/api/lang/start', { start: 'xx' })).status, 400);
+});
+
+test('내 언어: 고른 언어만 목록에 · 빼도 기록은 그대로 · 지금 언어는 못 뺌', async () => {
+  const ids = async () => (await call('GET', '/api/lang')).json.mine.map((m) => m.id);
+  assert.deepEqual(await ids(), ['hi', 'es']); // 싱할라어·타밀어는 안 고름 → 목록에 없음
+  assert.equal((await call('POST', '/api/lang/start', { start: 'ta' })).status, 400); // 내 언어가 아니면 시작 언어로 못 정함
+  assert.equal((await call('POST', '/api/lang/remove', { lang: 'hi' })).status, 400); // 지금 언어
+  await call('POST', '/api/lang/start', { start: 'es' });
+  const r = (await call('POST', '/api/lang/remove', { lang: 'es' })).json;
+  assert.deepEqual(r.mine.map((m) => m.id), ['hi']);
+  assert.equal(r.start, 'last'); // 뺀 언어가 시작 언어였으면 이어서 열기로
+  assert.ok(fs.existsSync(path.join(data, 'spanish.db')));
+  // 다시 추가(= 그 언어로 바꾸기)하면 기록 그대로 이어짐
+  await call('POST', '/api/lang', { lang: 'es' });
+  assert.deepEqual(await ids(), ['hi', 'es']);
+  assert.equal((await call('GET', `/api/day/${DATE}`)).json.sentences.length, 2);
+  await call('POST', '/api/lang', { lang: 'hi' });
+});
+
+test('내 언어 처음 채우기: 예전 설치는 지금 언어 + 문장이 있는 기록 파일 (빈 파일은 안 넣음)', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const old = fs.mkdtempSync(path.join(os.tmpdir(), 'dh-lang-old-'));
+  fs.copyFileSync(path.join(data, 'hindi.db'), path.join(old, 'hindi.db'));
+  fs.copyFileSync(path.join(data, 'spanish.db'), path.join(old, 'spanish.db'));
+  const empty = new DatabaseSync(path.join(old, 'tamil.db'));
+  empty.exec(`CREATE TABLE sentences (id INTEGER PRIMARY KEY, date TEXT, created_at TEXT)`);
+  empty.close();
+  fs.writeFileSync(path.join(old, 'config.json'), JSON.stringify({ lang: 'es' }));
+  const port = PORT + 50;
+  const p = spawn(process.execPath, ['--no-warnings', 'server.mjs'], { cwd: ROOT, env: { ...process.env, PORT: String(port), DAILYHINDI_DATA: old }, stdio: 'ignore' });
+  try {
+    let info = null;
+    for (let i = 0; i < 100 && !info; i++) {
+      try { info = await fetch(`http://127.0.0.1:${port}/api/lang`).then((r) => r.json()); } catch { await new Promise((r) => setTimeout(r, 100)); }
+    }
+    assert.deepEqual(info.mine.map((m) => m.id), ['hi', 'es']);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(old, 'config.json'), 'utf8')).langs, ['hi', 'es']);
+  } finally {
+    p.kill();
+    await new Promise((r) => setTimeout(r, 200));
+    try { fs.rmSync(old, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('연속 기록: 앱 전체에 하나, 한 언어에서 5문장이어야 그날 완료 (언어를 합쳐 세지 않음)', async () => {
+  // 지금: 힌디어 1 · 스페인어 2 → 힌디어 2개 더해 3 + 2 = 5여도 미완료
+  await call('POST', `/api/day/${DATE}/import`, { text: '하나\tएक\n둘\tदो' });
+  let s = (await call('GET', '/api/days')).json.stats;
+  assert.equal(s.today, 3); // "오늘 n/5"는 지금 언어
+  assert.equal(s.done, false);
+  assert.equal(s.streak, 0);
+  // 스페인어로 5문장을 채우면 힌디어 화면에서도 불꽃이 켜짐
+  await call('POST', '/api/lang', { lang: 'es' });
+  await call('POST', `/api/day/${DATE}/import`, { text: '하나\tUno\n둘\tDos\n셋\tTres' });
+  await call('POST', '/api/lang', { lang: 'hi' });
+  s = (await call('GET', '/api/days')).json.stats;
+  assert.equal(s.today, 3);
+  assert.equal(s.done, true);
+  assert.equal(s.streak, 1);
+  const w = s.week.find((x) => x.date === DATE);
+  assert.equal(w.st, 'full');
+  assert.deepEqual(w.by, [{ id: 'hi', n: 3 }, { id: 'es', n: 5 }]);
+  // 언어 메뉴: 언어마다 오늘 문장 수
+  const mine = (await call('GET', '/api/lang')).json.mine;
+  assert.deepEqual(mine.map((m) => [m.id, m.today]), [['hi', 3], ['es', 5]]);
+});
+
+test('제목 옆 언어 메뉴(단어장): 언어마다 단어장 항목 수 = 그 언어 단어장과 같음 (다른 언어는 기록 파일을 읽기만)', async () => {
+  await call('POST', '/api/lang', { lang: 'es' });
+  const es = (await call('GET', '/api/vocab')).json.items.length;
+  await call('POST', '/api/lang', { lang: 'hi' });
+  const v = (await call('GET', '/api/vocab')).json;
+  assert.ok(es > 0);
+  assert.deepEqual(v.mine.map((m) => [m.id, m.n]), [['hi', v.items.length], ['es', es]]);
 });

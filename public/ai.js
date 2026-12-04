@@ -3,7 +3,7 @@
 // 대화는 날짜마다 이 브라우저(localStorage)에 보관
 import { esc, wordsOf, fmtDate, parsePaste, todayStr } from './shared.js';
 import { toCode, promptFor, specFor, WRITE_RULES, knownList } from './dhcode.js';
-import { debounce } from './dom.js';
+import { debounce, ask } from './dom.js';
 
 let C; // { L, api, toast, getDay, openCode }
 export const ai = { connected: false, name: null, email: null, model: null, welcomed: false, usageUrl: 'https://chatgpt.com/settings/usage' };
@@ -50,7 +50,7 @@ function watchLogin() {
 }
 
 async function logout() {
-  if (!confirm('ChatGPT 연결을 끊을까요? 다시 쓰려면 로그인해야 해요.')) return;
+  if (!(await ask('ChatGPT 연결을 끊을까요?', { sub: '다시 쓰려면 로그인해야 해요.', ok: '연결 끊기' }))) return;
   try { Object.assign(ai, await C.api('POST', '/api/ai/logout', {})); } catch {}
   changed();
 }
@@ -339,7 +339,6 @@ export function md(src, opts = {}) {
 export function settingsHTML() {
   return `<section class="set" id="set-ai">
     <h2>ChatGPT 연결</h2>
-    <p class="set-sub">내 ChatGPT 요금제(Plus·Pro)로 앱 안에서 바로 묻고 답을 받아요. API 키는 필요 없어요.</p>
     <div class="ai-card"></div>
   </section>`;
 }
@@ -677,7 +676,7 @@ function showChat(chat) {
 }
 async function deleteChat(id) {
   const chat = P.chats.find((c) => c.id === id);
-  if (!chat || (P.busy && P.cur === chat) || !confirm('이 대화를 지울까요?')) return;
+  if (!chat || (P.busy && P.cur === chat) || !(await ask('이 대화를 지울까요?', { ok: '삭제', danger: true }))) return;
   try { await C.api('DELETE', `/api/chats/${id}`); } catch { return; }
   P.chats = P.chats.filter((c) => c !== chat);
   if (P.cur === chat) { P.cur = P.chats[0] || newChat(); rememberCur(); drawLog(); }

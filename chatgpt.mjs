@@ -51,11 +51,12 @@ function mapError(status, j) {
 
 // ── 로그인 화면 열기: 앱 창이 아니라 평소 쓰는 브라우저 창에서 (ChatGPT에 이미 로그인돼 있을 가능성이 큼)
 // Chrome → Edge → 윈도우 기본 브라우저. 돌아오는 주소는 이 서버라 어느 브라우저든 상관없음
+// Windows 경로라 path.win32 (다른 OS에서 테스트해도 \ 와 / 가 섞이지 않게)
 export function browserCandidates(env = process.env) {
   const pf = env.ProgramFiles, pf86 = env['ProgramFiles(x86)'], local = env.LOCALAPPDATA;
   return [
-    ...[pf, pf86, local].filter(Boolean).map((b) => ({ name: 'Chrome', exe: path.join(b, 'Google', 'Chrome', 'Application', 'chrome.exe') })),
-    ...[pf86, pf].filter(Boolean).map((b) => ({ name: 'Edge', exe: path.join(b, 'Microsoft', 'Edge', 'Application', 'msedge.exe') })),
+    ...[pf, pf86, local].filter(Boolean).map((b) => ({ name: 'Chrome', exe: path.win32.join(b, 'Google', 'Chrome', 'Application', 'chrome.exe') })),
+    ...[pf86, pf].filter(Boolean).map((b) => ({ name: 'Edge', exe: path.win32.join(b, 'Microsoft', 'Edge', 'Application', 'msedge.exe') })),
   ];
 }
 const runDetached = (exe, args) => spawn(exe, args, { detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
@@ -94,13 +95,14 @@ export function createChatGPT({ dir, appName, vault, log = () => {} }) {
     if (cur) S.tokens = sealed; else delete S.tokens;
     save();
   };
+  // 금고가 잠깐 못 풀면(busy) 토큰을 지우지 않고 오류만 → 다음에 다시 풂
   const tokens = async () => {
     await (tokP ||= (async () => {
       const t = await vault.open(S.tokens);
       if (S.tokens && !t) { log('ChatGPT 토큰을 풀지 못해 연결을 끊음'); forget(); return; }
       T = t;
       if (T && !vault.isSealed(S.tokens)) await sealSave();
-    })());
+    })().catch((e) => { tokP = null; throw new AiError('busy', e.busy ? e.message : '저장된 로그인 정보를 읽지 못했어요. 잠시 뒤 다시 해 주세요.', 503); }));
     return T;
   };
   if (S.tokens) tokens().catch((e) => log('ChatGPT 토큰 읽기 실패', e.message)); // 서버가 켜질 때 미리 (첫 질문이 기다리지 않게)
@@ -147,7 +149,8 @@ export function createChatGPT({ dir, appName, vault, log = () => {} }) {
       expiresAt: Date.now() + (Number(j.expires_in) || 3600) * 1000,
     };
   };
-  const forget = () => { T = null; delete S.tokens; delete S.name; delete S.email; delete S.sub; save(); };
+  let gen = 0; // 로그아웃·새 로그인마다 +1
+  const forget = () => { gen++; T = null; delete S.tokens; delete S.name; delete S.email; delete S.sub; save(); };
 
   // ── 로그인 시작 / 돌아옴
   const pending = new Map(); // state → { verifier, nonce, redirect, clientId, at }
@@ -196,26 +199,32 @@ export function createChatGPT({ dir, appName, vault, log = () => {} }) {
     }
     const c = idClaims(j.id_token);
     if (j.id_token && c.nonce && c.nonce !== p.nonce) return { ok: false, message: '로그인 확인값이 맞지 않아요. 다시 해 주세요.' };
-    await tokens(); // 예전 토큰 읽기가 끝난 뒤에 새 토큰으로 (나중에 덮이지 않게)
+    await tokens().catch(() => {}); // 예전 토큰 읽기가 끝난 뒤에 새 토큰으로 (나중에 덮이지 않게)
+    gen++; // 그 사이 새로 받던 예전 토큰은 버림
     S.clientId = clientId;
     keep(j);
     S.sub = c.sub || null;
     S.name = c.name || null;
     S.email = c.email || null;
-    await sealSave();
+    try { await sealSave(); } catch (e) { return { ok: false, message: e.message }; }
     log('ChatGPT 연결');
     return { ok: true, message: 'ChatGPT와 연결됐어요.' };
   }
 
   // ── 토큰 (만료 2분 전이면 새로 받음, 동시에 여러 번 받지 않게 하나로 묶음)
+  // 새로 받는 도중 로그아웃(또는 다시 로그인)하면 gen이 바뀜 → 늦게 도착한 토큰은 버림 (로그인 상태로 되살아나지 않게)
   let refreshing = null;
   async function refresh() {
     const t = await tokens();
     if (!t?.refresh || !S.clientId) { forget(); throw notConnected(); }
+    const g = gen;
     try {
-      keep(await tokenRequest({ grant_type: 'refresh_token', client_id: S.clientId, refresh_token: t.refresh, resource: RESOURCE }));
+      const j = await tokenRequest({ grant_type: 'refresh_token', client_id: S.clientId, refresh_token: t.refresh, resource: RESOURCE });
+      if (g !== gen) throw notConnected();
+      keep(j);
       await sealSave();
     } catch (e) {
+      if (g !== gen) throw notConnected();
       if (REFRESH_DEAD.has(e.oauth) || e.httpStatus === 401) {
         log('ChatGPT 토큰 만료 — 다시 로그인 필요', e.oauth || e.httpStatus);
         forget();

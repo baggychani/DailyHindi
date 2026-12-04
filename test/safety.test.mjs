@@ -138,7 +138,7 @@ test('다른 언어 파일이 이 자리에 들어오면 열지 않음 → 같�
   const r = await s.call('GET', '/api/days');
   assert.equal(r.status, 423);
   assert.equal(r.json.sync.state, 'broken');
-  assert.match(r.json.sync.broken, /DailySpanish/);
+  assert.match(r.json.sync.broken, /스페인어 기록 파일/);
   assert.equal((await s.call('GET', '/api/recover')).json.backup.name, 'DailyHindi-2026-10-03.db');
   s.stop();
 });

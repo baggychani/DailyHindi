@@ -2,7 +2,8 @@
 // 모양은 "백업 불러오기" 창(.modal.rs)과 같은 톤: 제목 + 짧은 설명 + 줄 목록 + 아래 버튼
 import { esc, fmtDate } from './shared.js';
 import { BOOT_LANG } from './boot.js';
-import { LANGS, langVars } from './lang.js';
+import { LANGS } from './lang.js';
+import { langPickHTML } from './langmenu.js';
 import { safeReload } from './reload.js';
 import { $ } from './dom.js';
 
@@ -216,12 +217,11 @@ function renderWall(info) {
       <div class="sy-rec">백업 찾는 중…</div>`;
     loadRecover();
   } else if (info.state === 'pick') {
-    // 처음 켬: 어느 언어도 기본이 아니라서 고르게 함
+    // 처음 켬: 어느 언어도 기본이 아니라서 고르게 함 (언어 추가와 같은 줄). 고른 언어 하나만 메뉴에 들어감
     wall.innerHTML = `<div class="sywall-card sy-pick">
       <h2>어떤 언어를 공부할까요?</h2>
-      <p>나중에 왼쪽 위 이름을 눌러 언제든 바꿀 수 있어요.</p>
-      <div class="sy-langs">${Object.values(LANGS).map((x) => `<button class="lm-item" data-pick="${x.id}" style="${langVars(x)}">
-        <span class="logo">${esc(x.glyph)}</span><span class="lm-n">Daily<i>${esc(x.appIt)}</i></span><small>${esc(x.name)}</small></button>`).join('')}</div></div>`;
+      <p>다른 언어는 나중에 왼쪽 위에서 더할 수 있어요.</p>
+      ${langPickHTML(Object.values(LANGS))}</div>`;
     return;
   } else body = '<h2>여는 중…</h2>';
   wall.innerHTML = `<div class="sywall-card"><span class="sy-big ${info.state === 'missing' || info.state === 'broken' ? 'warn' : ''}">${icon}</span>${body}</div>`;

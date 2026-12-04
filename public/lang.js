@@ -1,6 +1,7 @@
 // 언어 설정: 언어마다 다른 것은 전부 여기에. 서버와 화면이 함께 씀 (DOM 없음)
 // 프로그램 이름은 APP_NAME. 어느 언어도 기본이 아님 (처음 켜면 고름, 그다음은 시작 언어 설정)
 // 기록은 언어마다 다른 파일(db)이라 서로 섞이지 않음
+// 화면에는 사용자가 추가한 언어만 (서버 config의 langs). app(DailyHindi 등)은 파일 이름용이라 화면 제목으로 쓰지 않음
 //
 // 새 언어를 넣으려면: 아래에 항목 하나 추가 (예문 ex는 표시 코드 설명·사용법·AI 요청문에 쓰임, tts는 읽어 주기 소리)
 // 글꼴은 app.css·print.css의 html[data-lang="…"] { --hi } 에서, 국기는 public/flags (3:2, 비율이 다르면 flagBg로 위아래를 채움)
@@ -10,6 +11,7 @@ export const LANGS = {
     id: 'hi',
     app: 'DailyHindi', appIt: 'Hindi',   // 사이드바: Daily<i>Hindi</i>
     name: '힌디어',
+    native: 'हिन्दी',                     // 그 언어로 쓴 이름 (언어 고르기 줄)
     glyph: 'अ',                          // 아이콘 글자
     color: { text: '#e2711d', dark: '#f39a4b', glyph: '#ff9f43' }, // 인도 국기 사프란: 이름(Hindi)·아이콘 글자 색
     flag: '/flags/india.webp', // 국기 그림 (public/flags)
@@ -35,6 +37,7 @@ export const LANGS = {
     id: 'es',
     app: 'DailySpanish', appIt: 'Spanish',
     name: '스페인어',
+    native: 'Español',
     glyph: 'Ñ',
     color: { text: '#c8102e', dark: '#ff6b74', glyph: '#f6c000' }, // 스페인 국기 빨강·노랑
     flag: '/flags/spain.webp',
@@ -60,6 +63,7 @@ export const LANGS = {
     id: 'si',
     app: 'DailySinhala', appIt: 'Sinhala',
     name: '싱할라어',
+    native: 'සිංහල',
     glyph: 'අ',
     color: { text: '#8d153a', dark: '#e8698a', glyph: '#ffbe29' }, // 스리랑카 국기 적갈색·금색
     flag: '/flags/srilanka.webp', flagBg: '#ffbe29', // 2:1 국기 → 위아래를 국기 테두리 금색으로
@@ -85,6 +89,7 @@ export const LANGS = {
     id: 'ta',
     app: 'DailyTamil', appIt: 'Tamil',
     name: '타밀어',
+    native: 'தமிழ்',
     glyph: 'த',
     color: { text: '#1d7a3a', dark: '#5fc982', glyph: '#f2b705' }, // 타밀나두 문장 초록·금색
     flag: '/flags/tamilnadu.png',

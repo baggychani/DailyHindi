@@ -38,7 +38,6 @@ const EQ = '<span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></sp
 export function ttsSettingsHTML() {
   return `<section class="set" id="set-tts">
     <div class="set-h"><h2>TTS</h2><a href="#/audio">파일 관리</a></div>
-    <p class="set-sub">문장을 원어민 음성 파일로 만들어 이 컴퓨터에 저장해요.</p>
     <div class="seg tts-eng" role="group" aria-label="TTS 엔진">${ENGINES.map(([k, t, h]) => `<button data-eng="${k}">${t}${h ? tip(h) : ''}</button>`).join('')}</div>
     <div class="ai-card"></div>
   </section>`;
@@ -240,7 +239,7 @@ export function bindTTSSettings(root, { api, L }) {
 export function makeLabel(st) {
   const v = st?.make;
   if (!v) return null;
-  const sp = speed(st.rate || 0);
+  const sp = speed(st.rateNow ?? st.rate ?? 0); // Google은 빠르게가 안 돼서 1.0×까지 (서버가 실제로 쓰는 값)
   if (v === 'g') return { name: 'Google', full: `Google 번역 · ${sp}` };
   const name = String(st.azure.voices?.[v] || '').replace(/^[a-z]{2,3}-[A-Z]{2}-/, '').replace(/Neural$/, '');
   return { name, full: `Azure · ${v === 'm' ? '남성' : '여성'} ${name} · ${sp}` };

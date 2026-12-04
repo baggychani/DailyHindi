@@ -48,6 +48,7 @@ function fakeServer() {
       }
       if (b.grant_type === 'refresh_token') {
         F.refreshCount++;
+        if (F.hold) { F.held = true; await F.hold; } // 새로 받기를 잠깐 붙잡아 둠 (그 사이 로그아웃)
         if (F.refreshDead || b.refresh_token !== F.refresh || b.client_id !== 'issued-abc') return send(res, 400, { error: 'invalid_grant' });
         issue();
         return send(res, 200, { access_token: F.access, refresh_token: F.refresh, expires_in: 3600 });
@@ -239,6 +240,24 @@ test('새로 받기도 거절(연결 해제됨) → 로그아웃 상태로, 다�
   assert.equal(again.q.client_id, 'issued-abc');
   assert.ok(!('agent_name_hint' in again.q));
   assert.equal(again.status, 200, again.html);
+  assert.equal((await ok('GET', '/api/ai')).connected, true);
+});
+
+test('토큰을 새로 받는 중에 로그아웃하면 늦게 온 토큰으로 다시 로그인되지 않음', async () => {
+  let release;
+  F.hold = new Promise((r) => { release = r; });
+  F.held = false;
+  F.access = 'expired-now';
+  const asking = ask([{ role: 'user', text: '느린 갱신' }]);
+  for (let i = 0; i < 100 && !F.held; i++) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(F.held, true);
+  assert.equal((await ok('POST', '/api/ai/logout', {})).connected, false);
+  F.hold = null;
+  release();
+  assert.equal(lines((await asking).text).at(-1).code, 'login');
+  assert.equal((await ok('GET', '/api/ai')).connected, false);
+  assert.ok(!JSON.parse(fs.readFileSync(path.join(dir, 'chatgpt.json'), 'utf8')).tokens);
+  assert.equal((await login()).status, 200); // 다음 테스트를 위해 다시 로그인
   assert.equal((await ok('GET', '/api/ai')).connected, true);
 });
 

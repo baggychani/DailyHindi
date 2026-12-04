@@ -47,6 +47,26 @@ test('Windows: 열쇠 파일이 깨졌으면 새 열쇠 (예전 비밀은 null �
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('PowerShell이 잠깐 느려 못 풀면 열쇠를 그대로 두고 다음에 다시 (저장된 로그인·키를 잃지 않음)', async () => {
+  const dir = tmp(), logs = [];
+  // 가짜 DPAPI: 열쇠를 그대로 돌려줌. slow가 켜져 있으면 시간 초과처럼 실패
+  let slow = false, calls = 0;
+  const run = async (op, buf) => { calls++; if (slow) throw Object.assign(new Error('DPAPI 시간 초과'), { slow: true }); return Buffer.from(buf); };
+  try {
+    const sealed = await createVault({ dir, platform: 'win32', env: {}, run }).seal(SECRET);
+    const keyBefore = fs.readFileSync(path.join(dir, 'secret.key'), 'utf8');
+    slow = true;
+    const v = createVault({ dir, platform: 'win32', env: {}, run, retryMs: 1, log: (m) => logs.push(m) });
+    await assert.rejects(v.open(sealed), (e) => e.busy === true); // null(= 연결 끊김)이 아니라 잠시 뒤 다시
+    assert.equal(calls >= 4, true); // 처음 하나 + 세 번 시도
+    assert.equal(fs.readFileSync(path.join(dir, 'secret.key'), 'utf8'), keyBefore); // 열쇠를 새로 만들지 않음
+    assert.ok(!fs.readdirSync(dir).some((f) => f.includes('.bad-')));
+    await assert.rejects(v.seal('x'), (e) => e.busy === true); // 평문으로 저장하지도 않음
+    slow = false;
+    assert.deepEqual(await v.open(sealed), SECRET); // 나아지면 그대로 풂
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('예전 평문 값은 그대로 읽힘 (부르는 쪽이 다시 저장하면 암호화로 옮겨짐)', async () => {
   const dir = tmp();
   try {

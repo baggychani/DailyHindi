@@ -354,3 +354,49 @@ test('소리: 다른 사이트에서 시키는 요청은 거절 (키로 요금�
   });
   assert.equal(r.status, 403);
 });
+
+test('Google 번역은 빠르게가 안 됨: 화면에 보일 속도(rateNow)는 실제로 쓰는 값', async () => {
+  await ok('PUT', '/api/tts', { lang: 'hi', rate: 30 });
+  let st = (await ok('PUT', '/api/tts', { lang: 'hi', provider: 'google' })).json;
+  assert.deepEqual([st.rate, st.rateNow], [30, 0]); // 고른 값은 남겨 두고(Azure로 돌아가면 그대로), Google은 1.0×
+  st = (await ok('PUT', '/api/tts', { lang: 'hi', rate: -20 })).json;
+  assert.equal(st.rateNow, -20);
+  await ok('POST', '/api/tts/speak', { text: 'धीरे बोलिए', lang: 'hi' });
+  assert.equal(F.google.at(-1).ttsspeed, '0.8');
+  st = (await ok('PUT', '/api/tts', { lang: 'hi', provider: 'azure', rate: 30 })).json;
+  assert.equal(st.rateNow, 30);
+  await ok('PUT', '/api/tts', { lang: 'hi', rate: -20 });
+});
+
+test('TTS 파일을 휴지통으로 못 옮기면 아무것도 지우지 않음 (파일·기록 그대로)', async () => {
+  const D = todayStr();
+  const s = (await ok('GET', `/api/day/${D}`)).json.sentences.find((x) => x.audio?.g);
+  assert.ok(s);
+  const file = path.join(dir, 'audio', 'DailyHindi', s.audio.g.file);
+  const trash = path.join(dir, 'audio', '.trash', 'DailyHindi'), aside = `${trash}-aside`;
+  if (fs.existsSync(trash)) fs.renameSync(trash, aside);
+  fs.mkdirSync(path.dirname(trash), { recursive: true });
+  fs.writeFileSync(trash, '폴더가 아님'); // 휴지통 자리에 파일 → 옮기기 실패
+  try {
+    const r = await call('DELETE', '/api/audio', { items: [{ id: s.id, voice: 'g' }] });
+    assert.equal(r.status, 409, r.text);
+    assert.match(r.text, /아무것도 지우지 않았어요/);
+    assert.ok(fs.existsSync(file));
+    assert.equal((await ok('GET', `/api/day/${D}`)).json.sentences.find((x) => x.id === s.id).audio.g.file, s.audio.g.file);
+  } finally {
+    fs.rmSync(trash, { force: true });
+    if (fs.existsSync(aside)) fs.renameSync(aside, trash);
+  }
+  const gone = (await ok('DELETE', '/api/audio', { items: [{ id: s.id, voice: 'g' }] })).json;
+  assert.equal(gone.n, 1);
+  assert.ok(!fs.existsSync(file));
+  assert.equal((await ok('POST', '/api/audio/restore', { undo: gone.undo })).json.n, 1);
+});
+
+test('TTS 파일 화면: 내 언어마다 파일 수 (다른 언어는 그 기록 파일을 읽기만)', async () => {
+  const r = (await ok('GET', '/api/audio?lang=hi')).json;
+  const by = Object.fromEntries(r.mine.map((m) => [m.id, m.n]));
+  assert.deepEqual(Object.keys(by), ['hi', 'es']);
+  assert.equal(by.hi, r.files);
+  assert.equal(by.es, 2); // 위에서 스페인어 문장 둘에 Google TTS를 만듦
+});

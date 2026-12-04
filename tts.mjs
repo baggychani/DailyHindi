@@ -82,11 +82,13 @@ export function createTTS({ dir, vault, log = () => {} }) {
     if (S.azure.key && !k) { log('Azure 키를 풀지 못해 지움 (다시 연결 필요)'); delete S.azure.key; delete S.azure.tail; save(); }
     else if (k && !vault.isSealed(S.azure.key)) { S.azure.key = await vault.seal(k); save(); } // 예전 평문 → 암호화
     return k || '';
-  })());
+  })().catch((e) => { keyP = null; throw new TtsError(e.busy ? e.message : 'Azure 키를 읽지 못했어요. 잠시 뒤 다시 해 주세요.', 503); })); // 금고가 잠깐 못 풂 → 키는 그대로 두고 다음에 다시
   if (S.azure.key) getKey().catch((e) => log('Azure 키 읽기 실패', e.message));
 
   const provider = () => (PROVIDERS.includes(S.provider) ? S.provider : 'browser');
   const rate = () => (RATES.includes(S.rate) ? S.rate : 0);
+  /** 그 엔진에서 실제로 쓰는 속도: Google 번역은 느리게만 돼서 빠르게는 1.0× */
+  const rateFor = (p) => (p === 'google' ? Math.min(rate(), 0) : rate());
   /** 음성 자리: m(남성)·f(여성). 고른 게 없으면 lang.js 기본. 기본 자리는 남성 */
   const VSLOTS = ['m', 'f'];
   const voiceOf = (L, vs = 'f') => S.azure.voices[L.id]?.[vs] || L.tts.voices[vs];
@@ -103,7 +105,7 @@ export function createTTS({ dir, vault, log = () => {} }) {
   function status(L) {
     const hasKey = !!S.azure.key;
     return {
-      provider: provider(), providers: PROVIDERS, rate: rate(), rates: RATES,
+      provider: provider(), providers: PROVIDERS, rate: rate(), rates: RATES, rateNow: rateFor(provider()),
       lang: { id: L.id, locale: L.tts.locale },
       azure: { connected: hasKey && !!S.azure.region, region: S.azure.region || '', hasKey, keyTail: hasKey ? S.azure.tail || '' : '', voice: voiceOf(L), voices: { f: voiceOf(L, 'f'), m: voiceOf(L, 'm') }, use: useOf(L) },
       usage: { month: month(), chars: usage() },
@@ -217,8 +219,10 @@ export function createTTS({ dir, vault, log = () => {} }) {
     if (!REGION_RE.test(region)) throw new TtsError('지역 이름을 확인해 주세요 (예: koreacentral).');
     if (!/^[A-Za-z0-9]{20,100}$/.test(key)) throw new TtsError('키 형식이 맞지 않아요.');
     const list = await voices(L, { region, key });
+    let sealed;
+    try { sealed = await vault.seal(key); } catch (e) { throw new TtsError(e.message, 503); } // 금고가 잠깐 못 씀 → 아무것도 안 바꿈
     S.azure.region = region;
-    S.azure.key = await vault.seal(key);
+    S.azure.key = sealed;
     S.azure.tail = key.slice(-4);
     keyP = Promise.resolve(key);
     S.provider = 'azure';
@@ -241,7 +245,7 @@ export function createTTS({ dir, vault, log = () => {} }) {
     const bufs = [];
     for (const [i, q] of parts.entries()) {
       const qs = new URLSearchParams({ ie: 'UTF-8', client: 'tw-ob', tl: L.tts.google, q, total: parts.length, idx: i, textlen: q.length });
-      if (rate() < 0) qs.set('ttsspeed', String(Math.max(0.3, 1 + rate() / 100)));
+      if (rateFor('google') < 0) qs.set('ttsspeed', String(Math.max(0.3, 1 + rateFor('google') / 100)));
       let r;
       try {
         r = await fetch(`${GOOGLE}/translate_tts?${qs}`, { headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://translate.google.com/' }, signal: AbortSignal.timeout(15000) });
@@ -257,7 +261,7 @@ export function createTTS({ dir, vault, log = () => {} }) {
   }
 
   // ── 보관
-  const keyOf = (p, voice, text, L) => createHash('sha1').update([p, voice, rate(), L.tts.locale, text].join('\0')).digest('hex');
+  const keyOf = (p, voice, text, L) => createHash('sha1').update([p, voice, rateFor(p), L.tts.locale, text].join('\0')).digest('hex');
   let writes = 0;
   function prune() {
     try {
@@ -289,7 +293,7 @@ export function createTTS({ dir, vault, log = () => {} }) {
     const voice = p === 'azure' ? voiceOf(L, vs) : L.tts.google;
     const k = keyOf(p, voice, text, L);
     const file = path.join(CACHE, `${k}.mp3`);
-    const meta = { voice, rate: rate() };
+    const meta = { voice, rate: rateFor(p) };
     if (keep) try {
       const buf = fs.readFileSync(file);
       const now = new Date();

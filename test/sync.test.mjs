@@ -126,6 +126,52 @@ test('다른 컴퓨터가 고친 파일이 아직 안 왔으면 waiting, 오면 
   assert.equal(day.sentences[0].ko, '노트북에서 고침');
 });
 
+test('설정도 같이: 테마·예약·로마자 줄·시작 언어·뺀 언어·TTS 속도 (이름마다 나중에 바꾼 쪽)', async () => {
+  const file = path.join(cloud, 'DailyLanguages', 'settings.json');
+  const shared = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+  const prefs = async () => (await call('GET', '/api/prefs')).json.prefs;
+  // 이 컴퓨터에서 바꾸면 연동 폴더에
+  assert.equal((await call('POST', '/api/prefs', { set: { theme: 'dark', themeSched: [480, 1200] } })).status, 200);
+  assert.equal(shared().v.theme, 'dark');
+  assert.deepEqual(shared().v.themeSched, [480, 1200]);
+  for (const set of [{ theme: 'neon' }, { themeSched: [60, 1500] }, { startLang: 'es' }, { pdf: { size: '<b>' } }]) {
+    assert.equal((await call('POST', '/api/prefs', { set })).status, 400, JSON.stringify(set));
+  }
+  // 이 브라우저에만 있던 예전 값: 없을 때만 (틀린 값은 건너뜀)
+  assert.equal((await call('POST', '/api/prefs', { seed: { theme: 'light', rom: false, pdf: { size: '<b>' } } })).status, 200);
+  assert.deepEqual(await prefs(), { theme: 'dark', themeSched: [480, 1200], rom: false });
+  assert.equal(shared().at.rom, 0);
+  await call('POST', '/api/lang/start', { start: 'hi' });
+  assert.equal(shared().v.startLang, 'hi');
+  assert.equal((await call('PUT', '/api/tts', { lang: 'hi', rate: -20 })).status, 200);
+  assert.equal(shared().v.ttsRate, -20);
+  assert.deepEqual(shared().v.hiddenLangs, ['si']);
+  // 다른 컴퓨터가 나중에 바꾼 것은 가져옴, 더 먼저 바꾼 것·틀린 값은 무시
+  const other = shared(), later = Date.now() + 60000;
+  Object.assign(other.v, { theme: 'light', hiddenLangs: ['si', 'ta'], ttsRate: 30, startLang: 'es', pdf: { size: '<b>' } });
+  Object.assign(other.at, { theme: later, hiddenLangs: later, ttsRate: later, startLang: 1, pdf: later });
+  fs.writeFileSync(file, JSON.stringify(other));
+  await new Promise((r) => setTimeout(r, 1100));
+  assert.equal((await prefs()).theme, 'light');
+  assert.equal((await prefs()).pdf, undefined);
+  const lang = (await call('GET', '/api/lang')).json;
+  assert.equal(lang.start, 'hi');
+  assert.ok(!lang.mine.some((x) => x.id === 'ta'), '다른 컴퓨터에서 뺀 언어');
+  assert.ok(JSON.parse(fs.readFileSync(path.join(data, 'config.json'), 'utf8')).hiddenLangs.includes('ta'));
+  assert.equal((await call('GET', '/api/tts?lang=hi')).json.rate, 30);
+  // 시작 언어로 정한 언어를 빼면: 뺀 언어·시작 언어(마지막) 둘 다
+  await call('POST', '/api/lang/start', { start: 'es' });
+  assert.equal((await call('POST', '/api/lang/remove', { lang: 'es' })).status, 200);
+  assert.equal(shared().v.startLang, 'last');
+  assert.deepEqual(shared().v.hiddenLangs, ['si', 'ta', 'es']);
+  const cfg = JSON.parse(fs.readFileSync(path.join(data, 'config.json'), 'utf8'));
+  assert.equal(cfg.startLang, undefined);
+  assert.deepEqual(cfg.hiddenLangs, ['si', 'ta', 'es']);
+  assert.ok(!cfg.langs.includes('es'));
+  // 이 컴퓨터 사본(data/settings.json)도 맞춰 둠 → 연결을 끊어도 남음
+  assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8')).v.theme, 'light');
+});
+
 test('충돌 사본 알림 · 연결 끊기', async () => {
   fs.writeFileSync(path.join(cloud, 'DailyLanguages', 'hindi (1).db'), '');
   assert.deepEqual((await call('GET', '/api/sync')).json.conflicts, ['hindi (1).db']);
@@ -137,4 +183,6 @@ test('충돌 사본 알림 · 연결 끊기', async () => {
   await call('POST', '/api/lang', { lang: 'es' });
   assert.equal((await call('GET', `/api/day/${todayStr()}`)).json.sentences[0].hi, 'El té');
   await call('POST', '/api/lang', { lang: 'hi' });
+  assert.equal((await call('GET', '/api/prefs')).json.prefs.theme, 'light'); // 설정은 이 컴퓨터에 남음
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8')).v.hiddenLangs, ['si', 'ta']); // 다시 고른 언어는 뺀 목록에서 나옴
 });

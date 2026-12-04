@@ -11,6 +11,7 @@ import { loadSync, syncSettingsHTML, openSyncModal, showSyncWall, releaseOnClose
 import { drawMarks, hasMark, drawBand, applyBreakSpace, drawGaps, fitGloss } from './marks.js';
 import { parseCode, toCode, promptFor, planApply, exampleCode } from './dhcode.js';
 import { themeSettingsHTML, bindThemeSettings } from './themeset.js';
+import { syncPrefs, savePref } from './prefs.js';
 import { profileButton, loadProfile, identitySettings, bindIdentity, currentNickname } from './profile.js';
 import { bookHTML, createGuide, trackStudy } from './book.js';
 import { ttsSettingsHTML, bindTTSSettings, makeLabel } from './ttsset.js';
@@ -1408,6 +1409,7 @@ main.addEventListener('click', async (e) => {
   if (act === 'rom') {
     const on = !romOn();
     try { localStorage.setItem('show-rom', on ? '1' : '0'); } catch {}
+    savePref('rom', on);
     document.body.classList.toggle('no-rom', !on);
     b.classList.toggle('on', on);
     return;
@@ -2156,7 +2158,11 @@ function vrowHTML(it, sentences) {
 // ───────────────────────── PDF modal
 const DEFAULT_OPTS = { mode: 'both', ann: '1', rom: '1', notes: '1', links: '1', marks: '1', layout: 'flow', lines: '6', rule: 'line', gap: '9', size: '16' };
 const loadOpts = () => { try { return { ...DEFAULT_OPTS, ...JSON.parse(localStorage.getItem('pdf-opts') || '{}') }; } catch { return { ...DEFAULT_OPTS }; } };
-const saveOpts = (o) => { try { localStorage.setItem('pdf-opts', JSON.stringify(o)); } catch {} };
+const saveOpts = (o) => {
+  const s = JSON.stringify(o);
+  try { if (localStorage.getItem('pdf-opts') === s) return; localStorage.setItem('pdf-opts', s); } catch {}
+  savePref('pdf', o); // 미리보기를 새로 그릴 때마다 부르지만 바뀐 때만 보냄
+};
 
 async function openPdfModal() {
   const my = navSeq, day = state.day;
@@ -2486,14 +2492,29 @@ setInterval(() => fetch('/api/ping').then((r) => {
   $('#offline').hidden = true;
   retryNotes();
   retrySaves();
-  if (!document.hidden) loadProfile(api);
+  if (!document.hidden) { loadProfile(api); screenPrefs(); }
   loadSync();
   r.json().then(checkVersion).catch(() => {});
 }).catch(() => ($('#offline').hidden = false)), 60 * 1000);
 // 바로가기로 켬(?start): 시작 언어를 정해 뒀고 지금과 다르면 그 언어로 바꾸고 다시 불러옴 (서버가 이미 켜져 있던 경우)
 const startReq = new URLSearchParams(location.search).has('start');
 if (startReq) history.replaceState(null, '', location.pathname + location.hash);
-const boot = () => Promise.all([loadSync(), loadProfile(api)]).finally(() => {
+/** 다른 컴퓨터에서 바꾼 화면 설정(테마·로마자 줄 등) 맞추기. 화면 검수는 정해 둔 모드 그대로 */
+async function screenPrefs() {
+  if (labCheck) return;
+  const changed = await syncPrefs();
+  if (changed.includes('rom')) {
+    document.body.classList.toggle('no-rom', !romOn());
+    $('.metabtn[data-act="rom"]', main)?.classList.toggle('on', romOn());
+  }
+  if (changed.some((n) => n.startsWith('theme')) && $('.seg-theme', main)) { // 설정 > 테마를 보고 있으면 다시 그림
+    const panel = $('[data-settings="appearance"]', main);
+    panel.innerHTML = themeSettingsHTML();
+    bindThemeSettings(panel);
+  }
+}
+window.addEventListener('focus', () => screenPrefs()); // 다른 컴퓨터에서 바꾸고 돌아왔을 때
+const boot = () => Promise.all([loadSync(), loadProfile(api), screenPrefs()]).finally(() => {
   const days = loadDays(), view = go();
   if (labCheck) Promise.all([days, view]).then(async () => {
     await document.fonts.ready;

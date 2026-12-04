@@ -12,6 +12,7 @@
 | `tts.mjs` | 소리 만들기(browser·google·azure)·`data/tts-cache` 보관. Azure 키는 `data/tts.json`, 연결할 때 확인한 뒤 저장 |
 | `audio.mjs` | 문장 소리 파일 이름(`261203-1_hi_f_slug.mp3`, 영문만)·ID3 태그. 파일은 기록 파일 옆 `audio/<앱 이름>/`, 표는 DB `audio` |
 | `secret.mjs` | 금고: 토큰·키를 AES-GCM으로 암호화, 열쇠는 `data/secret.key`에 Windows DPAPI로 잠금 |
+| `prefs.mjs` · `public/prefs.js` | 기기 사이에 같이 쓰는 설정 (기록 파일 옆 `settings.json`, 이름마다 나중에 바꾼 쪽). 화면 설정은 localStorage 사본 ↔ `/api/prefs` |
 | `public/shared.js` | 서버·화면 공용 (DOM 없음). 토큰화·붙여넣기·렌더링·`esc` |
 | `public/dhcode.js` | 표시 코드 읽기·쓰기, AI 요청문 규칙 (서버도 씀, DOM 없음) |
 | `public/lang.js` | **언어마다 다른 것 전부** (글자 판별·구두점·로마자·글꼴·예문·AI 규칙·tts 음성) |
@@ -53,6 +54,8 @@
 - DB 칸 추가는 `addCol(table, col, def)`로 (예전 기록 파일도 열리게). 칸을 지우거나 뜻을 바꾸지 않기.
 - 설정·비밀 파일 저장은 임시 파일에 쓰고 rename (`writeAtomic` 등, 쓰다 꺼져도 안 깨짐).
 - 새 데이터를 만들면 백업·기기 연동에 들어가는지(또는 일부러 빼는지) 정하기.
+- 사용자 설정을 새로 만들면 기기 사이에 같이 쓸지 정하기: 같이 쓰면 `PREFS` 규칙(`SCREEN_PREFS`·`TTS_PREFS` 등)에 이름과 값 검사를 넣기 (다른 컴퓨터가 쓴 파일이라 값 검사 필수). 기기마다 다른 것(키·로그인·창 크기·기기 이름·TTS 엔진)은 넣지 않기.
+  시작 언어·뺀 언어는 `PREFS`만 바꾸고 `CFG`는 `applyPrefs`가 따라감.
 - 사용자가 쓰는 길이 무제한 글은 서버에서 자르기 (`cut()`).
 
 ## 개발실 (`--lab`, 5179) · 컴퓨터 B (`--lab --pc=b`, 5181) · 배포 검수 (`--stage`, 5180)

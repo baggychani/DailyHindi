@@ -36,6 +36,18 @@ export class TtsError extends Error {
 
 const REGION_RE = /^[a-z0-9]{2,30}$/;
 const VOICE_RE = /^[a-z]{2,3}-[A-Z]{2}(-[A-Za-z]+)?-[A-Za-z0-9]+(Neural|Multilingual(Neural)?)$/;
+const VSLOTS = ['m', 'f'];
+/** { 언어 id: 값 } 모양 검사 */
+const perLang = (ok) => (v) => !!v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length <= 50
+  && Object.entries(v).every(([k, x]) => /^[a-z]{2,8}$/.test(k) && ok(x));
+/** 기기 사이에 같이 쓰는 TTS 설정 (server의 prefs가 검사에 씀): 속도 · 언어마다 고른 음성 · 기본 음성 자리.
+ * 엔진·Azure 키·지역·사용량은 기기마다 (키는 연동에 넣지 않음) */
+export const TTS_PREFS = {
+  ttsRate: (v) => RATES.includes(v),
+  ttsVoices: perLang((x) => !!x && typeof x === 'object' && !Array.isArray(x)
+    && Object.entries(x).every(([s, n]) => VSLOTS.includes(s) && typeof n === 'string' && VOICE_RE.test(n))),
+  ttsUse: perLang((x) => VSLOTS.includes(x)),
+};
 const xml = (s) => String(s).replace(/[<>&'"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' }[c]));
 /** 읽을 글자 다듬기: 앞뒤 공백·여러 칸 공백 정리 */
 export const cleanText = (t) => String(t ?? '').replace(/\s+/g, ' ').trim();
@@ -58,7 +70,8 @@ export function chunks(text, max = GOOGLE_CHUNK) {
   return out.filter(Boolean);
 }
 
-export function createTTS({ dir, vault, log = () => {}, lab = false }) {
+/** shared: 기기 사이에 같이 쓰는 설정 { get, set, seed } (server의 prefs). 없으면 tts.json 안에 */
+export function createTTS({ dir, vault, log = () => {}, lab = false, shared = null }) {
   const FILE = path.join(dir, 'tts.json');
   const CACHE = path.join(dir, 'tts-cache');
   const read = () => { try { return JSON.parse(fs.readFileSync(FILE, 'utf8')) || {}; } catch { return {}; } };
@@ -85,14 +98,21 @@ export function createTTS({ dir, vault, log = () => {}, lab = false }) {
   })().catch((e) => { keyP = null; throw new TtsError(e.busy ? e.message : 'Azure 키를 읽지 못했어요. 잠시 뒤 다시 해 주세요.', 503); })); // 금고가 잠깐 못 풂 → 키는 그대로 두고 다음에 다시
   if (S.azure.key) getKey().catch((e) => log('Azure 키 읽기 실패', e.message));
 
+  // 속도·고른 음성·기본 음성 자리는 기기 사이에 같이 씀. 예전 tts.json 값은 처음 한 번 옮겨 옴 (다른 컴퓨터에서 이미 바꿨으면 그쪽)
+  const P = shared || { get: (k) => S.shared?.[k], set: (k, v) => { (S.shared ||= {})[k] = v; save(); }, seed: () => false };
+  if (S.rate !== undefined) P.seed('ttsRate', S.rate);
+  if (Object.keys(S.azure.voices).length) P.seed('ttsVoices', S.azure.voices);
+  if (Object.keys(S.azure.use).length) P.seed('ttsUse', S.azure.use);
+  const picked = () => P.get('ttsVoices') || {}; // 언어마다 고른 음성
+  const uses = () => P.get('ttsUse') || {};
+
   const provider = () => (PROVIDERS.includes(S.provider) ? S.provider : 'browser');
-  const rate = () => (RATES.includes(S.rate) ? S.rate : 0);
+  const rate = () => (RATES.includes(P.get('ttsRate')) ? P.get('ttsRate') : 0);
   /** 그 엔진에서 실제로 쓰는 속도: Google 번역은 느리게만 돼서 빠르게는 1.0× */
   const rateFor = (p) => (p === 'google' ? Math.min(rate(), 0) : rate());
   /** 음성 자리: m(남성)·f(여성). 고른 게 없으면 lang.js 기본. 기본 자리는 남성 */
-  const VSLOTS = ['m', 'f'];
-  const voiceOf = (L, vs = 'f') => S.azure.voices[L.id]?.[vs] || L.tts.voices[vs];
-  const useOf = (L) => (VSLOTS.includes(S.azure.use[L.id]) ? S.azure.use[L.id] : 'm');
+  const voiceOf = (L, vs = 'f') => picked()[L.id]?.[vs] || L.tts.voices[vs];
+  const useOf = (L) => (VSLOTS.includes(uses()[L.id]) ? uses()[L.id] : 'm');
   /** 문장 TTS 파일을 만들 음성 자리: Azure(연결됨) → 기본 음성 m·f, Google 번역 → g, 브라우저 → null(파일 못 만듦) */
   const makeVoice = (L) => (provider() === 'azure' ? (S.azure.key && S.azure.region ? useOf(L) : null) : provider() === 'google' ? 'g' : null);
 
@@ -115,29 +135,23 @@ export function createTTS({ dir, vault, log = () => {}, lab = false }) {
 
   /** 설정 바꾸기: { provider, rate, azure: { voice, slot: 'm'|'f', use: 'm'|'f' } } — 키·지역은 connectAzure로만 (확인한 뒤 저장) */
   function setSettings(body, L) {
-    if (body.provider !== undefined) {
-      if (!PROVIDERS.includes(body.provider)) throw new TtsError('소리 공급자를 확인해 주세요.');
-      S.provider = body.provider;
+    if (body.provider !== undefined && !PROVIDERS.includes(body.provider)) throw new TtsError('소리 공급자를 확인해 주세요.');
+    if (body.rate !== undefined && !RATES.includes(body.rate)) throw new TtsError('말 빠르기를 확인해 주세요.');
+    const a = body.azure && typeof body.azure === 'object' ? body.azure : {};
+    const v = a.voice !== undefined ? String(a.voice).trim() : null, vs = a.slot ?? 'f';
+    if (v && (!VOICE_RE.test(v) || !v.startsWith(L.tts.locale.split('-')[0] + '-'))) throw new TtsError('음성 이름을 확인해 주세요.');
+    if (v !== null && !VSLOTS.includes(vs)) throw new TtsError('음성 자리를 확인해 주세요.');
+    if (a.use !== undefined && !VSLOTS.includes(a.use)) throw new TtsError('음성 자리를 확인해 주세요.');
+    // 모두 확인한 뒤에 바꿈 (일부만 바뀌지 않게)
+    if (body.provider !== undefined) S.provider = body.provider;
+    if (body.rate !== undefined) P.set('ttsRate', body.rate);
+    if (v !== null) {
+      const all = structuredClone(picked()), cur = (all[L.id] ||= {});
+      if (v) cur[vs] = v; else delete cur[vs];
+      if (!Object.keys(cur).length) delete all[L.id];
+      P.set('ttsVoices', all);
     }
-    if (body.rate !== undefined) {
-      if (!RATES.includes(body.rate)) throw new TtsError('말 빠르기를 확인해 주세요.');
-      S.rate = body.rate;
-    }
-    const a = body.azure;
-    if (a && typeof a === 'object') {
-      if (a.voice !== undefined) {
-        const v = String(a.voice).trim();
-        if (v && (!VOICE_RE.test(v) || !v.startsWith(L.tts.locale.split('-')[0] + '-'))) throw new TtsError('음성 이름을 확인해 주세요.');
-        const vs = a.slot ?? 'f';
-        if (!VSLOTS.includes(vs)) throw new TtsError('음성 자리를 확인해 주세요.');
-        const cur = (S.azure.voices[L.id] ||= {});
-        if (v) cur[vs] = v; else delete cur[vs];
-      }
-      if (a.use !== undefined) {
-        if (!VSLOTS.includes(a.use)) throw new TtsError('음성 자리를 확인해 주세요.');
-        S.azure.use[L.id] = a.use;
-      }
-    }
+    if (a.use !== undefined) P.set('ttsUse', { ...uses(), [L.id]: a.use });
     save();
     return status(L);
   }

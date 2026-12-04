@@ -250,6 +250,7 @@ test('개발실 컴퓨터 A·B는 연습 드라이브로만 연동하고 한 번
   assert.ok((await a.post('lang', { lang: 'hi', first: true })).ok);
   const today = 'day/' + todayStr();
   assert.ok((await a.post(today + '/import', { text: '물\tपानी' })).ok);
+  assert.ok((await a.post('prefs', { set: { theme: 'dark' } })).ok);
   // 연습 드라이브 밖, 드라이브 안의 연결된 폴더(정션)로 밖을 가리키는 것도 거절
   const outside = path.join(app, 'outside');
   fs.mkdirSync(outside);
@@ -272,6 +273,7 @@ test('개발실 컴퓨터 A·B는 연습 드라이브로만 연동하고 한 번
   assert.ok((await b.post('sync/connect', { path: drive, use: 'there' })).ok);
   assert.deepEqual((await b.json(today)).sentences.map(s => s.hi), ['पानी']);
   assert.ok((await b.post(today + '/import', { text: '차\tचाय' })).ok);
+  assert.equal((await b.json('prefs')).prefs.theme, 'dark'); // 설정도 연습 드라이브로
   const busy = await a.get(today);
   assert.equal(busy.status, 423);
   assert.equal((await busy.json()).sync.state, 'busy');

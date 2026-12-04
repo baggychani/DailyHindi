@@ -11,7 +11,8 @@ import { wordsOf, parsePaste, todayStr, lastOpenStr, remapNoteChips, tagList, no
 import { parseCode } from './public/dhcode.js';
 import { LANGS, LANG_IDS, langOf, foldKey, APP_NAME } from './public/lang.js';
 import { createChatGPT, AiError, CALLBACK_PATH, browserCandidates } from './chatgpt.mjs';
-import { createTTS, TtsError, cleanText } from './tts.mjs';
+import { createTTS, TtsError, cleanText, TTS_PREFS } from './tts.mjs';
+import { createPrefs } from './prefs.mjs';
 import { fileNameOf, withId3 } from './audio.mjs';
 import { createVault } from './secret.mjs';
 import { setStudyTime, studyNow } from './public/shared.js';
@@ -92,6 +93,55 @@ if (LAB) fs.mkdirSync(LAB_DRIVE, { recursive: true });
 if (LAB) setStudyTime(validMinute(CFG.labTime) ? CFG.labTime : null);
 if (!/^[a-f0-9-]{36}$/i.test(CFG.machineId)) { CFG.machineId = randomUUID(); writeCfg(CFG); }
 
+// ── 기기 사이에 같이 쓰는 설정 (prefs.mjs): 기록 파일 옆 settings.json (연동 중이면 연동 폴더에도)
+// 화면 설정(테마 등)은 /api/prefs로, 시작 언어·뺀 언어는 언어 라우트가, TTS 속도·음성은 tts.mjs가 씀
+const plainObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+const langIdList = (v) => Array.isArray(v) && v.length <= LANG_IDS.length && v.every((id) => !!LANGS[id]) && new Set(v).size === v.length;
+/** 화면이 쓰는 설정 (localStorage 사본과 오감) */
+const SCREEN_PREFS = {
+  theme: (v) => ['time', 'light', 'dark', 'system'].includes(v),
+  themeSched: (v) => Array.isArray(v) && v.length === 2 && v.every((n) => Number.isInteger(n) && n >= 0 && n <= 1440) && v[0] % 1440 !== v[1] % 1440,
+  rom: (v) => typeof v === 'boolean',
+  pdf: (v) => plainObj(v) && Object.keys(v).length <= 30
+    && Object.entries(v).every(([k, x]) => /^[a-z]{1,16}$/i.test(k) && typeof x === 'string' && /^[\w.-]{0,16}$/.test(x)),
+};
+const PREFS = createPrefs({
+  rules: {
+    ...SCREEN_PREFS, ...TTS_PREFS,
+    startLang: (v) => v === 'last' || !!LANGS[v],
+    hiddenLangs: langIdList,
+  },
+  dirs: () => [DATA, CFG.dataDir && path.resolve(CFG.dataDir) !== path.resolve(DATA) ? CFG.dataDir : null],
+  onChange: () => applyPrefs(),
+  log,
+});
+/** 예전 설정(config.json)에 있던 값을 처음 한 번 옮겨 옴 */
+function seedPrefs() {
+  PREFS.seed('startLang', CFG.startLang || 'last');
+  if (Array.isArray(CFG.hiddenLangs)) PREFS.seed('hiddenLangs', CFG.hiddenLangs.filter((id) => LANGS[id]));
+}
+/** 같이 쓰는 설정 → 이 컴퓨터 설정(시작 언어·뺀 언어). 다른 컴퓨터에서 뺀 언어는 내 언어에서도 뺌.
+ * 시작 언어·뺀 언어는 PREFS만 바꾸고 CFG는 여기서 따라감 (두 곳을 따로 고치면 서로 되돌림) */
+function applyPrefs() {
+  const start = PREFS.get('startLang'), hidden = PREFS.get('hiddenLangs');
+  let changed = false;
+  if (start !== undefined && (CFG.startLang || 'last') !== start) {
+    if (start === 'last') delete CFG.startLang; else CFG.startLang = start;
+    changed = true;
+  }
+  if (hidden && JSON.stringify(hidden) !== JSON.stringify(CFG.hiddenLangs)) {
+    CFG.hiddenLangs = [...hidden];
+    if (Array.isArray(CFG.langs)) CFG.langs = CFG.langs.filter((id) => !hidden.includes(id));
+    changed = true;
+  }
+  if (changed) writeCfg(CFG);
+}
+/** 파일을 다시 읽음 (1초에 한 번까지). 바뀌었으면 applyPrefs */
+const refreshPrefs = (force = false) => PREFS.refresh(force);
+PREFS.reset();
+seedPrefs();
+applyPrefs();
+
 // ───────────────────────── DB
 // 언어마다 기록 파일이 따로 (hindi.db, spanish.db …). 지금 언어는 이 컴퓨터 설정에
 // 시작 언어: 고정해 둔 언어(startLang) → 마지막으로 쓴 언어(lang) → 기록 파일이 하나뿐인 예전 설치 → 없으면 처음 화면에서 고름
@@ -131,9 +181,9 @@ if (!Array.isArray(CFG.langs)) {
 if (!Array.isArray(CFG.hiddenLangs)) CFG.hiddenLangs = [];
 function addMine(id) {
   if (CFG.langs.includes(id)) return;
-  CFG.hiddenLangs = CFG.hiddenLangs.filter(x => x !== id);
   CFG.langs.push(id);
   writeCfg(CFG);
+  if (CFG.hiddenLangs.includes(id)) PREFS.set('hiddenLangs', CFG.hiddenLangs.filter(x => x !== id)); // 다른 컴퓨터에서도 다시 보이게
 }
 // Drive 파일은 연결 후에도 도착한다. 문장이 없어도 정상적인 기록 파일이면 추가한다.
 function discoverSyncedLangs() {
@@ -1889,6 +1939,9 @@ if (LAB) {
     }
     for (const key of Object.keys(CFG)) delete CFG[key];
     Object.assign(CFG, config);
+    PREFS.reset();
+    seedPrefs();
+    applyPrefs();
     ME.id = CFG.machineId;
     setStudyTime(CFG.labTime);
     L = LANGS[CFG.lang || LANG_IDS[0]];
@@ -2015,6 +2068,7 @@ route('POST', '/api/sync/connect', (_, body) => {
   Object.assign(SYNC, { on: true, dir: target, held: false, myHash: null, fresh: false, other: null, state: 'idle' });
   DB_PATH = file;
   CFG.dataDir = target; writeCfg(CFG);
+  PREFS.connect(); // 이 컴퓨터 설정과 폴더 설정을 이름마다 나중에 바꾼 쪽으로 합쳐 양쪽에
   const localProfile = readProfile(DATA);
   if (localProfile && !fs.existsSync(profileFile(target))) writeAtomic(profileFile(target), JSON.stringify(localProfile));
   currentProfile();
@@ -2050,6 +2104,7 @@ route('POST', '/api/sync/disconnect', () => {
   try { fs.rmSync(deviceFile(), { force: true }); } catch (e) { log('device removal failed', e.message); }
   Object.assign(SYNC, { on: false, dir: null, held: false, myHash: null, other: null, state: 'idle' });
   DB_PATH = local;
+  refreshPrefs(true); // 폴더의 마지막 설정을 이 컴퓨터 사본(data/settings.json)에
   delete CFG.dataDir; writeCfg(CFG);
   codeUndos.clear();
   openDb();
@@ -2067,6 +2122,7 @@ route('POST', '/api/sync/open-folder', () => { if (SYNC.on && fs.existsSync(SYNC
 // ───────────────────────── 언어
 // 지금 언어 · 내 언어(오늘 문장 수·전체 문장 수) · 지원하는 언어 전체(기록 파일이 있는지)
 function langInfo() {
+  refreshPrefs();
   const today = todayStr();
   return {
     lang: NEED_PICK ? null : L.id,
@@ -2080,6 +2136,19 @@ function langInfo() {
   };
 }
 route('GET', '/api/lang', () => langInfo(), { free: true, anyLang: true });
+// 화면 설정(테마·예약 시각·로마자 줄·PDF): 화면은 localStorage 사본으로 바로 그리고, 여기서 원본을 맞춤
+const screenPrefs = () => Object.fromEntries(Object.entries(PREFS.all()).filter(([k]) => Object.hasOwn(SCREEN_PREFS, k)));
+route('GET', '/api/prefs', () => { refreshPrefs(); return { prefs: screenPrefs() }; }, { free: true, anyLang: true });
+// set: 바꾼 값 · seed: 이 브라우저에만 있던 예전 값 (아직 없을 때만)
+route('POST', '/api/prefs', (_, body) => {
+  const set = plainObj(body.set) ? body.set : {}, seed = plainObj(body.seed) ? body.seed : {};
+  const keys = [...Object.keys(set), ...Object.keys(seed)];
+  if (keys.length > 10 || !keys.every((k) => Object.hasOwn(SCREEN_PREFS, k))) throw httpErr(400, '모르는 설정이에요.');
+  if (!Object.entries(set).every(([k, v]) => SCREEN_PREFS[k](v))) throw httpErr(400, '설정 값을 확인해 주세요.');
+  for (const [k, v] of Object.entries(set)) PREFS.set(k, v);
+  if (Object.entries(seed).map(([k, v]) => PREFS.seed(k, v)).some(Boolean)) PREFS.save(); // 틀린 예전 값은 건너뜀
+  return { prefs: screenPrefs() };
+}, { free: true, anyLang: true });
 // 언어 바꾸기: 지금 기록 파일을 닫고(기기 연동 중이면 사용 중 표시도 내려놓고) 그 언어 파일을 엶
 route('POST', '/api/lang', (_, body) => {
   const id = String(body.lang || '');
@@ -2114,9 +2183,11 @@ route('POST', '/api/lang/remove', (_, body) => {
   if (!LANGS[id]) throw httpErr(400, '모르는 언어예요.');
   if (id === L.id && !NEED_PICK) throw httpErr(400, '지금 언어는 뺄 수 없어요.');
   CFG.langs = CFG.langs.filter((x) => x !== id);
-  if (!CFG.hiddenLangs.includes(id)) CFG.hiddenLangs.push(id);
-  if (CFG.startLang === id) delete CFG.startLang;
   writeCfg(CFG);
+  PREFS.update({ // → applyPrefs가 CFG에
+    hiddenLangs: CFG.hiddenLangs.includes(id) ? CFG.hiddenLangs : [...CFG.hiddenLangs, id],
+    ...(CFG.startLang === id ? { startLang: 'last' } : {}),
+  });
   log(`language removed from list: ${LANGS[id].app}`);
   return langInfo();
 }, { free: true, anyLang: true });
@@ -2124,8 +2195,7 @@ route('POST', '/api/lang/remove', (_, body) => {
 route('POST', '/api/lang/start', (_, body) => {
   const v = String(body.start || 'last');
   if (v !== 'last' && !mine().includes(v)) throw httpErr(400, '모르는 언어예요.');
-  if (v === 'last') delete CFG.startLang; else CFG.startLang = v;
-  writeCfg(CFG);
+  PREFS.set('startLang', v); // → applyPrefs가 CFG에
   return { start: CFG.startLang || 'last' };
 }, { free: true, anyLang: true });
 
@@ -2173,12 +2243,13 @@ aiRoute('POST', '/api/ai/chat', (_, body) => {
 });
 // ───────────────────────── 소리 (tts.mjs)
 // 기록 파일과 상관없음 (free). 언어는 지금 언어 또는 보낸 lang. 키는 화면으로 안 보냄
-const TTS = createTTS({ dir: DATA, vault: VAULT, log, lab: LAB });
+const TTS = createTTS({ dir: DATA, vault: VAULT, log, lab: LAB, shared: PREFS });
+PREFS.save(); // 예전 설정에서 옮겨 온 값을 settings.json에 (이미 같으면 안 씀)
 const ttsLang = (v) => LANGS[v] || L;
 const ttsRoute = (method, pattern, handler) => route(method, pattern, async (...a) => {
   try { return await handler(...a); } catch (e) { if (e instanceof TtsError) throw httpErr(e.status, e.message); throw e; }
 }, { free: true, anyLang: true });
-ttsRoute('GET', '/api/tts', (_, __, url) => ({ ...TTS.status(ttsLang(url.searchParams.get('lang'))), cache: TTS.cacheInfo(), lab: LAB }));
+ttsRoute('GET', '/api/tts', (_, __, url) => (refreshPrefs(), { ...TTS.status(ttsLang(url.searchParams.get('lang'))), cache: TTS.cacheInfo(), lab: LAB }));
 ttsRoute('PUT', '/api/tts', (_, body) => TTS.setSettings(body, ttsLang(body.lang)));
 ttsRoute('GET', '/api/tts/voices', async (_, __, url) => ({ voices: await TTS.voices(ttsLang(url.searchParams.get('lang'))) }));
 ttsRoute('DELETE', '/api/tts/cache', () => TTS.clearCache());
@@ -2539,6 +2610,7 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/boot.js') {
     if (STAGE) res.setHeader('x-dl-stage', STAGE);
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+    refreshPrefs();
     res.end(`export const BOOT_LANG = ${JSON.stringify(L.id)};\nexport const BOOT_START = ${JSON.stringify(CFG.startLang || 'last')};\nexport const BOOT_PICK = ${NEED_PICK};\nexport const BOOT_FP = ${JSON.stringify(APP_FP)};\n`
       + (LAB ? `export const LAB_HEADERS = ${JSON.stringify({ 'x-dl-lab': CFG.machineId, 'x-dl-time': CFG.labTime || 'real' })};\nexport const LAB_TIME = ${JSON.stringify(CFG.labTime || null)};\nexport const STAGE = ${JSON.stringify(STAGE)};\nexport const LAB_PC = ${JSON.stringify(LAB_PC)};\n` : ''));
     return;
@@ -2659,7 +2731,7 @@ server.on('error', (e) => {
 //   기록 파일·연동 표시를 내려놓은 뒤 새 서버를 띄우고 이 서버는 끝냄. 문법 오류면 예전 서버를 계속 씀
 // - 화면 파일만 바뀜: 버전(APP_FP)만 바꿈 → 화면이 알아채고 새로 고침
 // 서버가 import 하는 파일을 늘리면 SERVER_FILES에도 넣어야 함 (테스트가 확인)
-const SERVER_FILES = ['server.mjs', 'lab-seed.mjs', 'lab-store.mjs', 'public/lab-plan.js', 'public/lab-checks.js', 'chatgpt.mjs', 'tts.mjs', 'secret.mjs', 'audio.mjs', 'public/roman.js', 'public/translit.js', 'public/shared.js', 'public/dhcode.js', 'public/lang.js'];
+const SERVER_FILES = ['server.mjs', 'prefs.mjs', 'lab-seed.mjs', 'lab-store.mjs', 'public/lab-plan.js', 'public/lab-checks.js', 'chatgpt.mjs', 'tts.mjs', 'secret.mjs', 'audio.mjs', 'public/roman.js', 'public/translit.js', 'public/shared.js', 'public/dhcode.js', 'public/lang.js'];
 const WATCH_MS = Number(process.env.DAILYHINDI_WATCH_MS) || 5000;
 const clientFiles = () => { try { return fs.readdirSync(PUB).filter((f) => /\.(js|css|html)$/.test(f)).sort().map((f) => `public/${f}`); } catch { return []; } };
 function hashFiles(files) {

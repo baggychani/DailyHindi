@@ -1,4 +1,6 @@
 // 설정 > 테마: 라이트·다크·시스템·예약, 예약은 24시간 막대에서 라이트·다크 시작 시각을 끌어서 정함
+import { savePref } from './prefs.js';
+
 const T = () => window.appTheme;
 const MODES = [['light', '라이트'], ['dark', '다크'], ['system', '시스템'], ['time', '예약']];
 const STEP = 15, DAY = 1440;
@@ -118,7 +120,7 @@ export function bindThemeSettings(root) {
     if (m % DAY === v[1 - i] % DAY) return;
     v = i ? [v[0], m] : [m, v[1]];
     draw();
-    if (save) T()?.setSched(v[0], v[1]);
+    if (save) { T()?.setSched(v[0], v[1]); savePref('themeSched', [...v]); }
   };
   const at = (x) => {
     const r = track.getBoundingClientRect();
@@ -156,6 +158,7 @@ export function bindThemeSettings(root) {
       knobs[i].classList.remove('act');
       track.removeEventListener('pointermove', move);
       T()?.setSched(v[0], v[1]);
+      savePref('themeSched', [...v]);
     };
     track.addEventListener('pointermove', move);
     track.addEventListener('pointerup', up, { once: true });
@@ -175,6 +178,7 @@ export function bindThemeSettings(root) {
     const b = e.target.closest('[data-theme-pick]');
     if (!b) return;
     T()?.set(b.dataset.themePick);
+    savePref('theme', b.dataset.themePick);
     root.querySelectorAll('[data-theme-pick]').forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); });
     box.hidden = b.dataset.themePick !== 'time';
   });

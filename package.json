@@ -8,7 +8,10 @@
   "license": "UNLICENSED",
   "scripts": {
     "start": "node --no-warnings server.mjs",
-    "test": "node --no-warnings --test test/*.test.mjs"
+    "lab": "node --no-warnings server.mjs --lab",
+    "stage": "node stage.mjs",
+    "test": "node --no-warnings --test test/*.test.mjs",
+    "test:lab": "node --no-warnings --test test/lab.test.mjs"
   },
   "engines": {
     "node": ">=22.13"

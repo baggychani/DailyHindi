@@ -1,7 +1,7 @@
 // 기기 연동 화면: 프로필 상태 표시 · 설정 · 연동 창 · 다른 컴퓨터가 쓰는 중일 때 가림막
 // 모양은 "백업 불러오기" 창(.modal.rs)과 같은 톤: 제목 + 짧은 설명 + 줄 목록 + 아래 버튼
 import { esc, fmtDate } from './shared.js';
-import { BOOT_LANG } from './boot.js';
+import * as BOOT from './boot.js';
 import { LANGS } from './lang.js';
 import { langPickHTML } from './langmenu.js';
 import { safeReload } from './reload.js';
@@ -22,9 +22,9 @@ const GDRIVE_DL = 'https://www.google.com/drive/download/';
 export let sync = null;
 
 // 지금 언어: 서버가 준 boot.js에서 (화면 속성은 이 파일을 읽을 때 아직 안 정해져 있어서 쓰면 안 됨)
-const LANG = BOOT_LANG;
+const LANG = BOOT.BOOT_LANG;
 const j = async (method, url, body) => {
-  const r = await fetch(url, { method, headers: { 'x-dh-lang': LANG, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const r = await fetch(url, { method, headers: { ...BOOT.LAB_HEADERS, 'x-dh-lang': LANG, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
   if (r.headers.get('x-dh-lang-changed')) { safeReload(); throw new Error('lang'); }
   const text = await r.text();
   let json = null;
@@ -42,7 +42,7 @@ export async function loadSync() {
   const badge = $('#foot .sync-badge');
   if (badge) badge.outerHTML = syncBadgeHTML();
   const row = $('#set-sync');
-  if (row) {
+  if (row && !BOOT.LAB_HEADERS) {
     $('.sync-summary', row).innerHTML = syncSummary();
     $('button', row).textContent = syncAction();
   }
@@ -209,7 +209,17 @@ export function showSyncWall(info) {
   renderWall(info);
 }
 
-function renderWall(info) {
+export function previewSyncWall(state, finish) {
+  if (!BOOT.LAB_HEADERS) return;
+  const preview = document.createElement('div');
+  preview.className = 'sywall';
+  renderWall({ state, dir: 'Google Drive / 개발실', other: { name: '연습용 노트북', at: Date.now() } }, preview);
+  preview.onclick = e => { if (e.target.closest('button')) finish(); };
+  document.body.append(preview);
+  return () => preview.remove();
+}
+
+function renderWall(info, target = wall) {
   const waitedLong = Date.now() - wallSince > 20000;
   const prov = esc(providerOf(info.dir));
   let icon = I.cloud, body;
@@ -238,14 +248,21 @@ function renderWall(info) {
       <div class="sy-rec">백업 찾는 중…</div>`;
     loadRecover();
   } else if (info.state === 'pick') {
+    if (target.querySelector('.sy-pick')) return; // 주기적인 상태 확인 중에도 작성 중인 별명 보존
     // 처음 켬: 어느 언어도 기본이 아니라서 고르게 함 (언어 추가와 같은 줄). 고른 언어 하나만 메뉴에 들어감
-    wall.innerHTML = `<div class="sywall-card sy-pick">
-      <h2>어떤 언어를 공부할까요?</h2>
-      <p>다른 언어는 나중에 왼쪽 위에서 더할 수 있어요.</p>
+    target.innerHTML = `<div class="sywall-card sy-pick">
+      <div class="book-kicker">DailyLanguages</div>
+      <h2>내 문장으로 만드는 첫 교재</h2>
+      <p>기억하고 싶은 문장을 모으고 단어를 눌러 뜻을 적어 보세요. 하루 다섯 문장, 한 문장부터 시작해도 좋아요.</p>
+      <label>별명 <small>선택 · 나중에 변경 가능</small>
+        <input maxlength="30" autocomplete="off" placeholder="어떻게 불러 드릴까요?"></label>
+      <b>어떤 언어를 공부할까요?</b>
+      <p>언어를 고르면 바로 시작해요. 나중에 더 추가할 수 있어요.</p>
+      <p role="alert"></p>
       ${langPickHTML(Object.values(LANGS))}</div>`;
     return;
   } else body = '<h2>여는 중…</h2>';
-  wall.innerHTML = `<div class="sywall-card"><span class="sy-big ${info.state === 'missing' || info.state === 'broken' ? 'warn' : ''}">${icon}</span>${body}</div>`;
+  target.innerHTML = `<div class="sywall-card"><span class="sy-big ${info.state === 'missing' || info.state === 'broken' ? 'warn' : ''}">${icon}</span>${body}</div>`;
 }
 
 /** 손상: 가장 최근의 정상 백업을 보여 주고 되돌리기 */
@@ -282,8 +299,15 @@ async function onWallClick(e) {
   if (!b) return;
   if (b.dataset.pick) {
     wall.querySelectorAll('button').forEach((x) => (x.disabled = true));
-    try { await j('POST', '/api/lang', { lang: b.dataset.pick }); clearInterval(wallTimer); location.reload(); }
-    catch { wall.querySelectorAll('button').forEach((x) => (x.disabled = false)); }
+    try {
+      await j('POST', '/api/lang', { lang: b.dataset.pick, first: true, nickname: wall.querySelector('input').value });
+      document.dispatchEvent(new CustomEvent('study-step', { detail: 'language' }));
+      clearInterval(wallTimer);
+      location.reload();
+    } catch (e) {
+      wall.querySelector('[role=alert]').textContent = e.message;
+      wall.querySelectorAll('button').forEach((x) => (x.disabled = false));
+    }
     return;
   }
   if (b.hasAttribute('data-retry')) { b.disabled = true; await checkWall(); b.disabled = false; return; }

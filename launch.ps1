@@ -1,16 +1,19 @@
 ﻿# DailyLanguages launcher: wait for the local server before opening the app window.
+param([switch]$Lab, [switch]$Stage)
+if ($Stage) { $Lab = $true }
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$port = 5178
+$port = if ($Stage) { 5180 } elseif ($Lab) { 5179 } else { 5178 }
 $url = "http://127.0.0.1:$port/"
-$data = Join-Path $root 'data'
-$serverLog = Join-Path $data 'server.log'
+$data = Join-Path $root $(if ($Lab) { 'sandbox' } else { 'data' })
+$serverLog = Join-Path $data $(if ($Lab) { 'data\server.log' } else { 'server.log' })
 $errorLog = Join-Path $data 'launch-error.log'
 
 function Test-Up {
   try {
     $response = Invoke-WebRequest -UseBasicParsing -TimeoutSec 1 -Uri ($url + 'api/ping') -ErrorAction Stop
     $ping = $response.Content | ConvertFrom-Json -ErrorAction Stop
-    return $response.StatusCode -eq 200 -and $ping.ok -eq $true -and $ping.app -in @('DailyLanguages', 'DailyHindi')
+    if ($Stage -and $ping.stage -ne (Split-Path -Leaf $root)) { return $false }
+    return $response.StatusCode -eq 200 -and $ping.ok -eq $true -and $ping.app -in @('DailyLanguages', 'DailyHindi') -and [bool]$ping.lab -eq [bool]$Lab
   } catch { return $false }
 }
 
@@ -33,10 +36,19 @@ if (-not (Test-Up)) {
       throw "Node.js 22.13 이상이 필요합니다. 현재 버전 $versionText"
     }
 
+    if ($Lab -and (Test-Path -LiteralPath $data) -and ((Get-Item -LiteralPath $data).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      throw '개발실에는 연결된 폴더를 사용할 수 없어요.'
+    }
     New-Item -ItemType Directory -Path $data -Force -ErrorAction Stop | Out-Null
     $env:PORT = [string]$port
     $serverPath = Join-Path $root 'server.mjs'
     $serverArgs = @('--no-warnings', ('"' + $serverPath + '"'))
+    if ($Lab) { $serverArgs += '--lab' }
+    if ($Stage) {
+      $serverArgs += '--stage'
+      $env:DAILYHINDI_IDLE_MS = '5000'
+      $env:DAILYHINDI_IDLE_TICK_MS = '2000'
+    }
     $process = Start-Process -FilePath $node -ArgumentList $serverArgs -WorkingDirectory $root -WindowStyle Hidden -RedirectStandardError $errorLog -PassThru -ErrorAction Stop
   } catch {
     Show-LaunchError ("서버를 시작하지 못했습니다." + [Environment]::NewLine + $_.Exception.Message)
@@ -62,6 +74,7 @@ if (-not (Test-Up)) {
       $detail = @(Get-Content -LiteralPath $serverLog -Encoding UTF8 -Tail 2 -ErrorAction SilentlyContinue) -join [Environment]::NewLine
     }
     $message = @($reason, $detail, '', '오류 로그', $errorLog, '', '서버 로그', $serverLog) -join [Environment]::NewLine
+    if ($Stage) { $message = "이전 배포 검수 창이 열려 있다면 닫고 10초 뒤 다시 실행하세요." + [Environment]::NewLine + $message }
     Show-LaunchError $message
     exit 1
   }

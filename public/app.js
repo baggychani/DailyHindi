@@ -1,4 +1,4 @@
-import { VERSION, lastOpenStr, wordsOf, parsePaste, renderHindi, esc, fmtDate, weekday, todayStr, noteToHTML, noteToPlain, tagList, remapNoteChips, setHtmlLang } from './shared.js';
+import { VERSION, lastOpenStr, wordsOf, parsePaste, renderHindi, esc, fmtDate, weekday, todayStr, noteToHTML, noteToPlain, tagList, remapNoteChips, setHtmlLang, setStudyTime } from './shared.js';
 import * as BOOT from './boot.js'; // 이름으로 꺼내면 예전 서버의 boot.js에 없는 값 하나로 화면 전체가 멈춤
 import { langOf, APP_NAME } from './lang.js';
 import { initLangMenu, langSettingsHTML, bindLangSettings, titleLangHTML, bindTitleLang } from './langmenu.js';
@@ -11,36 +11,66 @@ import { loadSync, syncSettingsHTML, openSyncModal, showSyncWall, releaseOnClose
 import { drawMarks, hasMark, drawBand, applyBreakSpace, drawGaps, fitGloss } from './marks.js';
 import { parseCode, toCode, promptFor, planApply, exampleCode } from './dhcode.js';
 import { themeSettingsHTML, bindThemeSettings } from './themeset.js';
-import { profileButton, loadProfile, identitySettings, bindIdentity } from './profile.js';
+import { profileButton, loadProfile, identitySettings, bindIdentity, currentNickname } from './profile.js';
+import { bookHTML, createGuide, trackStudy } from './book.js';
 import { ttsSettingsHTML, bindTTSSettings, makeLabel } from './ttsset.js';
 import { loadTTS, ttsState, speak, playFile, stopSpeak, nowPlaying, onNow, needsVoiceFile } from './tts.js';
 import { renderAudioPage } from './audiopage.js';
 import { ai, initAI, loadAI, syncAI, toggleAI, aiSelect, askForCode, askAboutSentence, settingsHTML as aiSettingsHTML, bindSettings as bindAISettings, AI_ICON } from './ai.js';
 
 const { BOOT_LANG, BOOT_START, BOOT_PICK, BOOT_FP } = BOOT;
+if (BOOT.LAB_HEADERS) setStudyTime(BOOT.LAB_TIME);
 
 // 지금 언어 (lang.js). 힌디어 전용이던 것은 전부 L에서
 const L = langOf(BOOT_LANG), E = L.ex;
 setHtmlLang(L.html);
 document.documentElement.dataset.lang = L.id;
 document.title = `${APP_NAME} - ${L.name}를 하루에 5문장씩`; // 앱은 하나, 언어는 그 안의 공간 (DailyHindi 같은 이름은 파일 이름에만)
-initLangMenu(L, { beforeSwitch: (task) => withSavedNotes(task) });
+initLangMenu(L, { beforeSwitch: (task) => withSavedNotes(task), headers: BOOT.LAB_HEADERS });
+let simulation = '';
+const labCheck = BOOT.LAB_HEADERS && document.documentElement.dataset.labCheck;
+if (labCheck) {
+  window.appTheme.set(labCheck === 'dark' ? 'dark' : 'light');
+  const style = document.createElement('style');
+  style.textContent = '*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}';
+  document.head.append(style);
+}
+if (BOOT.LAB_HEADERS && !labCheck) import('./lab.js').then(({ initLab }) => initLab(BOOT.LAB_HEADERS, BOOT.LAB_TIME, withSavedNotes, mode => {
+  const old = simulation;
+  simulation = mode;
+  if (old === 'save') { retryNotes(); retrySaves(); }
+  if (old === 'empty' && state.route.name === 'search') go();
+  if (mode === 'empty') {
+    const hash = '#/search?q=' + encodeURIComponent('연습');
+    if (location.hash === hash) go(); else location.hash = hash;
+  }
+  if (mode.startsWith('ai-') || mode === 'offline' || old.startsWith('ai-') || old === 'offline') {
+    loadAI().then(() => { if (mode && mode === simulation && (mode.startsWith('ai-') || mode === 'offline')) toggleAI(true); });
+  }
+}));
 
 const main = $('#main');
 const pop = $('#pop');
 
 const state = { days: [], stats: null, day: null, route: {} };
+const guide = createGuide({ api, lang: L, nickname: currentNickname, state });
 let phState = null; // 열려 있는 구 뜻 팝업 { sid, id, gloss, note }
 
 // ───────────────────────── api
 async function api(method, url, body) {
+  if (simulation === 'empty' && url.startsWith('/api/search?')) return { items: [] };
+  if (simulation === 'save' && method !== 'GET') {
+    const msg = '저장 실패 실험 중이에요. 상단에서 실험을 끝낸 뒤 다시 저장하세요.';
+    toast(msg);
+    throw Object.assign(new Error(msg), { status: 503 });
+  }
   let r;
   const file = body instanceof Blob || body instanceof ArrayBuffer; // 파일 그대로 보내기 (불러오기)
   const json = body && !file ? JSON.stringify(body) : null;
   try {
     r = await fetch(url, {
       method,
-      headers: { 'x-dh-lang': L.id, ...(body ? { 'content-type': file ? 'application/octet-stream' : 'application/json' } : {}) },
+      headers: { ...BOOT.LAB_HEADERS, 'x-dh-lang': L.id, ...(body ? { 'content-type': file ? 'application/octet-stream' : 'application/json' } : {}) },
       body: body ? (file ? body : json) : undefined,
       keepalive: !!json && new TextEncoder().encode(json).length < 60000, // 한글도 바이트 단위로 계산
     });
@@ -98,6 +128,7 @@ function parseRoute() {
   if (h.startsWith('/search')) return { name: 'search', q: new URLSearchParams(h.split('?')[1] || '').get('q') || '' };
   if (h.startsWith('/vocab')) return { name: 'vocab' };
   if (h === '/saved') return { name: 'saved' };
+  if (h === '/book') return { name: 'book' };
   if (h === '/audio' || h === '/settings/ai/tts/files') return { name: 'audio' };
   if (h.startsWith('/help')) return { name: 'help' };
   if (h === '/settings' || h.startsWith('/settings/')) {
@@ -131,7 +162,16 @@ async function go() {
   closePhrase();
   clearSelection();
   state.route = parseRoute();
-  if (state.route.name === 'help') {
+  guide.clear();
+  if (state.route.name === 'book') {
+    await saving;
+    const { days, stats } = await api('GET', '/api/days');
+    if (stale(my)) return;
+    main.innerHTML = bookHTML(L, days, stats, currentNickname());
+    main.scrollTop = 0;
+    $('#book-tour').onclick = guide.replay;
+    trackStudy('book');
+  } else if (state.route.name === 'help') {
     renderHelp();
   } else if (state.route.name === 'settings') {
     await renderSettings(my);
@@ -196,11 +236,14 @@ window.addEventListener('hashchange', go);
 // ───────────────────────── sidebar
 async function loadDays() {
   const r = await api('GET', '/api/days');
+  state.guide = r.guide;
+  guide.progress(state.stats, r.stats);
   state.days = r.days;
   // 오늘 5문장을 채운 바로 그 순간에만 점화 애니메이션 (다른 언어로 이미 켜져 있으면 그대로)
   if (state.stats && !state.stats.done && r.stats.done) state.ignite = true;
   state.stats = r.stats;
   renderSide();
+  guide.draw();
 }
 
 function renderSide() {
@@ -210,6 +253,8 @@ function renderSide() {
   $('#goToday').classList.toggle('on', cur === today);
   $('#goVocab').classList.toggle('on', state.route.name === 'vocab');
   $('#goSaved').classList.toggle('on', state.route.name === 'saved');
+  $('#goBook').classList.toggle('on', state.route.name === 'book');
+  $('#bookCount').textContent = state.stats?.sentences || '';
   $('#goHelp').classList.toggle('on', state.route.name === 'help');
   $('#goSettings').classList.toggle('on', state.route.name === 'settings' || state.route.name === 'audio'); // TTS 파일 관리는 설정 안
   $('#vocabLabel').textContent = state.stats?.words || '';
@@ -276,6 +321,7 @@ $('#days').addEventListener('click', (e) => {
 $('#goToday').addEventListener('click', () => (location.hash = `/day/${todayStr()}`));
 $('#goVocab').addEventListener('click', () => (location.hash = '/vocab'));
 $('#goSaved').addEventListener('click', () => (location.hash = '/saved'));
+$('#goBook').addEventListener('click', () => (location.hash = '/book'));
 $('#goHelp').addEventListener('click', () => (location.hash = '/help'));
 $('#goSettings').addEventListener('click', () => (location.hash = '/settings'));
 // 날짜 고르기: 오늘까지만 (앱을 켜 둔 채 날이 바뀔 수 있으니 열 때마다 다시 정함)
@@ -401,6 +447,7 @@ function renderDay() {
           <svg viewBox="0 0 16 16" width="14" height="14"><path d="M4 1.8h5.2L12.4 5v9.2H4z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M9 1.8V5.3h3.4" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
           PDF 생성</button>
       </div>
+      <section id="day-guide" hidden></section>
       <div id="sents">${d.sentences.map(sentHTML).join('')}</div>
       <div id="pastebox">${n ? ADD_ROW : pasteHTML(true)}</div>
     </div>`;
@@ -411,6 +458,7 @@ function renderDay() {
   drawAllLinks();
   refreshMemoLinks();
   bindPaste();
+  guide.draw();
   syncAI();
 }
 
@@ -497,6 +545,8 @@ async function makeSentAudio(sid, voice = makeV()) {
 /** 재생 중 카드에 보일 것: 어느 날 몇 번 문장인지 (그날 안의 번호 — 문장 옆 숫자·TTS 파일 화면과 같게) */
 const sentInfo = (s) => ({ sid: s.id, date: state.day.date, n: state.day.sentences.indexOf(s) + 1, text: s.hi, from: 'day' });
 async function onSpeak(sid) {
+  if (simulation === 'voice' || simulation === 'offline') return toast('음성을 만들지 못했어요. 연결을 확인한 뒤 다시 시도하세요.');
+  if (simulation === 'key') return toast('음성 서비스 API 키가 없어요. 개발실에는 실제 키를 입력하지 마세요.');
   const s = findSent(sid);
   if (!s?.hi.trim()) return;
   const p = pickAudio(s), info = sentInfo(s);
@@ -574,6 +624,7 @@ async function renderSettings(my) {
       if (stale(my)) return;
       panel.innerHTML = identitySettings(info) + syncSettingsHTML();
       $('#set-sync button', panel).onclick = () => openSyncModal({ beforeSwitch: task => withSavedNotes(task) });
+      if (BOOT.LAB_HEADERS) $('#set-sync', panel).textContent = '개발실에서는 기기를 연동하지 않아요. 테스트 기록은 이 컴퓨터에만 저장돼요.';
       bindIdentity(panel, { api, toast });
     } else if (active === 'appearance') {
       panel.innerHTML = themeSettingsHTML();
@@ -584,6 +635,10 @@ async function renderSettings(my) {
       panel.innerHTML = langSettingsHTML(langs, L);
       bindLangSettings(panel, { api, toast, L });
     } else if (active === 'ai') {
+      if (BOOT.LAB_HEADERS) {
+        panel.innerHTML = '<section class="set" id="set-tts"><h2>AI와 음성</h2><p>개발실에서는 로그인, API 키 등록, 음성 생성과 재생을 꺼 두었어요. 실제 계정이나 이용료에 영향을 주지 않아요.</p></section>';
+        return;
+      }
       panel.innerHTML = aiSettingsHTML() + ttsSettingsHTML();
       bindAISettings(panel);
       const ready = bindTTSSettings(panel, { api, L });
@@ -626,6 +681,7 @@ async function toggleBookmark(button) {
   button.disabled = true;
   try {
     const { saved_at } = await api('PUT', `/api/sentences/${id}/saved`, { saved });
+    if (saved_at && state.route.name === 'day') guide.saved();
     const s = findSent(id);
     if (s) s.saved_at = saved_at;
     if (state.route.name === 'saved') {
@@ -1161,11 +1217,11 @@ function bindPaste() {
       toast('저장했어요');
     } catch { go.disabled = false; }
   });
-  ta.focus();
+  if (!state.guide || box.classList.contains('closable')) ta.focus();
 }
 
 // 초안은 화면과 따로 보관하고, 같은 문장의 저장은 한 번에 하나씩 보냄.
-const NOTE_DRAFTS_KEY = `${L.app.toLowerCase()}-note-drafts`; // 언어마다 따로 (힌디어는 예전 이름 dailyhindi-note-drafts 그대로)
+const NOTE_DRAFTS_KEY = `${L.app.toLowerCase()}-note-drafts` + (BOOT.LAB_HEADERS?.['x-dl-lab'] || ''); // 초기화 전 초안도 분리
 const noteSavers = new Map();
 try {
   for (const [sid, base, text, attempts] of JSON.parse(sessionStorage.getItem(NOTE_DRAFTS_KEY) || '[]')) {
@@ -1295,7 +1351,7 @@ const flushAll = () => {
   retryNotes(); saveWordSoon.flush(); saveRomSoon.flush();
   if (phState) { savePhraseSoon.cancel(); savePhrase({ ...phState }, false); }
 };
-addEventListener('pagehide', () => { flushAll(); releaseOnClose(); navigator.sendBeacon?.('/api/bye'); }); // 창을 닫으면 서버가 45분 뒤 꺼짐
+if (!labCheck) addEventListener('pagehide', () => { flushAll(); releaseOnClose(); navigator.sendBeacon?.('/api/bye'); }); // 창을 닫으면 서버가 45분 뒤 꺼짐
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushAll(); });
 addEventListener('online', () => { retryNotes(); retrySaves(); });
 
@@ -1436,6 +1492,7 @@ async function openPop(sid, idx, el) {
   const s = findSent(sid);
   const tok = wordsOf(s.hi).find((t) => t.idx === idx);
   if (!tok) return;
+  guide.word();
   const a = s.words.find((w) => w.idx === idx) || { idx, gender: null, gloss: '', note: '', lemma: '', tags: '' };
   const romAuto = romanizeWord(tok.text);
   const romNow = state.day.pron?.[tok.text] || romAuto;
@@ -2380,6 +2437,7 @@ $('#toast').addEventListener('click', async (e) => {
 // ───────────────────────── ChatGPT 패널 (ai.js)
 initAI({
   L, api, toast,
+  labMode: BOOT.LAB_HEADERS ? () => simulation : null,
   getDay: () => (state.route.name === 'day' && state.day?.date === state.route.date ? state.day : null),
   openCode: (sid, opts) => openCodeModal(sid, opts),
   dayChanged: (day) => { refreshCurrentDay(day, navSeq); loadDays(); }, // ChatGPT 답의 문장을 넣었을 때
@@ -2436,9 +2494,16 @@ setInterval(() => fetch('/api/ping').then((r) => {
 // 바로가기로 켬(?start): 시작 언어를 정해 뒀고 지금과 다르면 그 언어로 바꾸고 다시 불러옴 (서버가 이미 켜져 있던 경우)
 const startReq = new URLSearchParams(location.search).has('start');
 if (startReq) history.replaceState(null, '', location.pathname + location.hash);
-const boot = () => Promise.all([loadSync(), loadProfile(api)]).finally(() => { loadDays(); go(); });
+const boot = () => Promise.all([loadSync(), loadProfile(api)]).finally(() => {
+  const days = loadDays(), view = go();
+  if (labCheck) Promise.all([days, view]).then(async () => {
+    await document.fonts.ready;
+    await Promise.allSettled([...document.images].map(img => img.decode()));
+    requestAnimationFrame(() => requestAnimationFrame(() => { document.body.dataset.checkReady = 'yes'; }));
+  }).catch(() => { document.body.dataset.checkReady = 'error'; });
+});
 if (startReq && !BOOT_PICK && BOOT_START !== 'last' && BOOT_START !== L.id) {
   // 반복 막기를 거쳐 새로 고침 (막히면 지금 언어 그대로 열어 둠)
-  fetch('/api/lang', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ lang: BOOT_START }) })
+  fetch('/api/lang', { method: 'POST', headers: { ...BOOT.LAB_HEADERS, 'content-type': 'application/json' }, body: JSON.stringify({ lang: BOOT_START }) })
     .finally(() => { if (!safeReload()) boot(); });
 } else boot();

@@ -7,6 +7,7 @@
   <link rel="icon" href="/icon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="/fonts/fonts.css" />
   <link rel="stylesheet" href="/app.css" />
+  <link rel="stylesheet" href="/book.css" />
   <script src="/theme.js"></script>
 </head>
 <body>
@@ -23,6 +24,10 @@
     <button class="nav" id="goVocab">
       <svg viewBox="0 0 16 16" width="15" height="15"><path d="M3 2.4h7.6a1.6 1.6 0 0 1 1.6 1.6v9.6H4.6A1.6 1.6 0 0 1 3 12z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M3 12a1.6 1.6 0 0 1 1.6-1.6h7.6M5.8 5.2h3.8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" fill="none"/></svg>
       <span>단어장</span><span class="kbd" id="vocabLabel"></span>
+    </button>
+    <button class="nav" id="goBook">
+      <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><path d="M8 4Q5 2 1 3v10q4-1 7 1 3-2 7-1V3Q11 2 8 4v10"/></svg>
+      <span>내 교재</span><span class="kbd" id="bookCount"></span>
     </button>
     <button class="nav" id="goSaved">
       <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="m8 1.5 2 4.1 4.5.7-3.2 3.2.7 4.5L8 11.9 4 14l.7-4.5-3.2-3.2 4.5-.7z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>

@@ -14,13 +14,30 @@ import { createChatGPT, AiError, CALLBACK_PATH, browserCandidates } from './chat
 import { createTTS, TtsError, cleanText } from './tts.mjs';
 import { fileNameOf, withId3 } from './audio.mjs';
 import { createVault } from './secret.mjs';
+import { setStudyTime, studyNow } from './public/shared.js';
+import { minute, validMinute, plan } from './public/lab-plan.js';
+import { seed } from './lab-seed.mjs';
+import { labStore } from './lab-store.mjs';
+import { checkPlan } from './public/lab-checks.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUB = path.join(ROOT, 'public');
 // DAILYHINDI_DATA: 다른 데이터 폴더로 실행 (자동 테스트가 진짜 데이터를 건드리지 않게)
-const DATA = process.env.DAILYHINDI_DATA ? path.resolve(process.env.DAILYHINDI_DATA) : path.join(ROOT, 'data');
-const PDF_DIR = process.env.DAILYHINDI_DATA ? path.join(DATA, 'pdf') : path.join(ROOT, 'pdf');
-const PORT = Number(process.env.PORT || 5178);
+const LAB = process.argv.includes('--lab');
+const STAGE = LAB && process.argv.includes('--stage') ? path.basename(ROOT) : null;
+const LAB_ROOT = path.join(ROOT, 'sandbox');
+const PORT = Number(process.env.PORT || (STAGE ? 5180 : LAB ? 5179 : 5178));
+if ((STAGE && PORT !== 5180) || (!STAGE && PORT === 5180)) throw Error('배포 검수 전용 포트를 확인해 주세요.');
+if ((LAB && PORT === 5178) || (!LAB && PORT === 5179)) throw Error('학습용과 개발실의 포트를 구분해 주세요.');
+const DATA = LAB ? path.join(LAB_ROOT, 'data')
+  : process.env.DAILYHINDI_DATA ? path.resolve(process.env.DAILYHINDI_DATA) : path.join(ROOT, 'data');
+const PDF_DIR = LAB || process.env.DAILYHINDI_DATA ? path.join(DATA, 'pdf') : path.join(ROOT, 'pdf');
+function checkLabPaths() {
+  for (const dir of [LAB_ROOT, DATA, PDF_DIR, path.join(LAB_ROOT, 'previous')]) {
+    if (fs.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) throw Error('개발실에는 연결된 폴더를 사용할 수 없어요.');
+  }
+}
+if (LAB) checkLabPaths();
 // 서버 자동 종료: 앱 창을 닫고(화면이 "닫았어요"를 보냄) 45분 지나면.
 // 창이 열려 있는데 조용한 것(노트북 잠자기·브라우저가 가려진 창을 재움)은 꺼지지 않음 — 돌아왔을 때 "연결 끊김"이 뜨지 않게.
 // 브라우저가 갑자기 죽어 "닫았어요"가 못 온 경우를 위해 하루 넘게 아무 신호가 없으면 끔
@@ -51,6 +68,8 @@ const writeAtomic = (file, text) => { const tmp = `${file}.${process.pid}.tmp`; 
 // 설정이 깨지면 기기 연동 폴더·언어 설정을 잃으므로 꼭 한 번에
 const writeCfg = (c) => writeAtomic(CONFIG, JSON.stringify(c, null, 2));
 const CFG = readCfg();
+if (LAB) delete CFG.dataDir; // 복사해 온 설정도 실제 연동 폴더를 열 수 없게 함
+if (LAB) setStudyTime(validMinute(CFG.labTime) ? CFG.labTime : null);
 if (!/^[a-f0-9-]{36}$/i.test(CFG.machineId)) { CFG.machineId = randomUUID(); writeCfg(CFG); }
 
 // ───────────────────────── DB
@@ -174,6 +193,10 @@ function guardOpen() {
 function openDb() {
   guardOpen();
   db = new DatabaseSync(DB_PATH);
+  initSchema(db, L);
+  Q = prepareQueries(db);
+}
+function initSchema(db, L) {
   db.exec(`
     PRAGMA journal_mode = DELETE; -- 파일 하나(hindi.db)에 전부. 복사만으로 백업 가능
     PRAGMA foreign_keys = ON;
@@ -339,7 +362,9 @@ function openDb() {
   addCol('ai_chats', 'revision', `TEXT NOT NULL DEFAULT ''`);
   db.exec(`UPDATE ai_chats SET revision = lower(hex(randomblob(16))) WHERE revision = ''`);
 
-  Q = {
+}
+function prepareQueries(db) {
+  return {
     pronAll: db.prepare(`SELECT surface, rom FROM pron`),
     pronSet: db.prepare(`INSERT INTO pron (surface, rom) VALUES (?, ?) ON CONFLICT (surface) DO UPDATE SET rom = excluded.rom`),
     pronDel: db.prepare(`DELETE FROM pron WHERE surface = ?`),
@@ -353,7 +378,7 @@ function openDb() {
     before: db.prepare(`SELECT COUNT(*) AS c FROM sentences WHERE date < ?`),
     daysBefore: db.prepare(`SELECT COUNT(DISTINCT date) AS c FROM sentences WHERE date < ?`),
     maxPos: db.prepare(`SELECT COALESCE(MAX(pos), 0) AS m FROM sentences WHERE date = ?`),
-    insert: db.prepare(`INSERT INTO sentences (date, pos, ko, hi) VALUES (?, ?, ?, ?)`),
+    insert: db.prepare(`INSERT INTO sentences (date, pos, ko, hi, created_at) VALUES (?, ?, ?, ?, COALESCE(?,datetime('now','localtime')))`),
     get: db.prepare(`SELECT * FROM sentences WHERE id = ?`),
     del: db.prepare(`DELETE FROM sentences WHERE id = ?`),
     audioFor: db.prepare(`SELECT * FROM audio WHERE sentence_id IN (SELECT value FROM json_each(?))`),
@@ -631,7 +656,7 @@ function stats() {
 
   // 연속: 오늘 완료했으면 오늘부터, 아직이면 어제부터 거꾸로 (오늘 안 했다고 바로 끊기진 않음)
   let streak = 0;
-  const d = new Date();
+  const d = studyNow();
   if (!full(today)) d.setDate(d.getDate() - 1);
   while (full(todayStr(d))) { streak++; d.setDate(d.getDate() - 1); }
 
@@ -644,7 +669,7 @@ function stats() {
   }
 
   // 이번 주 (월~일). st·by는 모든 언어, n은 지금 언어
-  const mon = new Date();
+  const mon = studyNow();
   mon.setDate(mon.getDate() - ((mon.getDay() + 6) % 7));
   const week = Array.from({ length: 7 }, (_, i) => {
     const x = new Date(mon);
@@ -675,20 +700,12 @@ function queuePdf(lang, day, opts) {
   return job.finally(() => { if (pdfJobs.get(key) === job) pdfJobs.delete(key); });
 }
 
-/** 인쇄 페이지가 준비되고 PDF가 완성된 뒤에만 출력 파일을 교체함. */
-async function makePdf(lang, day, opts, keepSeparate) {
+/** PDF와 개발실 검수에 각각 별도의 임시 브라우저 프로필을 사용한다. */
+async function withRenderBrowser(render) {
   const browser = findBrowser();
   if (!browser) throw httpErr(500, 'Edge 또는 Chrome을 찾을 수 없어요.');
-  const { date } = day;
-  const profile = fs.mkdtempSync(path.join(DATA, '.pdf-'));
+  const profile = fs.mkdtempSync(path.join(DATA, '.render-'));
   const portFile = path.join(profile, 'DevToolsActivePort');
-  const id = randomUUID();
-  const tmp = path.join(PDF_DIR, '.' + date + '-' + id + '.tmp');
-  const fallback = path.join(PDF_DIR, `${lang.app}-${date}_${id.slice(0, 8)}.pdf`);
-  let out = keepSeparate ? fallback : path.join(PDF_DIR, `${lang.app}-${date}.pdf`);
-  const qs = new URLSearchParams({ ...opts, date, lang: lang.id, job: id, preview: '0' });
-  const url = 'http://127.0.0.1:' + PORT + '/print.html?' + qs;
-
   const closed = new AbortController();
   const signal = AbortSignal.any([AbortSignal.timeout(45000), closed.signal]);
   const bounded = (work) => new Promise((resolve, reject) => {
@@ -701,7 +718,6 @@ async function makePdf(lang, day, opts, keepSeparate) {
   });
 
   let proc, ws;
-  pdfInputs.set(id, day);
   try {
     proc = spawn(browser, [
       '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
@@ -742,20 +758,42 @@ async function makePdf(lang, day, opts, keepSeparate) {
       })).finally(() => pending.delete(id));
     }
 
-    await cdp('Emulation.setEmulatedMedia', { media: 'print' });
-    const navigation = await cdp('Page.navigate', { url });
-    if (navigation.errorText) throw new Error('인쇄 페이지를 열지 못했어요.');
-    for (;;) {
-      const result = await cdp('Runtime.evaluate', {
-        expression: "({ready: document.body?.dataset.ready, error: document.body?.dataset.error})",
-        returnByValue: true,
+    return await render(cdp);
+  } finally {
+    try { ws?.close(); } catch {}
+    proc?.kill();
+    fs.promises.rm(profile, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 })
+      .catch((error) => log('렌더링 브라우저 프로필 정리 실패', error.message));
+  }
+}
+
+async function makePdf(lang, day, opts, keepSeparate) {
+  const { date } = day;
+  const id = randomUUID();
+  const tmp = path.join(PDF_DIR, '.' + date + '-' + id + '.tmp');
+  const fallback = path.join(PDF_DIR, `${lang.app}-${date}_${id.slice(0, 8)}.pdf`);
+  let out = keepSeparate ? fallback : path.join(PDF_DIR, `${lang.app}-${date}.pdf`);
+  const qs = new URLSearchParams({ ...opts, date, lang: lang.id, job: id, preview: '0' });
+  const url = 'http://127.0.0.1:' + PORT + '/print.html?' + qs;
+
+  pdfInputs.set(id, day);
+  try {
+    const { data } = await withRenderBrowser(async cdp => {
+      await cdp('Emulation.setEmulatedMedia', { media: 'print' });
+      const navigation = await cdp('Page.navigate', { url });
+      if (navigation.errorText) throw new Error('인쇄 페이지를 열지 못했어요.');
+      for (;;) {
+        const result = await cdp('Runtime.evaluate', {
+          expression: "({ready: document.body?.dataset.ready, error: document.body?.dataset.error})",
+          returnByValue: true,
+        });
+        if (result.result?.value?.error) throw new Error(result.result.value.error);
+        if (result.result?.value?.ready === '1') break;
+        await sleep(100);
+      }
+      return await cdp('Page.printToPDF', {
+        preferCSSPageSize: true, printBackground: true, marginTop: 0, marginBottom: 0, marginLeft: 0, marginRight: 0,
       });
-      if (result.result?.value?.error) throw new Error(result.result.value.error);
-      if (result.result?.value?.ready === '1') break;
-      await sleep(100);
-    }
-    const { data } = await cdp('Page.printToPDF', {
-      preferCSSPageSize: true, printBackground: true, marginTop: 0, marginBottom: 0, marginLeft: 0, marginRight: 0,
     });
     const pdf = Buffer.from(data, 'base64');
     if (pdf.subarray(0, 5).toString() !== '%PDF-') throw new Error('PDF 데이터를 받지 못했어요.');
@@ -772,11 +810,7 @@ async function makePdf(lang, day, opts, keepSeparate) {
     throw httpErr(500, 'PDF 생성 실패: ' + message);
   } finally {
     pdfInputs.delete(id);
-    try { ws?.close(); } catch {}
-    proc?.kill();
     try { fs.rmSync(tmp, { force: true }); } catch (error) { log('PDF 임시 파일 정리 실패', error.message); }
-    fs.promises.rm(profile, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 })
-      .catch((error) => log('PDF 브라우저 프로필 정리 실패', error.message));
   }
 }
 const openPath = (p) => spawn('explorer.exe', [p], { detached: true, stdio: 'ignore' }).unref();
@@ -802,8 +836,12 @@ route('POST', '/api/csp-report', (_, body) => {
   return { ok: true };
 }, { free: true, anyLang: true });
 // fp: 앱 파일 버전 (화면이 자기 버전과 다르면 새로 고침) · pid: 테스트가 새로 켜진 서버를 확인·정리할 때
-route('GET', '/api/ping', () => ({ ok: true, app: APP_NAME, lang: L.id, fp: APP_FP, pid: process.pid }), { free: true, anyLang: true });
-route('GET', '/api/days', () => ({ days: Q.days.all().map((r) => ({ ...r })), stats: stats() }));
+route('GET', '/api/ping', () => ({ ok: true, app: APP_NAME, lang: L.id, fp: APP_FP, pid: process.pid, lab: LAB, stage: STAGE }), { free: true, anyLang: true });
+route('GET', '/api/days', () => ({ days: Q.days.all().map((r) => ({ ...r })), stats: stats(), guide: CFG.guide === true }));
+route('POST', '/api/guide/done', () => {
+  if (CFG.guide) { writeCfg({ ...CFG, guide: false }); CFG.guide = false; }
+  return { ok: true };
+});
 route('GET', '/api/saved', () => ({ items: Q.saved.all() }));
 
 route('PUT', '/api/sentences/:id/saved', ({ id }, body) => {
@@ -825,7 +863,8 @@ route('POST', '/api/day/:date/import', ({ date }, body) => {
   if (!rows.length) throw httpErr(400, '붙여넣은 문장이 없어요.');
   tx(() => {
     let pos = Q.maxPos.get(date).m;
-    for (const r of rows) Q.insert.run(date, ++pos, cut(r.ko, LIM.sent), cut(r.hi, LIM.sent));
+    const at = LAB && CFG.labTime ? CFG.labTime.replace('T', ' ') + ':00' : null;
+    for (const r of rows) Q.insert.run(date, ++pos, cut(r.ko, LIM.sent), cut(r.hi, LIM.sent), at);
   });
   return getDay(date);
 });
@@ -1678,6 +1717,160 @@ function deviceInfo() {
   return { current: thisDevice(), others: others.sort((a, b) => b.at - a.at), synced: SYNC.on };
 }
 const common = { free: true, anyLang: true };
+let capture = null;
+if (LAB) {
+  let lastShot;
+  route('POST', '/api/lab/check', async (_, body) => {
+    if (NEED_PICK) throw httpErr(400, '먼저 학습 언어를 골라 주세요.');
+    if (capture) throw httpErr(409, '다른 화면을 준비하고 있어요. 잠시 후 다시 눌러 주세요.');
+    let plan;
+    try { plan = checkPlan(body, L.id); } catch (e) { throw httpErr(400, e.message); }
+    const dir = path.join(LAB_ROOT, 'baselines');
+    if (fs.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) throw httpErr(400, '기준 폴더를 확인하세요.');
+    const file = path.join(dir, plan.key + '.png');
+    const image = buf => ({ $binary: { buf, type: 'image/png' } });
+    if (body.action === 'before') {
+      if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) throw httpErr(404, '이 조건으로 저장한 기준이 없어요.');
+      return image(fs.readFileSync(file));
+    }
+    if (body.action === 'save') {
+      if (!lastShot || lastShot.id !== body.id || lastShot.key !== plan.key || lastShot.session !== CFG.machineId)
+        throw httpErr(409, '미리보기를 다시 만든 뒤 저장하세요.');
+      fs.mkdirSync(dir, { recursive: true });
+      writeAtomic(file, lastShot.buf);
+      return { ok: true };
+    }
+    if (body.action !== 'preview') throw httpErr(400, '검수 작업을 선택하세요.');
+    const lang = L.id, time = CFG.labTime;
+    capture = { path: '/check-' + randomUUID(), theme: plan.theme };
+    try {
+      const buf = await withRenderBrowser(async cdp => {
+        await cdp('Emulation.setDeviceMetricsOverride', {
+          width: plan.width, height: plan.height, deviceScaleFactor: plan.scale, mobile: false,
+        });
+        const url = 'http://127.0.0.1:' + PORT + capture.path + '#' + plan.hash;
+        if ((await cdp('Page.navigate', { url })).errorText) throw Error();
+        for (;;) {
+          const result = await cdp('Runtime.evaluate', { expression: 'document.body?.dataset.checkReady', returnByValue: true });
+          if (result.result?.value === 'error') throw Error();
+          if (result.result?.value === 'yes') break;
+          await sleep(100);
+        }
+        const { data } = await cdp('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+        return Buffer.from(data, 'base64');
+      });
+      if (L.id !== lang || time !== CFG.labTime) throw Error();
+      lastShot = { id: randomUUID(), key: plan.key, buf, session: CFG.machineId };
+      return { $binary: { buf, type: 'image/png', headers: { 'x-lab-shot': lastShot.id } } };
+    } catch { throw httpErr(500, '화면을 만들지 못했어요. Chrome 또는 Edge 설치와 학습 화면을 확인하고 다시 시도하세요.'); }
+    finally { capture = null; }
+  }, common);
+  const store = labStore(LAB_ROOT, DATA, writeAtomic);
+  const total = () => langInfo().mine.reduce((sum, row) => sum + row.total, 0);
+  function ready() {
+    if (capture || pdfJobs.size || inflight > 1) throw httpErr(409, '다른 작업이 끝나면 다시 눌러 주세요.');
+    checkLabPaths();
+  }
+  route('GET', '/api/lab/snapshots', () => ({ items: store.list() }), common);
+  route('POST', '/api/lab/save', (_, body) => {
+    ready();
+    return store.save(body, total());
+  }, common);
+  route('POST', '/api/lab/remove', (_, body) => {
+    if (body.confirm !== 'remove') throw httpErr(400, '목록에서 지울지 확인해 주세요.');
+    checkLabPaths();
+    return store.remove(body.id);
+  }, common);
+  route('GET', '/api/lab', () => {
+    const { lang, mine } = langInfo();
+    return {
+      session: CFG.machineId, nickname: currentProfile().nickname, lang,
+      time: minute(studyNow()), fixed: !!CFG.labTime,
+      language: lang ? L.name : null, languages: mine.length,
+      sentences: mine.reduce((sum, row) => sum + row.total, 0),
+      days: db ? Q.days.all().length : 0,
+    };
+  }, common);
+  route('POST', '/api/lab/time', (_, { time }) => {
+    if (time !== null && !validMinute(time)) throw httpErr(400, '1900~2099년 사이의 올바른 날짜와 시각을 입력해 주세요.');
+    writeCfg({ ...CFG, labTime: time });
+    CFG.labTime = time;
+    setStudyTime(time);
+    return { ok: true };
+  }, common);
+  route('POST', '/api/lab/reset', (_, body) => {
+    if (body.confirm !== 'new') throw httpErr(400, '새로 시작할지 확인해 주세요.');
+    const now = studyNow();
+    let spec;
+    if (body.scenario !== undefined) {
+      try { spec = plan(body.scenario, now); }
+      catch (e) { throw httpErr(400, e.message); }
+    }
+    ready();
+    const previous = path.join(LAB_ROOT, 'previous');
+    fs.mkdirSync(previous, { recursive: true });
+    const next = fs.mkdtempSync(path.join(LAB_ROOT, 'new-'));
+    let config = { machineId: randomUUID(), langs: [], hiddenLangs: [] };
+    let settings;
+    if (body.restore !== undefined) {
+      try {
+        ({ config, settings } = store.restore(body.restore, next));
+        for (const id of LANG_IDS) {
+          const file = path.join(next, LANGS[id].db);
+          if (!fs.existsSync(file) && config.lang !== id) continue;
+          if (!fileOk(file, true) || fileLang(file) !== id) throw Error('invalid database');
+          const check = new DatabaseSync(file);
+          try { initSchema(check, LANGS[id]); prepareQueries(check); }
+          finally { check.close(); }
+        }
+      } catch (e) {
+        // 새로 만든 임시 복사본만 정리한다. 원본 저장 지점과 현재 기록은 건드리지 않는다.
+        fs.rmSync(next, { recursive: true, force: true });
+        if (e.status) throw e;
+        throw httpErr(400, '저장된 학습 파일을 열 수 없어요. 현재 기록은 그대로예요.');
+      }
+    } else if (spec) {
+      config.labTime = CFG.labTime || null;
+      config.guide = body.scenario.preset === 'profile';
+      config.langs = spec.langs;
+      config.lang = spec.langs[0];
+      if (spec.nickname) writeAtomic(profileFile(next), JSON.stringify({ nickname: spec.nickname, photo: '' }));
+      try { for (const id of spec.langs) seed(path.join(next, LANGS[id].db), LANGS[id], spec, now, initSchema); }
+      catch (e) { // 만들다 실패하면 임시 폴더만 지우고 현재 기록은 그대로
+        fs.rmSync(next, { recursive: true, force: true });
+        log('개발실 가상 사용자 만들기 실패', e.message);
+        throw httpErr(500, '가상 사용자를 만들지 못했어요. 현재 기록은 그대로예요.');
+      }
+    }
+    fs.mkdirSync(path.join(next, 'pdf'), { recursive: true });
+    writeAtomic(path.join(next, 'config.json'), JSON.stringify(config));
+    const archive = path.join(previous, stamp() + '-' + randomUUID());
+    store.describe(DATA, settings ? '불러오기 전' : spec ? '사용자 교체 전' : '초기화 전', body.settings, total());
+    db?.close();
+    db = Q = null;
+    try {
+      fs.renameSync(DATA, archive);
+      try { fs.renameSync(next, DATA); }
+      catch (e) { fs.renameSync(archive, DATA); throw e; }
+    } catch {
+      if (!NEED_PICK) openSafe();
+      throw httpErr(409, '열어 둔 테스트 파일을 닫고 다시 시도해 주세요.');
+    }
+    for (const key of Object.keys(CFG)) delete CFG[key];
+    Object.assign(CFG, config);
+    ME.id = CFG.machineId;
+    setStudyTime(CFG.labTime);
+    L = LANGS[CFG.lang || LANG_IDS[0]];
+    DB_PATH = path.join(DATA, L.db);
+    NEED_PICK = !CFG.lang;
+    BROKEN = null;
+    daysCache.clear();
+    codeUndos.clear();
+    pdfInputs.clear();
+    if (!NEED_PICK) openSafe();
+    return { ok: true, settings };
+  }, common);
+}
 route('GET', '/api/profile', () => { publishDevice(); return currentProfile(); }, common);
 route('POST', '/api/profile', (_, { nickname, photo }) => {
   if (!nicknameOk(nickname)) throw httpErr(400, '닉네임은 30자 이내로 입력하거나 비워 주세요.');
@@ -1698,7 +1891,7 @@ route('POST', '/api/devices', (_, { name, type }) => {
   if (SYNC.held && readLock()?.id === ME.id) writeLock({ held: true });
   return deviceInfo();
 }, common);
-route('GET', '/api/sync', () => ({ ...syncInfo(), candidates: SYNC.on ? [] : syncCandidates() }), { free: true });
+route('GET', '/api/sync', () => ({ ...syncInfo(), candidates: LAB || SYNC.on ? [] : syncCandidates() }), { free: true });
 
 // 폴더 고르기 창 (Windows)
 route('POST', '/api/sync/pick', () => new Promise((resolve) => {
@@ -1824,6 +2017,14 @@ route('GET', '/api/lang', () => langInfo(), { free: true, anyLang: true });
 route('POST', '/api/lang', (_, body) => {
   const id = String(body.lang || '');
   if (!LANGS[id]) throw httpErr(400, '모르는 언어예요.');
+  if (body.first === true) {
+    if (!NEED_PICK) throw httpErr(409, '다른 창에서 언어를 선택했어요. 새로고침해 주세요.');
+    const nickname = typeof body.nickname === 'string' ? body.nickname.trim() : '';
+    if (!nicknameOk(nickname)) throw httpErr(400, '별명은 30자까지 입력할 수 있어요.');
+    if (nickname && !SYNC.on && !readProfile(DATA)?.nickname)
+      writeAtomic(profileFile(DATA), JSON.stringify({ nickname, photo: readProfile(DATA)?.photo || '' }));
+    CFG.guide = true;
+  }
   addMine(id); // 처음 고르기·언어 추가도 이 길
   if (id === L.id && !NEED_PICK) return { lang: L.id };
   NEED_PICK = false;
@@ -1864,12 +2065,12 @@ route('POST', '/api/lang/start', (_, body) => {
 // ───────────────────────── ChatGPT 연결 (chatgpt.mjs)
 // 언어·기록 파일과 상관없음 (free, anyLang). 토큰은 화면으로 안 보냄
 // 금고: ChatGPT 토큰·Azure 키를 파일에 암호화해서 씀 (secret.mjs)
-const VAULT = createVault({ dir: DATA, log });
-const GPT = createChatGPT({ dir: DATA, appName: APP_NAME, vault: VAULT, log });
+const VAULT = LAB ? null : createVault({ dir: DATA, log });
+const GPT = LAB ? null : createChatGPT({ dir: DATA, appName: APP_NAME, vault: VAULT, log });
 const aiRoute = (method, pattern, handler) => route(method, pattern, async (...a) => {
   try { return await handler(...a); } catch (e) { if (e instanceof AiError) throw httpErr(e.status, e.message); throw e; }
 }, { free: true, anyLang: true });
-aiRoute('GET', '/api/ai', () => GPT.status());
+aiRoute('GET', '/api/ai', () => LAB ? { connected: false } : GPT.status());
 aiRoute('POST', '/api/ai/login', (_, body) => GPT.loginStart(PORT, { open: body.open === true }));
 aiRoute('POST', '/api/ai/logout', () => GPT.logout());
 aiRoute('POST', '/api/ai/welcomed', () => GPT.welcomed());
@@ -1905,12 +2106,12 @@ aiRoute('POST', '/api/ai/chat', (_, body) => {
 });
 // ───────────────────────── 소리 (tts.mjs)
 // 기록 파일과 상관없음 (free). 언어는 지금 언어 또는 보낸 lang. 키는 화면으로 안 보냄
-const TTS = createTTS({ dir: DATA, vault: VAULT, log });
+const TTS = createTTS({ dir: DATA, vault: VAULT, log, lab: LAB });
 const ttsLang = (v) => LANGS[v] || L;
 const ttsRoute = (method, pattern, handler) => route(method, pattern, async (...a) => {
   try { return await handler(...a); } catch (e) { if (e instanceof TtsError) throw httpErr(e.status, e.message); throw e; }
 }, { free: true, anyLang: true });
-ttsRoute('GET', '/api/tts', (_, __, url) => ({ ...TTS.status(ttsLang(url.searchParams.get('lang'))), cache: TTS.cacheInfo() }));
+ttsRoute('GET', '/api/tts', (_, __, url) => ({ ...TTS.status(ttsLang(url.searchParams.get('lang'))), cache: TTS.cacheInfo(), lab: LAB }));
 ttsRoute('PUT', '/api/tts', (_, body) => TTS.setSettings(body, ttsLang(body.lang)));
 ttsRoute('GET', '/api/tts/voices', async (_, __, url) => ({ voices: await TTS.voices(ttsLang(url.searchParams.get('lang'))) }));
 ttsRoute('DELETE', '/api/tts/cache', () => TTS.clearCache());
@@ -2262,15 +2463,22 @@ const server = http.createServer(async (req, res) => {
   res.setHeader('cross-origin-resource-policy', 'same-origin'); // 다른 사이트가 이 서버 파일을 끌어다 쓰지 못하게
   if (!allowed(req)) { res.writeHead(403, { 'content-type': 'text/plain' }); res.end('forbidden'); return; }
   const url = new URL(req.url, `http://${req.headers.host}`);
+  if (LAB && capture && url.pathname === capture.path) {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(fs.readFileSync(path.join(PUB, 'index.html'), 'utf8').replace('<html ', `<html data-lab-check="${capture.theme}" `));
+    return;
+  }
   // 화면이 처음부터 지금 언어를 알도록 (언어를 바꾸면 화면을 새로 불러옴)
   if (url.pathname === '/boot.js') {
+    if (STAGE) res.setHeader('x-dl-stage', STAGE);
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
-    res.end(`export const BOOT_LANG = ${JSON.stringify(L.id)};\nexport const BOOT_START = ${JSON.stringify(CFG.startLang || 'last')};\nexport const BOOT_PICK = ${NEED_PICK};\nexport const BOOT_FP = ${JSON.stringify(APP_FP)};\n`);
+    res.end(`export const BOOT_LANG = ${JSON.stringify(L.id)};\nexport const BOOT_START = ${JSON.stringify(CFG.startLang || 'last')};\nexport const BOOT_PICK = ${NEED_PICK};\nexport const BOOT_FP = ${JSON.stringify(APP_FP)};\n`
+      + (LAB ? `export const LAB_HEADERS = ${JSON.stringify({ 'x-dl-lab': CFG.machineId, 'x-dl-time': CFG.labTime || 'real' })};\nexport const LAB_TIME = ${JSON.stringify(CFG.labTime || null)};\nexport const STAGE = ${JSON.stringify(STAGE)};\n` : ''));
     return;
   }
   // ChatGPT 로그인에서 돌아옴: OpenAI 화면에서 넘어오는 이동이라 다른 사이트 출발도 받음
   // (앱이 만든 일회용 state가 맞아야만 처리하므로 다른 사이트가 시킬 수 없음)
-  if (url.pathname === CALLBACK_PATH && req.method === 'GET') {
+  if (!LAB && url.pathname === CALLBACK_PATH && req.method === 'GET') {
     lastSeen = Date.now();
     const r = await GPT.callback(url.searchParams).catch((e) => ({ ok: false, message: e.message || '로그인하지 못했어요.' }));
     const nonce = randomUUID().replace(/-/g, '');
@@ -2287,6 +2495,10 @@ const server = http.createServer(async (req, res) => {
   const r = routes.find((x) => x.method === req.method && x.re.test(url.pathname));
   try {
     if (!r) throw httpErr(404, 'no route');
+    if (LAB && (/^\/api\/(sync|ai|tts)\//.test(url.pathname)
+      || (req.method !== 'GET' && /^\/api\/(tts|audio)(\/|$)/.test(url.pathname)))) {
+      throw httpErr(403, '개발실에서는 기기 연동과 AI·음성 서비스를 사용하지 않아요.');
+    }
     // 언어를 바꾼 뒤 늦게 도착한 저장, 다른 창에서 언어를 바꾼 경우: 다른 언어 기록에 쓰지 않게
     const cl = req.headers['x-dh-lang'] || url.searchParams.get('lang');
     if (cl && cl !== L.id && !r.anyLang) {
@@ -2320,6 +2532,10 @@ const server = http.createServer(async (req, res) => {
       }
     }
     const params = url.pathname.match(r.re).groups || {};
+    // 초기화 전에 열어 둔 창이나 늦게 도착한 저장 요청은 새 기록을 바꾸지 못함.
+    if (LAB && req.method !== 'GET' && !['/api/bye', '/api/csp-report'].includes(url.pathname)
+      && (req.headers['x-dl-lab'] !== CFG.machineId || req.headers['x-dl-time'] !== (CFG.labTime || 'real')))
+      throw httpErr(409, '개발실의 시간이나 사용자가 바뀌었어요. 화면을 새로 고쳐 주세요.');
     const result = await r.handler(params, body, url);
     if (result?.$stream) { // 조각조각 보내기 (ChatGPT 답). 화면이 멈추면(연결 끊김) 위쪽 요청도 멈춤
       res.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' });
@@ -2375,7 +2591,7 @@ server.on('error', (e) => {
 //   기록 파일·연동 표시를 내려놓은 뒤 새 서버를 띄우고 이 서버는 끝냄. 문법 오류면 예전 서버를 계속 씀
 // - 화면 파일만 바뀜: 버전(APP_FP)만 바꿈 → 화면이 알아채고 새로 고침
 // 서버가 import 하는 파일을 늘리면 SERVER_FILES에도 넣어야 함 (테스트가 확인)
-const SERVER_FILES = ['server.mjs', 'chatgpt.mjs', 'tts.mjs', 'secret.mjs', 'audio.mjs', 'public/roman.js', 'public/translit.js', 'public/shared.js', 'public/dhcode.js', 'public/lang.js'];
+const SERVER_FILES = ['server.mjs', 'lab-seed.mjs', 'lab-store.mjs', 'public/lab-plan.js', 'public/lab-checks.js', 'chatgpt.mjs', 'tts.mjs', 'secret.mjs', 'audio.mjs', 'public/roman.js', 'public/translit.js', 'public/shared.js', 'public/dhcode.js', 'public/lang.js'];
 const WATCH_MS = Number(process.env.DAILYHINDI_WATCH_MS) || 5000;
 const clientFiles = () => { try { return fs.readdirSync(PUB).filter((f) => /\.(js|css|html)$/.test(f)).sort().map((f) => `public/${f}`); } catch { return []; } };
 function hashFiles(files) {
@@ -2415,7 +2631,7 @@ function restartForUpdate() {
   try { db?.close(); } catch {}
   db = null;
   let err = 'ignore';
-  try { err = fs.openSync(path.join(DATA, 'launch-error.log'), 'a'); } catch {}
+  try { err = fs.openSync(path.join(LAB ? LAB_ROOT : DATA, 'launch-error.log'), 'a'); } catch {}
   spawn(process.execPath, [...process.execArgv, ...process.argv.slice(1)], {
     cwd: process.cwd(), env: { ...process.env, DAILYHINDI_RESTARTED: '1' },
     detached: true, windowsHide: true, stdio: ['ignore', 'ignore', err],
@@ -2442,7 +2658,7 @@ const exportAll = () => ({
 });
 function autoBackup() {
   try {
-    const day = todayStr();
+    const day = todayStr(new Date());
     const file = path.join(AUTO_DIR, `${L.app}-${day}.db`);
     if (!db || fs.existsSync(file) || !Q.total.get().c) return; // 기기 연동 중 파일을 놓은 동안은 건너뜀
     fs.mkdirSync(AUTO_DIR, { recursive: true });

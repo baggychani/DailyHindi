@@ -29,7 +29,7 @@ async function loadInfo() {
 /** 언어 바꾸기 (처음 쓰는 언어면 내 언어에 추가됨) → 새로고침. hash: 바꾼 뒤 열 화면 (없으면 오늘) */
 async function switchTo(id, hooks, hash = '') {
   const go = async () => {
-    const r = await fetch('/api/lang', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ lang: id }) });
+    const r = await fetch('/api/lang', { method: 'POST', headers: { ...hooks.headers, 'content-type': 'application/json' }, body: JSON.stringify({ lang: id }) });
     if (!r.ok) throw new Error(await r.text());
   };
   await (hooks.beforeSwitch ? hooks.beforeSwitch(go) : go());

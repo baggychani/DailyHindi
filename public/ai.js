@@ -17,6 +17,11 @@ export async function loadAI() {
     const r = await fetch('/api/ai');
     if (r.ok) Object.assign(ai, await r.json());
   } catch {}
+  if (C?.labMode) {
+    const mode = C.labMode();
+    P.busy?.abort();
+    Object.assign(ai, { connected: mode.startsWith('ai-') || mode === 'offline', welcomed: true });
+  }
   changed();
   if (ai.connected && !ai.welcomed) showWelcome();
   return ai;
@@ -75,6 +80,20 @@ function showWelcome() {
 // ── 질문 보내기: 답이 오는 대로 onText(지금까지 받은 글자 전체)
 export class AskError extends Error { constructor(code, msg) { super(msg); this.code = code; } }
 export async function streamChat(body, onText, signal) {
+  if (C?.labMode) {
+    const mode = C.labMode();
+    if (mode === 'offline') throw new AskError('busy', '인터넷 연결이 끊겼어요. 연결 후 다시 시도하세요.');
+    if (mode === 'ai-limit') throw new AskError('limit', '모의 사용량 한도에 도달했어요. 잠시 후 다시 시도하세요.');
+    if (mode !== 'ai-slow' && mode !== 'ai-ok') throw new AskError('other', '개발실에서는 실제 AI에 연결하지 않아요.');
+    await new Promise((resolve, reject) => {
+      const cancel = () => { clearTimeout(timer); reject(new AskError('abort', '멈췄어요.')); };
+      const timer = setTimeout(() => { signal?.removeEventListener('abort', cancel); resolve(); }, mode === 'ai-slow' ? 8000 : 300);
+      if (signal?.aborted) cancel(); else signal?.addEventListener('abort', cancel, { once: true });
+    });
+    const text = '개발실의 모의 응답이에요. 질문은 외부로 전송되지 않았어요.';
+    onText?.(text);
+    return text;
+  }
   let r;
   try {
     r = await fetch('/api/ai/chat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal });
@@ -532,6 +551,7 @@ export function initAI(ctx) {
       <div class="ai-plan">ChatGPT 요금제 사용 중 · <a href="${esc(ai.usageUrl)}" target="_blank" rel="noopener">사용량 관리</a></div>
     </div>
     <div class="ai-menu" hidden></div>`;
+  if (C.labMode) panel.querySelector('.ai-plan').textContent = '개발실 모의 대화 · 외부 전송과 요금 없음';
   const ta = panel.querySelector('textarea');
   ta.addEventListener('input', () => grow(ta));
   ta.addEventListener('keydown', (e) => {
@@ -711,11 +731,11 @@ function drawHead() {
   const btn = panel.querySelector('[data-ai="models"]');
   btn.querySelector('b').textContent = ai.connected && m ? m.name : 'ChatGPT';
   btn.querySelector('.ai-eff').textContent = ai.connected && m?.efforts?.includes(ai.effort) ? effortName(ai.effort) : '';
-  btn.disabled = !ai.connected;
+  btn.disabled = !ai.connected || !!C.labMode;
   btn.classList.toggle('ultra', ai.effort === 'ultra' && !!m?.efforts?.includes('ultra'));
   panel.querySelector('[data-ai="history"]').disabled = !ai.connected;
   panel.querySelector('[data-ai="new"]').disabled = !ai.connected;
-  if (ai.connected && !models && !modelsTried) { modelsTried = true; loadModels().then(drawHead, () => {}); }
+  if (ai.connected && !C.labMode && !models && !modelsTried) { modelsTried = true; loadModels().then(drawHead, () => {}); }
 }
 
 // ── 작은 메뉴 (모델 · 대화 목록 · 메모 넣을 문장)
@@ -943,7 +963,7 @@ function msgHTML(m, k, lastBot) {
       <div class="ai-acts">${busy ? '' : `<button class="ai-a" data-ai="edit">${IC.edit}수정</button>`}<button class="ai-a" data-ai="copy">${IC.copy}복사</button></div></div>`;
   }
   if (m.role === 'error') {
-    const act = m.code === 'login' ? `<button class="btn" data-ai="login">다시 로그인</button>` : m.code === 'limit' ? `<a class="btn" href="${esc(ai.usageUrl)}" target="_blank" rel="noopener">사용량 관리</a>` : '';
+    const act = C.labMode ? '' : m.code === 'login' ? `<button class="btn" data-ai="login">다시 로그인</button>` : m.code === 'limit' ? `<a class="btn" href="${esc(ai.usageUrl)}" target="_blank" rel="noopener">사용량 관리</a>` : '';
     return `<div class="ai-m err" data-k="${k}"><p>${esc(m.text)}</p><div class="ai-err-b">${m.code === 'login' ? '' : `<button class="btn" data-ai="retry">${IC.redo}다시 시도</button>`}${act}</div></div>`;
   }
   const hasSents = !!C.getDay()?.sentences.length;
@@ -999,6 +1019,10 @@ function drawLog() {
   const foot = panel.querySelector('.ai-foot');
   if (!ai.connected) {
     foot.hidden = true;
+    if (C.labMode) {
+      log.innerHTML = '<div class="ai-empty"><p>개발실에서는 실제 계정에 연결하지 않아요.</p><p>개발자 도구 → 오류 실험에서 모의 응답을 선택해 보세요.</p></div>';
+      return drawDown();
+    }
     log.innerHTML = `<div class="ai-empty">
       <p><b>ChatGPT에게 바로 물어보세요</b></p>
       <p>내 ChatGPT 요금제(Plus·Pro)로 로그인하면, 이 날짜의 문장과 표시를 알고 있는 ChatGPT와 이야기할 수 있어요.</p>

@@ -23,6 +23,9 @@
 | `public/translit.js` | 싱할라·타밀 → 로마자 (파일 이름용, DOM 없음) |
 | `public/audiopage.js` | TTS 파일 관리 화면 (설정 > TTS > 파일 관리, `#/audio`) (지우기는 서버 휴지통 → 되돌리기) |
 | `public/ttsset.js` | 설정의 TTS 카드: 엔진(Azure·Google 번역·브라우저) 고르기 + Azure 연결 (ChatGPT 카드 부품 `.ai-card` 그대로). 파일을 만들 음성 자리는 서버 `status().make` (m·f·g, 못 만들면 null) |
+| `public/profile.js` · `book.js` | 프로필·기기 · 내 교재(`#/book`)와 첫 사용 안내(오늘 화면 `#day-guide`) |
+| `lab-*.mjs` · `public/lab*.js` · `lab.css` | 개발실 전용 (아래 "개발실") |
+| `stage.mjs` | 배포 검수용 코드 복사본 만들기 (`sandbox/releases/<해시>`) |
 
 - 서버가 import 하는 파일을 늘리면 `server.mjs`의 `SERVER_FILES`에도 넣기 (업데이트 감지·테스트가 확인).
 - 지금 언어는 서버가 `/boot.js`로 알려 줌. 화면은 `import * as BOOT`로만 읽고, 힌디어를 기본값으로 가정하지 않기.
@@ -52,6 +55,15 @@
 - 새 데이터를 만들면 백업·기기 연동에 들어가는지(또는 일부러 빼는지) 정하기.
 - 사용자가 쓰는 길이 무제한 글은 서버에서 자르기 (`cut()`).
 
+## 개발실 (`--lab`, 5179) · 배포 검수 (`--stage`, 5180)
+
+- 개발실 기록은 `sandbox/`에만 (git 제외). `data/`·연동 폴더·실제 키를 건드리지 않게: `DATA`=`sandbox/data`, config의 `dataDir`는 지움, 연결된 폴더(정션)는 거부.
+- 바깥 호출(기기 연동·ChatGPT·TTS 생성)은 개발실에서 서버가 403으로 막음. 새 바깥 호출 라우트를 만들면 그 막는 목록에도 넣기.
+- 개발실의 쓰기 요청은 `x-dl-lab`(세션)·`x-dl-time`(가상 시각) 헤더가 맞아야 함 → 화면에 새 `fetch`를 만들면 `BOOT.LAB_HEADERS`도 같이 보내기 (`api()`는 이미 보냄).
+- 공부 날짜 계산은 `studyNow()`·`todayStr()` (개발실 가상 시각을 따름). 백업·로그처럼 실제 시각이어야 하면 `new Date()`를 넘겨서 분명히.
+- 개발실 화면 코드는 `lab-*.js`에만. 일반 앱은 `BOOT.LAB_HEADERS`가 있을 때만 불러옴.
+- 개발실과 일반 앱은 코드를 같이 씀 → 코드를 고치면 공부 중인 일반 앱도 새로 켜짐. 고정된 버전을 보려면 `배포검수.cmd`.
+
 ## 화면·문구
 
 - **UI 문구는 짧게** (여러 번 지적받은 것): 표준 용어, 두세 단어. 설정 아래 설명 문장 금지. 같은 일을 하는 버튼을 두 군데 두지 않기, 같은 부품 다시 쓰기.
@@ -79,7 +91,7 @@
 
 - `npm test` — 임시 폴더의 빈 데이터로 따로 서버를 띄움. 진짜 데이터·계정·인터넷 안 씀. 커밋 전에 모두 통과해야 함.
 - 테스트 파일마다 포트 범위가 겹치지 않게:
-  server 5300~5899 · sync 5900~5989 · safety 6000~6899 · lang 6900~6989 · ai 7100~7999(가짜 OpenAI 포함) · update 8100~8499 · idle 8600~8999 · tts 9100~9799(가짜 Azure·Google 포함). secret은 포트 없음.
+  server 5300~5899 · sync 5900~5989 · safety 6000~6899 · lang 6900~6989 · ai 7100~7999(가짜 OpenAI 포함) · update 8100~8499 · idle 8600~8999 · tts 9100~9799(가짜 Azure·Google 포함) · lab 16000~20000 · profile 32000~42000. secret·book은 포트 없음.
 - `update.test`는 맨 위 `.mjs`를 모두 복사해서 띄움.
 
 ## 파일 다루기

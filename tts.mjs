@@ -58,11 +58,11 @@ export function chunks(text, max = GOOGLE_CHUNK) {
   return out.filter(Boolean);
 }
 
-export function createTTS({ dir, vault, log = () => {} }) {
+export function createTTS({ dir, vault, log = () => {}, lab = false }) {
   const FILE = path.join(dir, 'tts.json');
   const CACHE = path.join(dir, 'tts-cache');
   const read = () => { try { return JSON.parse(fs.readFileSync(FILE, 'utf8')) || {}; } catch { return {}; } };
-  const S = read();
+  const S = lab ? {} : read();
   S.azure ||= {};
   S.azure.voices ||= {}; // 언어마다 고른 음성 두 자리 { hi: { f: 'hi-IN-SwaraNeural', m: 'hi-IN-MadhurNeural' } } (예전: 문자열 하나 = f)
   for (const [k, v] of Object.entries(S.azure.voices)) if (typeof v === 'string') S.azure.voices[k] = { f: v };

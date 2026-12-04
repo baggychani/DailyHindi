@@ -124,6 +124,7 @@ export async function speak(rawText, opts = {}) {
   const text = String(rawText ?? '').replace(/\s+/g, ' ').trim();
   if (!text) return;
   if (!cfg) await loadTTS(opts.lang);
+  if (cfg.lab) throw new Error('개발실에서는 음성 읽기를 사용하지 않아요.');
   const provider = opts.provider || cfg.provider;
   const lang = opts.lang || cfg.lang.id;
   const key = memKey(text, lang, provider, opts.voice);
@@ -152,6 +153,7 @@ export async function speak(rawText, opts = {}) {
 /** 미리 받아 두기 (재생 안 함). 서버가 바쁘면 조용히 건너뜀 */
 export async function prefetch(texts, opts = {}) {
   if (!cfg) await loadTTS(opts.lang);
+  if (cfg.lab) return;
   const provider = opts.provider || cfg.provider;
   if (provider === 'browser') return;
   for (const t of texts) {

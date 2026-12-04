@@ -162,12 +162,15 @@ export const VERSION = '0.0.0'; // 출시 전
 
 /** 열 수 있는 마지막 날짜: 보통 오늘, 밤 9시(21시)부터는 다음 날 하루만 미리 */
 export const OPEN_EARLY_HOUR = 21;
-export function lastOpenStr(n = new Date()) {
+let fixedTime = null;
+export function setStudyTime(value) { fixedTime = value || null; }
+export function studyNow() { return fixedTime ? new Date(fixedTime) : new Date(); }
+export function lastOpenStr(n = studyNow()) {
   const d = new Date(n);
   if (d.getHours() >= OPEN_EARLY_HOUR) d.setDate(d.getDate() + 1);
   return todayStr(d);
 }
 
-export function todayStr(n = new Date()) {
+export function todayStr(n = studyNow()) {
   return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
 }

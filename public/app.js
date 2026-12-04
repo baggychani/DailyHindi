@@ -7,10 +7,11 @@ import { $, $$, debounce, ask } from './dom.js';
 import { renderRoman, romanizeWord } from './roman.js';
 import { initMemo, memoToolbarHTML, serializeNote, refreshEmpty, reapplySelection, clearSelection, refreshSelBand, refreshMemoLinks } from './memo.js';
 import { drawLinks, linkWords } from './links.js';
-import { loadSync, syncChipHTML, openSyncModal, showSyncWall, releaseOnClose } from './sync.js';
+import { loadSync, syncSettingsHTML, openSyncModal, showSyncWall, releaseOnClose } from './sync.js';
 import { drawMarks, hasMark, drawBand, applyBreakSpace, drawGaps, fitGloss } from './marks.js';
 import { parseCode, toCode, promptFor, planApply, exampleCode } from './dhcode.js';
 import { themeSettingsHTML, bindThemeSettings } from './themeset.js';
+import { profileButton, loadProfile, identitySettings, bindIdentity } from './profile.js';
 import { ttsSettingsHTML, bindTTSSettings, makeLabel } from './ttsset.js';
 import { loadTTS, ttsState, speak, playFile, stopSpeak, nowPlaying, onNow, needsVoiceFile } from './tts.js';
 import { renderAudioPage } from './audiopage.js';
@@ -97,9 +98,13 @@ function parseRoute() {
   if (h.startsWith('/search')) return { name: 'search', q: new URLSearchParams(h.split('?')[1] || '').get('q') || '' };
   if (h.startsWith('/vocab')) return { name: 'vocab' };
   if (h === '/saved') return { name: 'saved' };
-  if (h === '/audio') return { name: 'audio' };
+  if (h === '/audio' || h === '/settings/ai/tts/files') return { name: 'audio' };
   if (h.startsWith('/help')) return { name: 'help' };
-  if (h === '/settings' || h.startsWith('/settings/')) return { name: 'settings', sec: h.split('/')[2] || '' }; // #/settings/tts → TTS 칸으로
+  if (h === '/settings' || h.startsWith('/settings/')) {
+    const [, , sec, target] = h.split('/');
+    const legacy = new Map([['tts', 'ai'], ['lang', 'learning'], ['files', 'data'], ['theme', 'appearance'], ['devices', 'profile']]);
+    return { name: 'settings', sec: legacy.get(sec) || sec, target: legacy.has(sec) ? sec : target };
+  }
   // focus=문장-단어 (단어 팝업) 또는 문장-시작-끝 (구 뜻 팝업)
   const m = h.match(/^\/day\/(\d{4}-\d{2}-\d{2})(?:\?(?:focus=(\d+)-(\d+)(?:-(\d+))?|sent=(\d+)))?/);
   return { name: 'day', date: m ? m[1] : todayStr(), focus: m?.[2] ? { sid: Number(m[2]), idx: Number(m[3]), b: m[4] != null ? Number(m[4]) : null } : null, sent: m?.[5] };
@@ -225,10 +230,7 @@ function renderSide() {
 
   const s = state.stats;
   if (s) {
-    $('#foot').innerHTML = streakHTML(s) + `
-      <div class="links"><a data-act="folder">PDF 폴더</a><a data-act="backup" title="파일 하나(.db)로 내려받기">백업</a><a data-act="restore" title="백업 파일로 바꾸기">불러오기</a></div>
-      ${syncChipHTML()}
-      <div class="by">© 2026 Bae Gichan · v${VERSION}</div>`;
+    $('#foot').innerHTML = streakHTML(s) + profileButton();
     if (state.ignite) { state.ignite = false; $('#foot .streak')?.classList.add('ignite'); }
   }
 }
@@ -287,7 +289,14 @@ datePick.addEventListener('change', (e) => {
   if (v > lastOpenStr()) { e.target.value = ''; toast('미래 날짜는 열 수 없어요'); return; }
   location.hash = `/day/${v}`;
 });
-$('#foot').addEventListener('click', async (e) => {
+$('#foot').addEventListener('click', (e) => {
+  if (e.target.closest('.profile-link')) {
+    if (location.hash === '#/settings/profile') main.scrollTop = 0;
+    else location.hash = '/settings/profile';
+  }
+});
+
+async function fileAction(e) {
   const a = e.target.closest('[data-act]');
   if (!a) return;
   if (a.dataset.act === 'folder') api('POST', '/api/open-folder');
@@ -305,8 +314,7 @@ $('#foot').addEventListener('click', async (e) => {
     } catch { toast('백업을 완료하지 못했어요. 메모 저장 상태와 연결을 확인해 주세요.'); }
   }
   if (a.dataset.act === 'restore') pickRestore();
-  if (a.dataset.act === 'sync') openSyncModal({ beforeSwitch: (task) => withSavedNotes(task) });
-});
+}
 
 // 불러오기: 파일 고르기 → 서버가 검사해서 요약 → 확인 창 → 교체 → 새로고침
 function pickRestore() {
@@ -454,12 +462,12 @@ function ttsA() {
 }
 function ttsB() {
   const lab = makeLabel(ttsState());
-  return `<a class="btn split-b" href="#/settings/tts" title="${esc(lab.full)} · TTS 설정">${esc(lab.name)}${GO_IC}</a>`;
+  return `<a class="btn split-b" href="#/settings/ai/tts" title="${esc(lab.full)} · TTS 설정">${esc(lab.name)}${GO_IC}</a>`;
 }
 function ttsBtnHTML() {
   const st = ttsState();
   if (makeV()) return `<span class="split ttsbtn">${ttsA()}${ttsB()}</span>`;
-  if (st?.provider === 'azure') return `<span class="ttsbtn"><a class="btn" href="#/settings/tts" title="Azure 연결 필요 · TTS 설정">${TTS_IC}Azure 연결</a></span>`;
+  if (st?.provider === 'azure') return `<span class="ttsbtn"><a class="btn" href="#/settings/ai/tts" title="Azure 연결 필요 · TTS 설정">${TTS_IC}Azure 연결</a></span>`;
   return '<span class="ttsbtn"></span>';
 }
 /** TTS 버튼 다시 그림. 만드는 중에는 왼쪽(진행)은 그대로 */
@@ -535,22 +543,64 @@ function bookmarkHTML(id, saved) {
 }
 
 // ───────────────────────── 설정
+const settingsTabs = [
+  ['profile', '프로필 및 기기'], ['appearance', '화면 및 모양'], ['learning', '학습'],
+  ['ai', 'AI 및 음성'], ['data', '데이터 관리'],
+];
+
 async function renderSettings(my) {
-  let langs = { start: BOOT_START };
-  try { langs = await api('GET', '/api/lang'); } catch {}
-  if (stale(my)) return;
-  main.innerHTML = `<div class="page">
-    <h1 class="title">설정</h1>
-    ${langSettingsHTML(langs, L)}
-    ${themeSettingsHTML()}
-    ${aiSettingsHTML()}
-    ${ttsSettingsHTML()}
-  </div>`;
-  bindAISettings(main);
-  bindTTSSettings(main, { api, L });
-  if (state.route.sec) $(`#set-${state.route.sec}`, main)?.scrollIntoView({ block: 'start' });
-  bindThemeSettings(main);
-  bindLangSettings(main, { api, toast, L });
+  const { sec, target } = state.route;
+  const active = settingsTabs.find(([id]) => id === sec)?.[0] || 'profile';
+  // 탭을 오갈 때 입력 중인 프로필을 유지하고, 처음 여는 탭만 그린다.
+  if (!$('.settings-page', main)) {
+    main.innerHTML = `<div class="page settings-page">
+      <h1 class="title">설정</h1>
+      <nav class="settings-tabs" aria-label="설정 섹션">
+        ${settingsTabs.map(([id, label]) => `<a href="#/settings/${id}" data-tab="${id}">${label}</a>`).join('')}
+      </nav>
+      ${settingsTabs.map(([id, label]) => `<section data-settings="${id}" aria-label="${label}" hidden></section>`).join('')}
+    </div>`;
+  }
+  for (const link of $$('.settings-tabs a', main)) {
+    if (link.dataset.tab === active) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  }
+  for (const group of $$('[data-settings]', main)) group.hidden = group.dataset.settings !== active;
+  const panel = $(`[data-settings="${active}"]`, main);
+  main.scrollTop = 0;
+  if (!panel.childElementCount) {
+    if (active === 'profile') {
+      const info = await api('GET', '/api/devices').catch(() => null);
+      if (stale(my)) return;
+      panel.innerHTML = identitySettings(info) + syncSettingsHTML();
+      $('#set-sync button', panel).onclick = () => openSyncModal({ beforeSwitch: task => withSavedNotes(task) });
+      bindIdentity(panel, { api, toast });
+    } else if (active === 'appearance') {
+      panel.innerHTML = themeSettingsHTML();
+      bindThemeSettings(panel);
+    } else if (active === 'learning') {
+      const langs = await api('GET', '/api/lang').catch(() => ({ start: BOOT_START }));
+      if (stale(my)) return;
+      panel.innerHTML = langSettingsHTML(langs, L);
+      bindLangSettings(panel, { api, toast, L });
+    } else if (active === 'ai') {
+      panel.innerHTML = aiSettingsHTML() + ttsSettingsHTML();
+      bindAISettings(panel);
+      const ready = bindTTSSettings(panel, { api, L });
+      if (target === 'tts') {
+        await ready;
+        if (stale(my)) return;
+      }
+    } else {
+      panel.innerHTML = `<section class="set" id="set-files"><h2>파일 관리</h2>
+        <div class="profile-actions"><button class="btn" data-act="folder">PDF 폴더</button><button class="btn" data-act="backup">백업</button><button class="btn" data-act="restore">불러오기</button></div>
+      </section>
+      <div class="app-credit">© 2026 Bae Gichan · v${VERSION}</div>`;
+      $('#set-files', panel).addEventListener('click', fileAction);
+    }
+  }
+  if (active === 'ai' && target === 'tts') $('#set-tts', panel).scrollIntoView({ block: 'nearest' });
+  if (active === 'profile' && target === 'devices') $('#set-devices', panel)?.scrollIntoView({ block: 'nearest' });
 }
 
 async function renderSaved(my) {
@@ -1868,7 +1918,7 @@ function renderHelp() {
         ['PDF 생성', '날짜 페이지 오른쪽 위. 구성·배치·줄 수·줄 모양을 고르면 오른쪽에 미리보기'],
         ['단어장', '표시한 단어와 구 모음. 태그로 골라 보기. 펼치면 예문, 예문 클릭하면 그 단어로 이동. 등장 = 그 단어가 나온 문장 수'],
         ['즐겨찾기', '문장 옆 별을 누르면 사이드바의 즐겨찾기에 모여요. 목록에서 문장을 누르면 그 문장으로 이동해요.'],
-        ['백업', `사이드바 아래 "백업" → 다운로드 폴더에 <code>${L.app}-날짜.db</code> 파일 하나`],
+        ['백업', `설정 → 데이터 관리 → 파일 관리 → 백업 → 다운로드 폴더에 <code>${L.app}-날짜.db</code> 파일 하나`],
         ['다른 컴퓨터로 옮기기', '거기서 "불러오기" → 그 파일 선택. 원래 있던 데이터는 <code>data/backups</code>에 보관됨'],
       ])}`,
   };
@@ -2379,13 +2429,14 @@ setInterval(() => fetch('/api/ping').then((r) => {
   $('#offline').hidden = true;
   retryNotes();
   retrySaves();
-  loadSync().then(() => { const c = $('#foot .sync-line'); if (c) c.outerHTML = syncChipHTML(); });
+  if (!document.hidden) loadProfile(api);
+  loadSync();
   r.json().then(checkVersion).catch(() => {});
 }).catch(() => ($('#offline').hidden = false)), 60 * 1000);
 // 바로가기로 켬(?start): 시작 언어를 정해 뒀고 지금과 다르면 그 언어로 바꾸고 다시 불러옴 (서버가 이미 켜져 있던 경우)
 const startReq = new URLSearchParams(location.search).has('start');
 if (startReq) history.replaceState(null, '', location.pathname + location.hash);
-const boot = () => loadSync().finally(() => { loadDays(); go(); });
+const boot = () => Promise.all([loadSync(), loadProfile(api)]).finally(() => { loadDays(); go(); });
 if (startReq && !BOOT_PICK && BOOT_START !== 'last' && BOOT_START !== L.id) {
   // 반복 막기를 거쳐 새로 고침 (막히면 지금 언어 그대로 열어 둠)
   fetch('/api/lang', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ lang: BOOT_START }) })

@@ -7,7 +7,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { wordsOf, parsePaste, todayStr, lastOpenStr, remapNoteChips, tagList, noteToPlain, esc, VERSION } from './public/shared.js';
+import { wordsOf, parsePaste, todayStr, lastOpenStr, remapNoteChips, tagList, noteToPlain, esc, VERSION, validDisplayName } from './public/shared.js';
 import { parseCode } from './public/dhcode.js';
 import { LANGS, LANG_IDS, langOf, foldKey, APP_NAME } from './public/lang.js';
 import { createChatGPT, AiError, CALLBACK_PATH, browserCandidates } from './chatgpt.mjs';
@@ -51,7 +51,7 @@ const writeAtomic = (file, text) => { const tmp = `${file}.${process.pid}.tmp`; 
 // 설정이 깨지면 기기 연동 폴더·언어 설정을 잃으므로 꼭 한 번에
 const writeCfg = (c) => writeAtomic(CONFIG, JSON.stringify(c, null, 2));
 const CFG = readCfg();
-if (!CFG.machineId) { CFG.machineId = randomUUID(); writeCfg(CFG); }
+if (!/^[a-f0-9-]{36}$/i.test(CFG.machineId)) { CFG.machineId = randomUUID(); writeCfg(CFG); }
 
 // ───────────────────────── DB
 // 언어마다 기록 파일이 따로 (hindi.db, spanish.db …). 지금 언어는 이 컴퓨터 설정에
@@ -1469,7 +1469,7 @@ route('POST', '/api/restore', (_, buf, url) => {
 // - 다른 컴퓨터가 남긴 지문과 내 파일이 다르면 아직 동기화가 안 끝난 것 → "받는 중"으로 기다림
 // - 다시 열었을 때 파일이 내가 놓았을 때와 다르면 화면을 새로 불러오게 함 (낡은 화면으로 덮어쓰지 않게)
 const LOCK_BEAT = 30 * 1000, LOCK_STALE = 150 * 1000, SYNC_IDLE = 10 * 60 * 1000;
-const ME = { id: CFG.machineId, name: os.hostname() };
+const ME = { id: CFG.machineId, get name() { return CFG.deviceName || os.hostname(); } };
 const SYNC = { on: !!CFG.dataDir, dir: CFG.dataDir || null, held: false, myHash: null, fresh: false, lastActive: 0, epoch: 0, other: null, state: 'idle' };
 const fileHash = (f) => { try { return createHash('sha1').update(fs.readFileSync(f)).digest('hex'); } catch { return null; } };
 /** DB 사본과 그 사본이 가리키는 TTS 파일을 함께 옮김. 먼저 복사를 끝낸 뒤 DB를 교체. */
@@ -1629,6 +1629,75 @@ function syncCandidates() {
   return out;
 }
 
+// 프로필은 언어 공통. 기기별 파일을 따로 두어 다른 PC의 이름과 사용 시각을 덮어쓰지 않는다.
+const profileFile = (dir) => path.join(dir, 'profile.json');
+const deviceDir = () => path.join(dbDir(), 'devices');
+const deviceFile = () => path.join(deviceDir(), ME.id + '.json');
+const deviceTypes = ['desktop', 'laptop', 'other'];
+const nicknameOk = s => s === '' || validDisplayName(s, 30);
+const photoOk = s => s === '' || (typeof s === 'string' && s.length <= 150000 && /^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+=*$/.test(s));
+function readSmall(file, max) {
+  try {
+    if (fs.statSync(file).size <= max) return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch { /* 아직 내려오지 않은 파일은 다음 조회 때 다시 읽는다 */ }
+  return null;
+}
+function readProfile(dir) {
+  const p = readSmall(profileFile(dir), 160000);
+  if (p && nicknameOk(p.nickname) && photoOk(p.photo)) return { nickname: p.nickname.trim(), photo: p.photo };
+}
+function currentProfile() {
+  const local = readProfile(DATA);
+  const shared = SYNC.on && readProfile(SYNC.dir);
+  if (shared && (local?.nickname !== shared.nickname || local?.photo !== shared.photo)) {
+    writeAtomic(profileFile(DATA), JSON.stringify(shared));
+  }
+  return shared || local || { nickname: '', photo: '' };
+}
+const thisDevice = () => ({ name: ME.name, type: deviceTypes.includes(CFG.deviceType) ? CFG.deviceType : 'desktop', at: Date.now() });
+let lastDeviceWrite = 0;
+function publishDevice(force = false) {
+  if (!SYNC.on || (!force && Date.now() - lastDeviceWrite < 300000)) return;
+  try {
+    if (!fs.statSync(SYNC.dir, { throwIfNoEntry: false })?.isDirectory()) return;
+    if (!fs.existsSync(deviceDir())) fs.mkdirSync(deviceDir());
+    writeAtomic(deviceFile(), JSON.stringify(thisDevice()));
+    lastDeviceWrite = Date.now();
+  } catch (e) { log('device update failed', e.message); }
+}
+function deviceInfo() {
+  const others = [];
+  if (SYNC.on && fs.existsSync(deviceDir())) {
+    for (const file of fs.readdirSync(deviceDir())) {
+      if (!/^[a-f0-9-]{36}\.json$/i.test(file) || file === ME.id + '.json') continue;
+      const d = readSmall(path.join(deviceDir(), file), 2048);
+      if (d && validDisplayName(d.name, 60) && deviceTypes.includes(d.type) && Number.isSafeInteger(d.at) && d.at > 0 && d.at <= 8640000000000000)
+        others.push({ name: d.name, type: d.type, at: d.at });
+    }
+  }
+  return { current: thisDevice(), others: others.sort((a, b) => b.at - a.at), synced: SYNC.on };
+}
+const common = { free: true, anyLang: true };
+route('GET', '/api/profile', () => { publishDevice(); return currentProfile(); }, common);
+route('POST', '/api/profile', (_, { nickname, photo }) => {
+  if (!nicknameOk(nickname)) throw httpErr(400, '닉네임은 30자 이내로 입력하거나 비워 주세요.');
+  if (!photoOk(photo)) throw httpErr(400, '프로필 사진을 확인해 주세요.');
+  const profile = { nickname: nickname.trim(), photo };
+  if (SYNC.on && !fs.existsSync(SYNC.dir)) throw httpErr(409, '연동 폴더를 찾을 수 없어요. 연결을 확인해 주세요.');
+  writeAtomic(profileFile(dbDir()), JSON.stringify(profile));
+  if (SYNC.on) writeAtomic(profileFile(DATA), JSON.stringify(profile));
+  return profile;
+}, common);
+route('GET', '/api/devices', deviceInfo, common);
+route('POST', '/api/devices', (_, { name, type }) => {
+  if (!validDisplayName(name, 60) || !deviceTypes.includes(type)) throw httpErr(400, '기기 이름과 종류를 확인해 주세요.');
+  CFG.deviceName = name.trim();
+  CFG.deviceType = type;
+  writeCfg(CFG);
+  publishDevice(true);
+  if (SYNC.held && readLock()?.id === ME.id) writeLock({ held: true });
+  return deviceInfo();
+}, common);
 route('GET', '/api/sync', () => ({ ...syncInfo(), candidates: SYNC.on ? [] : syncCandidates() }), { free: true });
 
 // 폴더 고르기 창 (Windows)
@@ -1686,6 +1755,10 @@ route('POST', '/api/sync/connect', (_, body) => {
   Object.assign(SYNC, { on: true, dir: target, held: false, myHash: null, fresh: false, other: null, state: 'idle' });
   DB_PATH = file;
   CFG.dataDir = target; writeCfg(CFG);
+  const localProfile = readProfile(DATA);
+  if (localProfile && !fs.existsSync(profileFile(target))) writeAtomic(profileFile(target), JSON.stringify(localProfile));
+  currentProfile();
+  publishDevice(true);
   discoverSyncedLangs();
   codeUndos.clear();
   acquire(true);
@@ -1713,6 +1786,8 @@ route('POST', '/api/sync/disconnect', () => {
   release();
   try { db?.close(); } catch {}
   db = null;
+  currentProfile();
+  try { fs.rmSync(deviceFile(), { force: true }); } catch (e) { log('device removal failed', e.message); }
   Object.assign(SYNC, { on: false, dir: null, held: false, myHash: null, other: null, state: 'idle' });
   DB_PATH = local;
   delete CFG.dataDir; writeCfg(CFG);

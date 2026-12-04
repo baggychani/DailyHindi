@@ -107,7 +107,7 @@ export function createTTS({ dir, vault, log = () => {} }) {
     return {
       provider: provider(), providers: PROVIDERS, rate: rate(), rates: RATES, rateNow: rateFor(provider()),
       lang: { id: L.id, locale: L.tts.locale },
-      azure: { connected: hasKey && !!S.azure.region, region: S.azure.region || '', hasKey, keyTail: hasKey ? S.azure.tail || '' : '', voice: voiceOf(L), voices: { f: voiceOf(L, 'f'), m: voiceOf(L, 'm') }, use: useOf(L) },
+      azure: { connected: hasKey && !!S.azure.region, region: S.azure.region || '', hasKey, encrypted: vault.isSealed(S.azure.key), keyTail: hasKey ? S.azure.tail || '' : '', voice: voiceOf(L), voices: { f: voiceOf(L, 'f'), m: voiceOf(L, 'm') }, use: useOf(L) },
       usage: { month: month(), chars: usage() },
       make: makeVoice(L),
     };

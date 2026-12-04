@@ -57,6 +57,13 @@ export function parsePaste(text = '') {
 export const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+// 닉네임과 기기 이름. 여러 문자권의 결합 문자·이모지는 허용하되 표시할 문자가 있어야 한다.
+export function validDisplayName(s, max) {
+  return typeof s === 'string' && s.length <= max
+    && !/[\p{Cc}\p{Cs}\p{Bidi_Control}\p{Zl}\p{Zp}]/u.test(s)
+    && /[^\s\p{Default_Ignorable_Code_Point}\p{M}\p{Cf}]/u.test(s);
+}
+
 /** 저장된 태그 "사격,복수" → ['사격', '복수'] */
 export const tagList = (s) => String(s ?? '').split(',').map((t) => t.trim()).filter(Boolean);
 

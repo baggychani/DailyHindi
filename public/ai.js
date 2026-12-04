@@ -470,8 +470,16 @@ const GPT_MARK = `<svg class="gpt-mark" viewBox="0 0 16 16" aria-hidden="true"><
 let panel; // #ai (index.html)
 const P = { date: null, chats: [], cur: null, busy: null, sel: null, pointerAt: 0, count: -1, loadSeq: 0, loading: false, edit: -1, picked: null };
 const newChat = () => ({ id: null, title: '', msgs: [] });
-const isOpen = () => { try { return localStorage.getItem('ai-open') === '1'; } catch { return false; } };
-const setOpen = (v) => { try { localStorage.setItem('ai-open', v ? '1' : '0'); } catch {} };
+// 같은 언어의 날짜 이동·새로고침에서는 유지하고, 언어 전환 시 이전 열림 상태를 버린다.
+let panelOpen = false;
+const isOpen = () => panelOpen;
+function setOpen(v) {
+  panelOpen = v;
+  try {
+    if (v) localStorage.setItem('ai-open', C.L.id);
+    else localStorage.removeItem('ai-open');
+  } catch {}
+}
 const curKey = (date) => `ai-cur:${C.L.id}:${date}`;
 // 문장이 없는 날은 문장 만들기부터 (하루 공부의 첫 단계), 있으면 공부한 문장 이야기
 const SUGGEST_MAKE = ['일상에서 자주 쓰는 문장 5개 추천해 줘', '오늘 있었던 일을 말할 때 쓸 만한 문장 5개 만들어 줘', '초급자가 꼭 알아야 할 표현으로 문장 5개 만들어 줘'];
@@ -501,6 +509,7 @@ const IC = {
 
 export function initAI(ctx) {
   C = ctx;
+  try { setOpen(localStorage.getItem('ai-open') === C.L.id); } catch {}
   // 로그인 창에서 돌아오면 그 창이 알려 줌. 알림이 안 오면(다른 브라우저 등) 앱 창으로 돌아올 때 다시 확인
   try { new BroadcastChannel('dh-ai').onmessage = () => { loggingIn = false; loadAI(); }; } catch {}
   window.addEventListener('focus', () => { if (loggingIn) { loggingIn = false; loadAI(); } });

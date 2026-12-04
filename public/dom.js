@@ -25,7 +25,7 @@ export function svgEl(tag, attrs, parent) {
  * 앱 안 확인 창 (브라우저 confirm 대신 — 주소가 찍힌 창이 뜨지 않게). 확인이면 true
  * sub: 아래 작은 글(줄바꿈 그대로), ok: 확인 버튼 글자, danger: 지우기처럼 되돌리기 어려운 일
  */
-export function ask(text, { sub = '', ok = '확인', danger = false } = {}) {
+export function ask(text, { sub = '', ok = '확인', danger = false, focusCancel = false } = {}) {
   return new Promise((done) => {
     const back = document.activeElement;
     const wrap = document.createElement('div');
@@ -56,6 +56,6 @@ export function ask(text, { sub = '', ok = '확인', danger = false } = {}) {
     });
     addEventListener('keydown', key, true);
     document.body.appendChild(wrap);
-    $('[data-yes]', wrap).focus();
+    $(focusCancel ? '[data-no]' : '[data-yes]', wrap).focus();
   });
 }

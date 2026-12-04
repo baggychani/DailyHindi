@@ -1,4 +1,4 @@
-// TTS 파일 관리 화면 (설정 > TTS > 파일 관리, #/audio): 모든 문장의 TTS 파일을 날짜별로 보고, 골라서 한 번에 만들기, 폴더 열기
+// TTS 파일 관리 화면 (설정 > AI 및 음성 > TTS > 파일 관리, #/settings/ai/tts/files): 모든 문장의 TTS 파일을 날짜별로 보고, 골라서 한 번에 만들기, 폴더 열기
 // 파일 칸은 음성 자리마다 고정 열 (남성 · 여성 · Google 순, 남성 먼저) → 같은 음성끼리 세로로 줄이 맞음. 쓰는 자리만 열로
 // 만들기는 설정의 기본 음성으로 (아래 막대에 그 음성 이름 → 누르면 설정). 이미 그 음성 파일이 있는 문장은 건너뜀,
 //   고른 문장 중 만들 것은 그 열에 점선 자리로 미리 보임. 요금이 나가므로 먼저 글자 수를 보여 주고 확인
@@ -97,7 +97,7 @@ export async function renderAudioPage(main, ctx) {
       make = need
         ? `<button class="btn primary" data-a="make">${MAKE_IC}TTS 생성 ${need}</button>`
         : `<button class="btn primary" data-a="make" aria-disabled="true" title="고른 문장은 모두 ${esc(who.name)} TTS가 있어요">${MAKE_IC}TTS 생성 0</button>`;
-      make += `<a class="au-voice" href="#/settings/tts" title="${esc(who.full)} · TTS 설정">${esc(who.name)}${GO}</a>`;
+      make += `<a class="au-voice" href="#/settings/ai/tts" title="${esc(who.full)} · TTS 설정">${esc(who.name)}${GO}</a>`;
     }
     return `<span class="au-n">${n}문장 선택</span>${make}`
       + '<span class="sp"></span><button class="btn ghost" data-a="clear">선택 해제</button>'
@@ -105,6 +105,7 @@ export async function renderAudioPage(main, ctx) {
   }
   // 화면은 page 하나, 다시 그릴 때는 그 안만 (듣는 함수는 page에 → 다른 화면으로 가면 같이 사라짐)
   main.innerHTML = '<div class="page au-page"></div>';
+  main.scrollTop = 0;
   const page = main.firstElementChild;
   let menu = null;
   function draw() {
@@ -112,9 +113,9 @@ export async function renderAudioPage(main, ctx) {
     const list = shown();
     const who = data.make === 'g' ? '<span>Google 번역</span>'
       : data.make ? `<span>Azure · 이번 달 ${(data.usage?.chars || 0).toLocaleString()}자</span>`
-      : `<a href="#/settings/tts">${data.provider === 'azure' ? 'Azure 연결' : 'TTS 엔진 고르기'}</a>`;
+      : `<a href="#/settings/ai/tts">${data.provider === 'azure' ? 'Azure 연결' : 'TTS 엔진 고르기'}</a>`;
     page.innerHTML = `
-      <div class="crumb"><a href="#/settings/tts">설정</a> › TTS</div>
+      <nav class="crumb" aria-label="현재 위치"><a href="#/settings">설정</a> › <a href="#/settings/ai">AI 및 음성</a> › <a href="#/settings/ai/tts">TTS</a></nav>
       <h1 class="title tl-title">TTS 파일${titleLangHTML(L, data.mine)}</h1>
       <div class="meta"><span>파일 ${data.files}개 · ${size(data.bytes)}</span><span class="dot"></span>${who}
         <span class="sp"></span><button class="btn" data-a="open">폴더 열기</button></div>
@@ -126,7 +127,7 @@ export async function renderAudioPage(main, ctx) {
         <div id="au-list">${rowsHTML(list)}</div>
       </div>
       <div class="au-bar" hidden></div>`;
-    bindTitleLang(page, { L, mine: data.mine || [], hash: '#/audio', beforeSwitch: () => { if (ui.job) ui.job.stop = true; } });
+    bindTitleLang(page, { L, mine: data.mine || [], hash: '#/settings/ai/tts/files', beforeSwitch: () => { if (ui.job) ui.job.stop = true; } });
     syncSelection(list);
   }
   function drawBar() {

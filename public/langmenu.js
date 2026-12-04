@@ -33,7 +33,8 @@ async function switchTo(id, hooks, hash = '') {
     if (!r.ok) throw new Error(await r.text());
   };
   await (hooks.beforeSwitch ? hooks.beforeSwitch(go) : go());
-  location.hash = hash;
+  // 언어는 이미 전환됐다. 이전 화면에서 hashchange로 새 날짜를 요청하지 않고 다시 연다.
+  history.replaceState(history.state, '', location.pathname + location.search + hash);
   location.reload();
 }
 let saved = {}; // initLangMenu의 hooks (제목 옆 언어 메뉴에서 바꿀 때도 메모 저장을 먼저)

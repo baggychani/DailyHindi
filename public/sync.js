@@ -1,4 +1,4 @@
-// 기기 연동 화면: 사이드바 한 줄 · 연동 창 · 다른 컴퓨터가 쓰는 중일 때 가림막
+// 기기 연동 화면: 프로필 상태 표시 · 설정 · 연동 창 · 다른 컴퓨터가 쓰는 중일 때 가림막
 // 모양은 "백업 불러오기" 창(.modal.rs)과 같은 톤: 제목 + 짧은 설명 + 줄 목록 + 아래 버튼
 import { esc, fmtDate } from './shared.js';
 import { BOOT_LANG } from './boot.js';
@@ -12,7 +12,8 @@ import { $ } from './dom.js';
 const svg = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
 const I = {
   cloud: svg('<path d="M7 18.5h10.2a4.3 4.3 0 0 0 .6-8.56A6 6 0 0 0 6.3 9.2 4.66 4.66 0 0 0 7 18.5z"/>'),
-  sync: svg('<path d="M19.5 12a7.5 7.5 0 0 1-13.1 5M4.5 12a7.5 7.5 0 0 1 13.1-5"/><path d="M17.8 3.8v3.4h-3.4M6.2 20.2v-3.4h3.4"/>'),
+  linked: svg('<path d="M6.5 19h11a4.5 4.5 0 0 0 .6-9 6.5 6.5 0 0 0-12.5-1.2A5.2 5.2 0 0 0 6.5 19Z"/><path d="m9 13 2 2 4-4"/>'),
+  local: svg('<path d="M3 3 21 21M8.5 5.3A6.5 6.5 0 0 1 18.1 10a4.5 4.5 0 0 1 2.4 7.9M5.6 8.8A5.2 5.2 0 0 0 6.5 19H16"/>'),
   laptop: svg('<rect x="4.5" y="5.5" width="15" height="10" rx="1.6"/><path d="M2.5 18.5h19"/>'),
   warn: svg('<path d="M12 4.2 2.9 19.5h18.2z"/><path d="M12 10v4.2M12 16.9v.1"/>'),
 };
@@ -38,15 +39,35 @@ export const providerOf = (p = '') =>
 
 export async function loadSync() {
   try { sync = await j('GET', '/api/sync'); } catch { sync = null; }
+  const badge = $('#foot .sync-badge');
+  if (badge) badge.outerHTML = syncBadgeHTML();
+  const row = $('#set-sync');
+  if (row) {
+    $('.sync-summary', row).innerHTML = syncSummary();
+    $('button', row).textContent = syncAction();
+  }
   return sync;
 }
 
-/** 사이드바: PDF 폴더 · 백업 · 불러오기 줄 아래 한 줄 */
-export function syncChipHTML() {
-  if (!sync) return '';
-  if (!sync.on) return `<div class="links sync-line"><a data-act="sync">${I.sync}기기 연동</a></div>`;
-  const warn = sync.conflicts?.length || sync.state === 'missing';
-  return `<div class="links sync-line"><a data-act="sync" class="${warn ? 'warn' : 'on'}" title="${esc(sync.dir)}"><i class="dot"></i>${esc(providerOf(sync.dir))} 연동됨</a></div>`;
+function syncStatus() {
+  if (!sync) return ['warn', '연동 상태를 확인할 수 없어요'];
+  if (!sync.on) return ['local', '이 기기에만 저장'];
+  const provider = providerOf(sync.dir);
+  if (sync.state === 'missing') return ['warn', `${provider} 폴더를 찾을 수 없어요`];
+  if (sync.conflicts?.length) return ['warn', `${provider} · 충돌 사본 확인 필요`];
+  if (sync.state === 'waiting') return ['warn', `${provider} · 동기화 대기 중`];
+  return ['linked', `${provider} 연동됨`];
+}
+export function syncBadgeHTML() {
+  const [state, label] = syncStatus();
+  return `<span class="sync-badge ${state}" role="img" title="${esc(label)}" aria-label="${esc(label)}">${I[state]}</span>`;
+}
+const syncSummary = () => `${syncBadgeHTML()}<span>${esc(syncStatus()[1])}</span>`;
+const syncAction = () => !sync ? '다시 확인' : sync.on ? '연동 관리' : '기기 연동';
+export function syncSettingsHTML() {
+  return `<section class="set" id="set-sync"><h2>기기 연동</h2>
+    <div class="sync-status"><div class="sync-summary">${syncSummary()}</div>
+      <button type="button" class="btn">${syncAction()}</button></div></section>`;
 }
 
 const ago = (t) => {
@@ -63,6 +84,7 @@ const sumRow = (label, x) => `
 /** hooks.beforeSwitch(task): 저장 대기 중인 메모를 먼저 보낸 뒤 task 실행 */
 export async function openSyncModal(hooks = {}) {
   await loadSync();
+  if (!sync) return;
   const wrap = document.createElement('div');
   wrap.className = 'overlay';
   wrap.innerHTML = '<div class="modal rs sy"></div>';
@@ -150,7 +172,6 @@ export async function openSyncModal(hooks = {}) {
     box.innerHTML = `
       <h2><i class="sy-dot ${missing ? 'warn' : ''}"></i>${missing ? '동기화 폴더를 찾을 수 없어요' : `${esc(providerOf(sync.dir))} 연동됨`}</h2>
       <p class="sub"><code class="sy-path">${esc(sync.dir)}</code></p>
-      <div class="rs-row"><span class="rs-k">이 컴퓨터</span><span class="rs-v">${esc(sync.me)}</span></div>
       <div class="rs-row"><span class="rs-k">쓰는 방식</span><span class="rs-v">한 번에 한 컴퓨터에서 써요.<br><small>앱을 닫거나 10분 동안 쓰지 않으면 다른 컴퓨터에서 바로 열려요.</small></span></div>
       ${sync.conflicts?.length ? `<p class="sy-warn"><b>충돌 사본이 있어요</b> · ${sync.conflicts.map(esc).join(', ')}<br>두 컴퓨터에서 동시에 고쳤을 수 있어요. 폴더를 열어 확인해 주세요.</p>` : ''}
       ${missing ? '<p class="sy-warn">구글 드라이브 앱이 켜져 있고 로그인돼 있는지 확인해 주세요.</p>' : ''}

@@ -1,6 +1,6 @@
 // 설정 > TTS: 엔진 고르기(Azure · Google 번역 · 브라우저) → 문장 TTS 파일은 이 엔진으로 만듦 (브라우저는 파일 없이 읽기만)
 // 카드: [Azure: 연결 정보·키와 음성 카드 두 장] · 속도 조절 · 미리 듣기 · 캐시 지우기 · [Azure: 연결 끊기]
-// 머리 오른쪽 "파일 관리" → TTS 파일 관리 화면(#/audio)
+// 머리 오른쪽 "파일 관리" → TTS 파일 관리 화면(#/settings/ai/tts/files)
 // Azure 연결: 지역·키 (서버가 음성 목록을 받아 보며 확인). 키는 서버로 한 번 보내고 끝 (화면에는 끝 4자리만). 서버는 금고로 암호화해 data/tts.json에
 import { esc } from './shared.js';
 import { loadTTS, speak, stopSpeak } from './tts.js';
@@ -21,7 +21,7 @@ const regionOptions = (cur) => {
 // 키 칸 자물쇠: 고리(.vk-sh)가 올라가 있으면 열림, 키 형식이 맞으면 내려와 잠김
 const LOCK = '<svg class="vk-lock" viewBox="0 0 16 16" aria-hidden="true"><path class="vk-sh" d="M5.2 7V5.2a2.8 2.8 0 0 1 5.6 0V7"/><rect x="3.4" y="7" width="9.2" height="7" rx="1.6"/><path class="vk-hole" d="M8 9.6v1.8"/></svg>';
 const KEY_OK = /^[A-Za-z0-9]{20,100}$/;
-const sealedKey = (tail) => `<span class="vk sealed" data-ok title="Azure 키">${LOCK}<code>•••• •••• •••• ${esc(tail)}</code><span class="vk-tag">암호화됨</span></span>`;
+const storedKey = ({ keyTail, encrypted }) => `<span class="vk sealed" ${encrypted ? 'data-ok' : ''} title="Azure 키">${LOCK}<code>•••• •••• •••• ${esc(keyTail)}</code><span class="vk-tag">${encrypted ? '암호화됨' : '암호화 안 됨'}</span></span>`;
 const MARK = '<svg class="tts-mark" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 6v4h2.6L8.5 13V3L5.1 6z" fill="currentColor"/><path d="M10.6 5.6a3.4 3.4 0 0 1 0 4.8M12.4 3.8a6 6 0 0 1 0 8.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
 const PLAY = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M5 3.2v9.6L12.6 8z" fill="currentColor"/></svg>';
 const STOP = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1" fill="currentColor"/></svg>';
@@ -37,7 +37,7 @@ const EQ = '<span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></sp
 
 export function ttsSettingsHTML() {
   return `<section class="set" id="set-tts">
-    <div class="set-h"><h2>TTS</h2><a href="#/audio">파일 관리</a></div>
+    <div class="set-h"><h2>TTS</h2><a href="#/settings/ai/tts/files">파일 관리</a></div>
     <div class="seg tts-eng" role="group" aria-label="TTS 엔진">${ENGINES.map(([k, t, h]) => `<button data-eng="${k}">${t}${h ? tip(h) : ''}</button>`).join('')}</div>
     <div class="ai-card"></div>
   </section>`;
@@ -94,7 +94,7 @@ export function bindTTSSettings(root, { api, L }) {
     card.innerHTML = `
       ${az ? `<div class="ai-who">${MARK}<div><b>Azure</b><span>${esc(a.region)} · 이번 달 ${(st.usage?.chars || 0).toLocaleString()}자</span></div></div>` : ''}
       <div class="ai-opts tts-opts">
-        ${az ? `<span class="ai-lab">키</span>${sealedKey(a.keyTail)}
+        ${az ? `<span class="ai-lab">키</span>${storedKey(a)}
         <span class="ai-lab">음성</span><div class="tts-vc" role="radiogroup" aria-label="음성">${voiceCards(st)}</div>` : ''}
         ${rateRow()}
         ${tryRow()}
@@ -131,6 +131,7 @@ export function bindTTSSettings(root, { api, L }) {
         <span class="vk">${LOCK}<input id="tts-key" type="password" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" /></span>
       </div>
       <p class="ai-msg" hidden></p>
+      <p class="tts-key-note">Azure 키는 이 기기에만 저장돼요. 다른 기기에서는 지역과 키를 따로 입력해 주세요.</p>
       <div class="ai-links"><a href="${PORTAL}" target="_blank" rel="noopener">키 받기</a><button class="btn primary" data-tts="connect">연결</button></div>`;
     const go = q('[data-tts="connect"]'), keyIn = q('#tts-key'), vk = keyIn.parentElement;
     // 키는 넣기(붙여넣기)만: 복사·잘라내기·끌어내기·오른쪽 메뉴 막음 (password 칸이라 화면에도 안 보임)
@@ -229,7 +230,7 @@ export function bindTTSSettings(root, { api, L }) {
     }
   });
 
-  fetch(`/api/tts?lang=${encodeURIComponent(L.id)}`).then((r) => r.json()).then((st) => {
+  return fetch(`/api/tts?lang=${encodeURIComponent(L.id)}`).then((r) => r.json()).then((st) => {
     if (!card.isConnected) return;
     draw(st);
   }).catch(() => { card.textContent = '불러오지 못했어요.'; });

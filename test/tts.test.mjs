@@ -132,6 +132,7 @@ test('Azure 연결: 지역·키 형식 검사 (주소에 끼워 다른 서버로
   if (process.platform === 'win32') {
     assert.ok(!raw.includes(KEY));
     assert.match(JSON.parse(raw).azure.key.$enc, /^v1\./);
+    assert.equal(st.azure.encrypted, true);
   } else assert.equal(JSON.parse(raw).azure.key, KEY);
 });
 
